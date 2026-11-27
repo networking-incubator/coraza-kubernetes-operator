@@ -23,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,8 +53,10 @@ import (
 // validation on the RuleSet remains authoritative for file-backed rules.
 type RuleSourceReconciler struct {
 	client.Client
-	Recorder events.EventRecorder
-	Metrics  *CorazaMetrics
+	APIReader    client.Reader
+	Recorder     events.EventRecorder
+	Metrics      *CorazaMetrics
+	inputRetries inputConsistencyRetries
 }
 
 // SetupWithManager sets up the RuleSource controller.
@@ -74,11 +77,18 @@ func (r *RuleSourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // Reconcile validates the RuleSource and patches its status.
-func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
+	defer func() {
+		if reconcileErr == nil && result.RequeueAfter == 0 {
+			r.inputRetries.clear(req.NamespacedName)
+		}
+	}()
+
 	log := logf.FromContext(ctx)
 
 	var rs wafv1alpha1.RuleSource
-	if err := r.Get(ctx, req.NamespacedName, &rs); err != nil {
+	var cached wafv1alpha1.RuleSource
+	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.Metrics.ForgetRuleSource(req.Namespace, req.Name)
 			var list wafv1alpha1.RuleSourceList
@@ -89,6 +99,20 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		logAPIError(log, req, "RuleSource", err, "Failed to GET", nil)
 		return ctrl.Result{}, err
+	}
+	if err := apiReaderOrClient(r.APIReader, r.Client).Get(ctx, req.NamespacedName, &rs); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		logAPIError(log, req, "RuleSource", err, "Failed to GET", nil)
+		return ctrl.Result{}, err
+	}
+	if err := requireRuleSourceContent(&rs); err != nil {
+		logAPIError(log, req, "RuleSource", err, "Failed to load full rule content", &rs)
+		return ctrl.Result{}, err
+	}
+	if !sameRuleSourceInputState(&cached, &rs) {
+		return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
 	}
 
 	defer func() {
@@ -109,7 +133,14 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if isConditionCurrent(rs.Status.Conditions, conditionReady, ruleSourceReadyReasonValidationSkipped, rs.Generation) {
 			return ctrl.Result{}, nil
 		}
-		if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceReadyReasonValidationSkipped, "Per-fragment validation skipped by annotation"); patchErr != nil {
+		changed, checkErr := r.ruleSourceChanged(ctx, req.NamespacedName, &rs)
+		if checkErr != nil {
+			return ctrl.Result{}, checkErr
+		}
+		if changed {
+			return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+		}
+		if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceReadyReasonValidationSkipped, "Per-fragment validation skipped by annotation", client.MergeFromWithOptimisticLock{}); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		r.Metrics.IncRuleSourceValidation(req.Namespace, "skipped")
@@ -127,7 +158,14 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if isConditionCurrent(rs.Status.Conditions, conditionDegraded, ruleSourceDegradedReasonInvalidRules, rs.Generation) {
 			return ctrl.Result{}, nil
 		}
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceDegradedReasonInvalidRules, err.Error()); patchErr != nil {
+		changed, checkErr := r.ruleSourceChanged(ctx, req.NamespacedName, &rs)
+		if checkErr != nil {
+			return ctrl.Result{}, checkErr
+		}
+		if changed {
+			return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+		}
+		if patchErr := patchDegradedWithOptions(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceDegradedReasonInvalidRules, err.Error(), []client.MergeFromOption{client.MergeFromWithOptimisticLock{}}); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		r.Metrics.IncRuleSourceValidation(req.Namespace, "invalid")
@@ -139,7 +177,14 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if isConditionCurrent(rs.Status.Conditions, conditionReady, ruleSourceReadyReasonValidated, rs.Generation) {
 		return ctrl.Result{}, nil
 	}
-	if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceReadyReasonValidated, "Rules validated successfully"); patchErr != nil {
+	changed, err := r.ruleSourceChanged(ctx, req.NamespacedName, &rs)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if changed {
+		return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+	}
+	if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceReadyReasonValidated, "Rules validated successfully", client.MergeFromWithOptimisticLock{}); patchErr != nil {
 		return ctrl.Result{}, patchErr
 	}
 	if patchOnly {
@@ -149,6 +194,27 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		r.Metrics.ObserveRuleSourceValidation(req.Namespace, "valid", validationDuration)
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *RuleSourceReconciler) ruleSourceChanged(
+	ctx context.Context,
+	key types.NamespacedName,
+	expected *wafv1alpha1.RuleSource,
+) (bool, error) {
+	var cached, live wafv1alpha1.RuleSource
+	if err := r.Get(ctx, key, &cached); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if err := apiReaderOrClient(r.APIReader, r.Client).Get(ctx, key, &live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return !sameRuleSourceInputState(expected, &cached) || !sameRuleSourceInputState(expected, &live), nil
 }
 
 // RuleSource status condition reasons (RuleSourceReconciler and RuleSet gating).

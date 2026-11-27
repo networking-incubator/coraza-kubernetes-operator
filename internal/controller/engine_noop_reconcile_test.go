@@ -99,13 +99,18 @@ func TestEngineReconciler_NoOpUsesCachedRenderWithoutAssembly(t *testing.T) {
 		stripRuleSourceSpec: true,
 		stripRuleDataSpec:   true,
 	}
+	apiCounts := &apiReaderOperationCounts{}
 	fixture.reconciler.Client = contentless
+	fixture.reconciler.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
 
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 	require.NoError(t, err)
 	require.Zero(t, result.RequeueAfter)
 	require.Equal(t, 2, contentless.sourceGets, "the no-op reads current inputs and performs the final race check")
 	require.Equal(t, 2, contentless.dataGets, "the no-op reads current inputs and performs the final race check")
+	apiSourceGets, apiDataGets := apiCounts.inputGets()
+	require.Zero(t, apiSourceGets, "a no-op must not fetch RuleSource payloads from the API")
+	require.Zero(t, apiDataGets, "a no-op must not fetch RuleData payloads from the API")
 
 	var after wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &after))
@@ -263,10 +268,11 @@ func TestEngineReconciler_RecreatedEngineStartsWithItsOwnUID(t *testing.T) {
 		stripRuleDataSpec:   true,
 	}
 	fixture.reconciler.Client = contentless
-	_, err = fixture.reconciler.Reconcile(fixture.ctx, request)
-	require.Error(t, err, "a recreated Engine must not inherit the prior UID's contentless cache entry")
-	require.Equal(t, 1, contentless.sourceGets, "a cache miss must fall straight through to one full-content read")
-	require.Equal(t, 1, contentless.dataGets)
+	result, err = fixture.reconciler.Reconcile(fixture.ctx, request)
+	require.NoError(t, err, "a recreated Engine must reconstruct content under its own UID")
+	require.Zero(t, result.RequeueAfter)
+	require.Equal(t, 2, contentless.sourceGets, "the cache identity is read and rechecked")
+	require.Equal(t, 2, contentless.dataGets)
 
 	fixture.reconciler.Client = k8sClient
 	_, err = fixture.reconciler.Reconcile(fixture.ctx, request)
@@ -279,11 +285,13 @@ func TestEngineReconciler_RecreatedEngineStartsWithItsOwnUID(t *testing.T) {
 
 func TestEngineReconciler_InputMetadataUpdatesKeepAcceptedConfiguration(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		update func(*testing.T, *engineNoopFixture)
+		name             string
+		wantInputAPIRead int64
+		update           func(*testing.T, *engineNoopFixture)
 	}{
 		{
-			name: "validation annotation and status",
+			name:             "validation annotation and status",
+			wantInputAPIRead: 1,
 			update: func(t *testing.T, fixture *engineNoopFixture) {
 				t.Helper()
 				var source wafv1alpha1.RuleSource
@@ -298,7 +306,8 @@ func TestEngineReconciler_InputMetadataUpdatesKeepAcceptedConfiguration(t *testi
 			},
 		},
 		{
-			name: "status-only update",
+			name:             "status-only update",
+			wantInputAPIRead: 1,
 			update: func(t *testing.T, fixture *engineNoopFixture) {
 				t.Helper()
 				var source wafv1alpha1.RuleSource
@@ -364,11 +373,16 @@ func TestEngineReconciler_InputMetadataUpdatesKeepAcceptedConfiguration(t *testi
 				stripRuleDataSpec:   true,
 			}
 			fixture.reconciler.Client = counted
+			apiCounts := &apiReaderOperationCounts{}
+			fixture.reconciler.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
 			result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 			require.NoError(t, err)
 			require.Zero(t, result.RequeueAfter)
 			require.Equal(t, 2, counted.sourceGets, "metadata-only changes need one input read and the final race check")
 			require.Equal(t, 2, counted.dataGets, "metadata-only changes need one input read and the final race check")
+			apiSourceGets, apiDataGets := apiCounts.inputGets()
+			require.Equal(t, test.wantInputAPIRead, apiSourceGets, "unexpected direct RuleSource reads")
+			require.Equal(t, test.wantInputAPIRead, apiDataGets, "unexpected direct RuleData reads")
 
 			var after wafv1alpha1.Engine
 			require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &after))
@@ -408,7 +422,8 @@ func TestEngineReconciler_MetadataChangeStillRunsFinalInputRaceCheck(t *testing.
 	fixture.reconciler.Client = mutating
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
-	require.Equal(t, 100*time.Millisecond, result.RequeueAfter)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter,
+		"the Engine must retry a source edit discovered by its final race check")
 	require.Equal(t, 2, mutating.sourceGets, "the input read succeeds, then the final race check observes the spec edit")
 
 	var after wafv1alpha1.Engine
@@ -475,6 +490,9 @@ func TestEngineReconciler_MissingInputOnWarmFastPathKeepsAcceptedConfiguration(t
 func TestEngineReconciler_InputReadErrorKeepsAcceptedConfiguration(t *testing.T) {
 	fixture := newEngineNoopFixture(t, false)
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+	fixture.reconciler.inputRetries.jitter = func(time.Duration) time.Duration { return 0 }
+	require.Equal(t, ruleInputConsistencyRetry, reconcileEngineWithInputSkew(t, fixture, req))
+	ageEngineInputConsistencyRetry(t, &fixture.reconciler.inputRetries, req.NamespacedName)
 	var before wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &before))
 
@@ -484,6 +502,7 @@ func TestEngineReconciler_InputReadErrorKeepsAcceptedConfiguration(t *testing.T)
 	}
 	_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 	require.ErrorContains(t, err, "injected RuleData cache failure")
+	requireEngineInputConsistencyRetryPresent(t, &fixture.reconciler.inputRetries, req.NamespacedName)
 
 	var afterFailure wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &afterFailure))
@@ -493,13 +512,51 @@ func TestEngineReconciler_InputReadErrorKeepsAcceptedConfiguration(t *testing.T)
 	fixture.reconciler.Client = k8sClient
 	_, err = fixture.reconciler.Reconcile(fixture.ctx, req)
 	require.NoError(t, err)
+	requireEngineInputConsistencyRetryCleared(t, &fixture.reconciler.inputRetries, req.NamespacedName)
 	var recovered wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &recovered))
 	require.True(t, isConditionCurrent(recovered.Status.Conditions, conditionReady, reasonConfigurationAccepted, recovered.Generation))
 }
 
-func TestEngineReconciler_CachedAndLiveInputSkewRequeuesBeforeAcceptance(t *testing.T) {
+func TestEngineInputConsistencyRetryClearsAfterFreshReadBeforeAssembleError(t *testing.T) {
 	fixture := newEngineNoopFixture(t, false)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+	fixture.reconciler.inputRetries.jitter = func(time.Duration) time.Duration { return 0 }
+	require.Equal(t, ruleInputConsistencyRetry, reconcileEngineWithInputSkew(t, fixture, req))
+	ageEngineInputConsistencyRetry(t, &fixture.reconciler.inputRetries, req.NamespacedName)
+
+	fixture.reconciler.renderCache.delete(req.NamespacedName)
+	var invalidRuleSet wafv1alpha1.RuleSet
+	require.NoError(t, k8sClient.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.ruleSet), &invalidRuleSet))
+	invalidRuleSet.Spec.EmptyRulesPolicy = wafv1alpha1.EmptyRulesPolicy("Invalid")
+	fixture.reconciler.Client = &staleRuleSetCacheClient{
+		Client:       k8sClient,
+		ruleSetKey:   client.ObjectKeyFromObject(&invalidRuleSet),
+		staleRuleSet: invalidRuleSet,
+	}
+
+	_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.ErrorContains(t, err, `unknown empty rules policy "Invalid"`)
+	requireEngineInputConsistencyRetryCleared(t, &fixture.reconciler.inputRetries, req.NamespacedName)
+}
+
+func TestEngineInputConsistencyRetryClearsOnInvalidDriver(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+	fixture.reconciler.inputRetries.delay(req.NamespacedName)
+	ageEngineInputConsistencyRetry(t, &fixture.reconciler.inputRetries, req.NamespacedName)
+
+	var engine wafv1alpha1.Engine
+	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &engine))
+	engine.Spec.Driver.Type = wafv1alpha1.DriverType("invalid")
+	err := fixture.reconciler.handleInvalidDriverConfiguration(fixture.ctx, logr.Discard(), req, &engine)
+	require.ErrorContains(t, err, "unsupported driver type")
+	requireEngineInputConsistencyRetryCleared(t, &fixture.reconciler.inputRetries, req.NamespacedName)
+}
+
+func TestEngineReconciler_CachedAndLiveInputSkewRequeuesSpecUpdateUntilInputsRecover(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	fixture.reconciler.inputCache = newRuleSetInputCache()
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
 
 	var staleSource wafv1alpha1.RuleSource
@@ -529,8 +586,9 @@ func TestEngineReconciler_CachedAndLiveInputSkewRequeuesBeforeAcceptance(t *test
 	fixture.reconciler.Client = skewed
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 	require.NoError(t, err)
-	require.Equal(t, 100*time.Millisecond, result.RequeueAfter)
-	require.Equal(t, 2, skewed.sourceGets, "the final identity check must reject inputs read from a newer object")
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter,
+		"the Engine watches neither RuleSource nor RuleData, and unchanged content may not update RuleSet status")
+	require.Equal(t, 1, skewed.sourceGets, "the cache identity must reject a newer live object before rendering")
 
 	var after wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &after))
@@ -546,6 +604,309 @@ func TestEngineReconciler_CachedAndLiveInputSkewRequeuesBeforeAcceptance(t *test
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &accepted))
 	require.NotNil(t, accepted.Status.AcceptedConfiguration)
 	require.Equal(t, wafv1alpha1.FailurePolicyAllow, accepted.Status.AcceptedConfiguration.FailurePolicy)
+}
+
+func TestEngineInputConsistencyRetryStateResetsAfterSuccessfulNonSkewReturns(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		transition func(*testing.T, *engineNoopFixture, ctrl.Request)
+	}{
+		{
+			name: "finalizer-added",
+			transition: func(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				direct := k8sClient.(*indexedTestClient).Client
+				var engine wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &engine))
+				patch := client.MergeFrom(engine.DeepCopy())
+				engine.Finalizers = nil
+				require.NoError(t, direct.Patch(fixture.ctx, &engine, patch))
+
+				fixture.reconciler.Client = k8sClient
+				result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+				require.NoError(t, err)
+				require.Equal(t, 100*time.Millisecond, result.RequeueAfter)
+
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &engine))
+				require.Contains(t, engine.Finalizers, networkPolicyFinalizer)
+			},
+		},
+		{
+			name: "deletion-finalizer",
+			transition: func(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				direct := k8sClient.(*indexedTestClient).Client
+				require.NoError(t, direct.Delete(fixture.ctx, fixture.engine))
+				fixture.reconciler.Client = direct
+				_, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+				require.NoError(t, err)
+				require.Eventually(t, func() bool {
+					var current wafv1alpha1.Engine
+					return apierrors.IsNotFound(direct.Get(fixture.ctx, request.NamespacedName, &current))
+				}, 5*time.Second, 50*time.Millisecond)
+
+				recreateEngineForInputRetryTest(t, fixture, request)
+			},
+		},
+		{
+			name: "not-found-cleanup",
+			transition: func(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				direct := k8sClient.(*indexedTestClient).Client
+				var engine wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &engine))
+				patch := client.MergeFrom(engine.DeepCopy())
+				engine.Finalizers = nil
+				require.NoError(t, direct.Patch(fixture.ctx, &engine, patch))
+				require.NoError(t, direct.Delete(fixture.ctx, &engine))
+
+				fixture.reconciler.Metrics, _ = newTestMetrics(t)
+				fixture.reconciler.Client = direct
+				_, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+				require.NoError(t, err)
+				recreateEngineForInputRetryTest(t, fixture, request)
+			},
+		},
+		{
+			name: "target-not-found",
+			transition: func(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				direct := k8sClient.(*indexedTestClient).Client
+				require.NoError(t, direct.Delete(fixture.ctx, fixture.gateway))
+				fixture.reconciler.Client = direct
+				result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+				require.NoError(t, err)
+				require.Zero(t, result.RequeueAfter)
+
+				var engine wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &engine))
+				require.Contains(t, engine.Finalizers, networkPolicyFinalizer)
+				accepted := apimeta.FindStatusCondition(engine.Status.Conditions, conditionAccepted)
+				require.NotNil(t, accepted)
+				require.Equal(t, "TargetNotFound", accepted.Reason)
+				createTestGateway(t, fixture.ctx, direct, fixture.gateway.Name, fixture.gateway.Namespace)
+			},
+		},
+		{
+			name: "target-conflict",
+			transition: func(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				winner := utils.NewTestEngine(utils.EngineOptions{
+					Name:        "a-conflict-winner",
+					Namespace:   fixture.engine.Namespace,
+					RuleSetName: fixture.ruleSet.Name,
+					GatewayName: fixture.gateway.Name,
+				})
+				winner.CreationTimestamp = metav1.NewTime(time.Unix(1, 0))
+				direct := k8sClient.(*indexedTestClient).Client
+				var current wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &current))
+				fixture.reconciler.Client = &engineConflictListClient{
+					Client:  k8sClient,
+					current: current.DeepCopy(),
+					winner:  winner,
+				}
+				result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+				require.NoError(t, err)
+				require.Zero(t, result.RequeueAfter)
+
+				var engine wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &engine))
+				require.Contains(t, engine.Finalizers, networkPolicyFinalizer)
+				accepted := apimeta.FindStatusCondition(engine.Status.Conditions, conditionAccepted)
+				require.NotNil(t, accepted)
+				require.Equal(t, "TargetConflict", accepted.Reason)
+				fixture.reconciler.Client = k8sClient
+			},
+		},
+		{
+			name: "ruleset-degraded",
+			transition: func(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				direct := k8sClient.(*indexedTestClient).Client
+				var ruleSet wafv1alpha1.RuleSet
+				require.NoError(t, direct.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.ruleSet), &ruleSet))
+				patch := client.MergeFrom(ruleSet.DeepCopy())
+				apimeta.SetStatusCondition(&ruleSet.Status.Conditions, metav1.Condition{
+					Type:               conditionDegraded,
+					Status:             metav1.ConditionTrue,
+					ObservedGeneration: ruleSet.Generation,
+					Reason:             "Injected",
+					Message:            "test retry reset",
+					LastTransitionTime: metav1.Now(),
+				})
+				require.NoError(t, direct.Status().Patch(fixture.ctx, &ruleSet, patch))
+
+				var before wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &before))
+				fixture.reconciler.Client = k8sClient
+				result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+				require.NoError(t, err)
+				require.Zero(t, result.RequeueAfter)
+
+				var after wafv1alpha1.Engine
+				require.NoError(t, direct.Get(fixture.ctx, request.NamespacedName, &after))
+				require.Contains(t, after.Finalizers, networkPolicyFinalizer)
+				require.Equal(t, before.Status.AcceptedConfiguration, after.Status.AcceptedConfiguration)
+				degraded := apimeta.FindStatusCondition(after.Status.Conditions, conditionDegraded)
+				require.NotNil(t, degraded)
+				require.Equal(t, "RuleSetDegraded", degraded.Reason)
+
+				require.NoError(t, direct.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.ruleSet), &ruleSet))
+				patch = client.MergeFrom(ruleSet.DeepCopy())
+				apimeta.RemoveStatusCondition(&ruleSet.Status.Conditions, conditionDegraded)
+				require.NoError(t, direct.Status().Patch(fixture.ctx, &ruleSet, patch))
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newEngineNoopFixture(t, false)
+			fixture.reconciler.inputRetries.jitter = func(time.Duration) time.Duration { return 0 }
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+
+			require.Equal(t, ruleInputConsistencyRetry, reconcileEngineWithInputSkew(t, fixture, request))
+			ageEngineInputConsistencyRetry(t, &fixture.reconciler.inputRetries, request.NamespacedName)
+
+			test.transition(t, fixture, request)
+			requireEngineInputConsistencyRetryCleared(t, &fixture.reconciler.inputRetries, request.NamespacedName)
+			require.Equal(t, ruleInputConsistencyRetry, reconcileEngineWithInputSkew(t, fixture, request),
+				"a new skew after a successful non-skew state must start at the base delay")
+		})
+	}
+}
+
+func TestEngineInputConsistencyRetryDoesNotClearAnActiveOneSecondSkew(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	fixture.reconciler.inputRetries.jitter = func(time.Duration) time.Duration { return 0 }
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+
+	require.Equal(t, ruleInputConsistencyRetry, reconcileEngineWithInputSkew(t, fixture, request))
+	ageEngineInputConsistencyRetry(t, &fixture.reconciler.inputRetries, request.NamespacedName)
+	require.Equal(t, ruleInputConsistencyMaxRetry, reconcileEngineWithInputSkew(t, fixture, request),
+		"a skew retry at bootstrapConvergeRetryAfter must not be mistaken for a non-skew return")
+}
+
+func TestEngineInputConsistencyRetryStateSurvivesFailedEarlyReturns(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		observability bool
+		fail          func(*testing.T, *engineNoopFixture, ctrl.Request)
+		wantError     string
+	}{
+		{
+			name:          "target-cleanup-fails",
+			observability: true,
+			fail: func(t *testing.T, fixture *engineNoopFixture, _ ctrl.Request) {
+				direct := k8sClient.(*indexedTestClient).Client
+				require.NoError(t, direct.Delete(fixture.ctx, fixture.gateway))
+				fixture.reconciler.Client = &telemetryDeleteErrorClient{
+					Client: k8sClient,
+					err:    errors.New("injected Telemetry delete failure"),
+				}
+			},
+			wantError: "injected Telemetry delete failure",
+		},
+		{
+			name: "target-read-fails",
+			fail: func(_ *testing.T, fixture *engineNoopFixture, _ ctrl.Request) {
+				fixture.reconciler.Client = &gatewayGetErrorClient{
+					Client:     k8sClient,
+					gatewayKey: client.ObjectKeyFromObject(fixture.gateway),
+					err:        errors.New("injected Gateway read failure"),
+				}
+			},
+			wantError: "injected Gateway read failure",
+		},
+		{
+			name: "final-input-check-fails",
+			fail: func(_ *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+				fixture.reconciler.Client = &failEngineGetClient{
+					Client:    k8sClient,
+					engineKey: request.NamespacedName,
+					failAt:    2,
+					err:       errors.New("injected final Engine read failure"),
+				}
+			},
+			wantError: "injected final Engine read failure",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newEngineNoopFixture(t, test.observability)
+			fixture.reconciler.inputRetries.jitter = func(time.Duration) time.Duration { return 0 }
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+			require.Equal(t, ruleInputConsistencyRetry, reconcileEngineWithInputSkew(t, fixture, request))
+			ageEngineInputConsistencyRetry(t, &fixture.reconciler.inputRetries, request.NamespacedName)
+
+			var before wafv1alpha1.Engine
+			require.NoError(t, k8sClient.Get(fixture.ctx, request.NamespacedName, &before))
+			test.fail(t, fixture, request)
+			_, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+			fixture.reconciler.Client = k8sClient
+			require.ErrorContains(t, err, test.wantError)
+			requireEngineInputConsistencyRetryPresent(t, &fixture.reconciler.inputRetries, request.NamespacedName)
+
+			var after wafv1alpha1.Engine
+			require.NoError(t, k8sClient.Get(fixture.ctx, request.NamespacedName, &after))
+			require.Equal(t, before.Status, after.Status, "failed early returns must not change accepted status")
+			require.Contains(t, after.Finalizers, networkPolicyFinalizer)
+		})
+	}
+}
+
+func reconcileEngineWithInputSkew(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) time.Duration {
+	t.Helper()
+	var staleSource wafv1alpha1.RuleSource
+	require.NoError(t, k8sClient.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.source), &staleSource))
+	staleSource.Generation--
+	fixture.reconciler.Client = &skewedRuleSourceClient{
+		Client:      k8sClient,
+		sourceKey:   client.ObjectKeyFromObject(fixture.source),
+		staleSource: staleSource.DeepCopy(),
+	}
+	result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+	fixture.reconciler.Client = k8sClient
+	require.NoError(t, err)
+	return result.RequeueAfter
+}
+
+func ageEngineInputConsistencyRetry(t *testing.T, retries *inputConsistencyRetries, key types.NamespacedName) {
+	t.Helper()
+	retries.mu.Lock()
+	state, found := retries.states[key]
+	if found {
+		state.since = time.Now().Add(-2 * time.Minute)
+		retries.states[key] = state
+	}
+	retries.mu.Unlock()
+	require.True(t, found, "the skew must have created retry state")
+}
+
+func requireEngineInputConsistencyRetryCleared(t *testing.T, retries *inputConsistencyRetries, key types.NamespacedName) {
+	t.Helper()
+	retries.mu.Lock()
+	_, found := retries.states[key]
+	retries.mu.Unlock()
+	require.False(t, found, "a successful non-skew state must clear the previous skew age")
+}
+
+func requireEngineInputConsistencyRetryPresent(t *testing.T, retries *inputConsistencyRetries, key types.NamespacedName) {
+	t.Helper()
+	retries.mu.Lock()
+	_, found := retries.states[key]
+	retries.mu.Unlock()
+	require.True(t, found, "an API or cleanup error must preserve the previous skew age")
+}
+
+func recreateEngineForInputRetryTest(t *testing.T, fixture *engineNoopFixture, request ctrl.Request) {
+	t.Helper()
+	engine := utils.NewTestEngine(utils.EngineOptions{
+		Name:        request.Name,
+		Namespace:   request.Namespace,
+		RuleSetName: fixture.ruleSet.Name,
+		GatewayName: fixture.gateway.Name,
+		WasmURL:     utils.DefaultTestWasmURL,
+		WasmSHA256:  utils.DefaultTestWasmSHA256,
+	})
+	require.NoError(t, k8sClient.Create(fixture.ctx, engine))
+	fixture.engine = engine
+	fixture.reconciler.Client = k8sClient
+	result, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, 100*time.Millisecond, result.RequeueAfter, "the recreated Engine first needs its finalizer")
 }
 
 func TestEngineReconciler_FailurePolicyChangeCannotReuseContentlessRenderEntry(t *testing.T) {
@@ -565,14 +926,21 @@ func TestEngineReconciler_FailurePolicyChangeCannotReuseContentlessRenderEntry(t
 		stripRuleDataSpec:   true,
 	}
 	fixture.reconciler.Client = contentless
-	_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
-	require.Error(t, err, "a new render key must load and verify content before acceptance")
-	require.Equal(t, 1, contentless.sourceGets, "a render-cache key miss reads each input once")
-	require.Equal(t, 1, contentless.dataGets)
+	apiCounts := &apiReaderOperationCounts{}
+	fixture.reconciler.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
+	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err, "a render-cache key miss must load full inputs from the direct API reader")
+	require.Equal(t, bootstrapConvergeRetryAfter, result.RequeueAfter)
+	require.Equal(t, 2, contentless.sourceGets, "the cache identity is read and rechecked")
+	require.Equal(t, 2, contentless.dataGets)
+	apiSourceGets, apiDataGets := apiCounts.inputGets()
+	require.EqualValues(t, 1, apiSourceGets)
+	require.EqualValues(t, 1, apiDataGets)
 
-	var afterFailure wafv1alpha1.Engine
-	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &afterFailure))
-	require.Equal(t, before.Status.AcceptedConfiguration, afterFailure.Status.AcceptedConfiguration)
+	var afterChange wafv1alpha1.Engine
+	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &afterChange))
+	require.NotNil(t, afterChange.Status.AcceptedConfiguration)
+	require.Equal(t, wafv1alpha1.FailurePolicyAllow, afterChange.Status.AcceptedConfiguration.FailurePolicy)
 
 	fixture.reconciler.Client = k8sClient
 	_, err = fixture.reconciler.Reconcile(fixture.ctx, req)
@@ -665,21 +1033,22 @@ func TestEngineReconciler_SameContentInputUIDOrGenerationDoesNotUseContentlessFa
 				stripRuleDataSpec:   test.stripRuleDataSpec,
 			}
 			fixture.reconciler.Client = contentless
+			apiCounts := &apiReaderOperationCounts{}
+			fixture.reconciler.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
 			result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
-			require.Equal(t, 1, contentless.sourceGets, "an identity miss must use the already-read input")
-			require.Equal(t, 1, contentless.dataGets, "an identity miss must use the already-read input")
-			if test.emptyRulesPolicy == wafv1alpha1.EmptyRulesPolicyAllow {
-				require.NoError(t, err)
-				require.Equal(t, ruleSetAcceptanceRetryAfter, result.RequeueAfter)
-			} else {
-				require.Error(t, err, "changed input identity must not reuse the old contentless cache entry")
-			}
+			require.NoError(t, err, "an identity miss must fetch full content from the direct API reader")
+			require.Zero(t, result.RequeueAfter)
+			require.Equal(t, 2, contentless.sourceGets, "the cache identity is read and rechecked")
+			require.Equal(t, 2, contentless.dataGets)
+			apiSourceGets, apiDataGets := apiCounts.inputGets()
+			require.Equal(t, int64(len(fixture.ruleSet.Spec.Sources)), apiSourceGets)
+			require.Equal(t, int64(len(fixture.ruleSet.Spec.Data)), apiDataGets)
 
-			var afterFailure wafv1alpha1.Engine
-			require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &afterFailure))
-			require.Equal(t, before.Status.AcceptedConfiguration, afterFailure.Status.AcceptedConfiguration,
-				"unverified new input must not replace the last accepted configuration")
+			var afterChange wafv1alpha1.Engine
+			require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &afterChange))
+			require.Equal(t, before.Status.AcceptedConfiguration, afterChange.Status.AcceptedConfiguration,
+				"identical content with a new input identity must retain its accepted record")
 
 			fixture.reconciler.Client = k8sClient
 			result, err = fixture.reconciler.Reconcile(fixture.ctx, req)
@@ -1142,7 +1511,8 @@ func TestEngineReconciler_RenderCacheRevalidatesChangesAndClearsOnDelete(t *test
 	fixture.reconciler.Client = mutatingClient
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, 100*time.Millisecond, result.RequeueAfter, "a source edit during verification must still requeue before applying")
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter,
+		"a source edit during verification must retry even though the Engine has no RuleSource watch")
 	assert.Equal(t, 2, mutatingClient.sourceGets)
 
 	var afterChangedRead wafv1alpha1.Engine
@@ -1400,6 +1770,34 @@ func (c *skewedRuleSourceClient) Get(ctx context.Context, key client.ObjectKey, 
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
+type engineConflictListClient struct {
+	client.Client
+	current *wafv1alpha1.Engine
+	winner  *wafv1alpha1.Engine
+}
+
+func (c *engineConflictListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	engines, ok := list.(*wafv1alpha1.EngineList)
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	foundCurrent := false
+	for i := range engines.Items {
+		if engines.Items[i].Name == c.current.Name && engines.Items[i].Namespace == c.current.Namespace {
+			foundCurrent = true
+			break
+		}
+	}
+	if !foundCurrent {
+		engines.Items = append(engines.Items, *c.current.DeepCopy())
+	}
+	engines.Items = append(engines.Items, *c.winner.DeepCopy())
+	return nil
+}
+
 func (c *ruleSetInputTestClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	switch obj.(type) {
 	case *wafv1alpha1.RuleSource:
@@ -1429,6 +1827,41 @@ type telemetryDeleteErrorClient struct {
 	client.Client
 	err     error
 	deletes int
+}
+
+type gatewayGetErrorClient struct {
+	client.Client
+	gatewayKey types.NamespacedName
+	err        error
+}
+
+type failEngineGetClient struct {
+	client.Client
+	engineKey types.NamespacedName
+	failAt    int
+	calls     int
+	err       error
+}
+
+func (c *failEngineGetClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == c.engineKey {
+		if _, ok := obj.(*wafv1alpha1.Engine); ok {
+			c.calls++
+			if c.calls == c.failAt {
+				return c.err
+			}
+		}
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *gatewayGetErrorClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == c.gatewayKey {
+		if _, ok := obj.(*gatewayv1.Gateway); ok {
+			return c.err
+		}
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 func (c *telemetryDeleteErrorClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
