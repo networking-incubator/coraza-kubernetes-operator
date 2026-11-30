@@ -1,4 +1,4 @@
-{{- if and (not .Values.tls.existingSecret) .Values.tls.generate }}
+{{- if include "coraza-operator.tlsGenerate" . }}
 {{- /* The generated Secret always uses the default keys; a custom name would
 leave the listener looking for a file that does not exist. */}}
 {{- if or

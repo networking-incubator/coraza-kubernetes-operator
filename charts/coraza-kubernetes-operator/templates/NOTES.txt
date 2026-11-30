@@ -10,7 +10,7 @@ WARNING: HA is not currently supported (see issue #38).
 Running multiple replicas may cause undefined behavior.
 {{- end }}
 
-{{- if and (not .Values.tls.existingSecret) .Values.tls.generate }}
+{{- if include "coraza-operator.tlsGenerate" . }}
 
 WARNING: a self-signed serving certificate (365-day CA and leaf) was generated
 for this release. It is reused across `helm upgrade` via `lookup`, which only

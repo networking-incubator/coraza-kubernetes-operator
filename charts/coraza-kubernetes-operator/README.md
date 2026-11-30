@@ -42,7 +42,7 @@ helm template coraza-kubernetes-operator \
   -f charts/coraza-kubernetes-operator/examples/openshift-values.yaml
 ```
 
-When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` are omitted from the pod security context so OpenShift can inject its own UID via SCCs.
+When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` are omitted from the pod security context so OpenShift can inject its own UID via SCCs, and the serving certificate comes from the OpenShift service CA (see [Serving certificate](#serving-certificate)).
 
 ## Values
 
@@ -86,9 +86,10 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `tls.existingSecret`                                  | string | `""`                                                      | Existing Secret with `ca.crt`, `tls.crt`, and `tls.key` for the ECDS/WASM endpoint. Required for GitOps and static-manifest installs |
 | `tls.generate`                                        | bool   | `true`                                                    | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template` and GitOps (Argo CD, Flux) |
 | `tls.sans`                                            | list   | `[]`                                                      | Extra DNS SANs added when the serving certificate is generated. Changing this list does not update a reused Secret; rotate the certificate and restart the operator before using a newly added hostname. |
+| `tls.serviceCA.enabled`                               | bool   | `null`                                                    | Use the OpenShift service CA for the serving certificate (`serving-cert-secret-name` on the Service, `inject-cabundle` ConfigMap for the CA). `null` follows `openshift.enabled` unless `tls.existingSecret` is set. Takes precedence over `tls.generate` |
 | `defaultWasmImage`                                    | string | `""`                                                      | Deprecated and ignored. Use the bundled module or `spec.driver.wasm.url` with `sha256`. |
 | `createNamespace`                                     | bool   | `true`                                                    | Manage the release namespace with Pod Security Standard labels. Requires `--create-namespace` on first install |
-| `openshift.enabled`                                   | bool   | `false`                                                   | Omit UID/fsGroup from pod security context for OpenShift SCC compatibility                                  |
+| `openshift.enabled`                                   | bool   | `false`                                                   | Omit UID/fsGroup from pod security context for OpenShift SCC compatibility, and default `tls.serviceCA.enabled` on |
 | `podSecurityStandard.version`                         | string | `latest`                                                  | Kubernetes version for Pod Security Standard labels (`latest` or `vX.YZ`)                                    |
 | **Kubernetes version**                                | string | `1.32+`                                                   | Minimum cluster version required by this chart                                                              |
 | `nodeSelector`                                        | object | `{}`                                                      | Node selector constraints                                                                                   |
@@ -101,7 +102,9 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 
 ### Serving certificate
 
-The ECDS and WASM asset endpoint is served over TLS. The chart has two modes:
+The ECDS and WASM asset endpoint is served over TLS. The chart has three modes:
+
+- **OpenShift service CA (default with `openshift.enabled=true`, `tls.serviceCA.enabled`):** the operator Service is annotated with `service.beta.openshift.io/serving-cert-secret-name`, so OpenShift issues and renews `tls.crt`/`tls.key` into `<release>-service-ca-cert`; a `<release>-service-ca` ConfigMap annotated `service.beta.openshift.io/inject-cabundle: "true"` provides the CA, mounted at `/etc/coraza-ca`. Helm renders no key material, so this is also safe for `helm template` and GitOps. Restart the operator after the service CA itself rotates. Upgrading an existing OpenShift release switches it to the service CA; set `tls.serviceCA.enabled=false` to keep the generated certificate.
 
 - **`helm install` / `helm upgrade` (default, `tls.generate=true`):** Helm generates a self-signed CA and leaf certificate, both valid for **365 days**, into `<release>-serving-cert`, and reuses that Secret on later upgrades via `lookup`. Reuse — and therefore a stable CA — is a `helm install`/`helm upgrade` behavior only.
 - **`tls.existingSecret` / `tls.generate=false`:** the chart creates no certificate; the named Secret (keys `ca.crt`, `tls.crt`, `tls.key`) must already exist in the release namespace.

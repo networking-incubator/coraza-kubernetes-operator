@@ -23,7 +23,7 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
-        {{- if not .Values.openshift.enabled }}
+        {{- if not (include "coraza-operator.openshift" .) }}
         runAsUser: 65532
         fsGroup: 65532
         {{- end }}
@@ -61,7 +61,11 @@ spec:
             - --xds-cert-path=/etc/coraza-tls
             - --xds-cert-name={{ .Values.tls.certName | default "tls.crt" }}
             - --xds-key-name={{ .Values.tls.keyName | default "tls.key" }}
+            {{- if include "coraza-operator.serviceCA" . }}
+            - --xds-ca-path=/etc/coraza-ca/ca.crt
+            {{- else }}
             - --xds-ca-path=/etc/coraza-tls/{{ .Values.tls.caName | default "ca.crt" }}
+            {{- end }}
             - --xds-auth-failure-rate={{ .Values.xds.authFailureRate }}
             - --xds-auth-failure-burst={{ .Values.xds.authFailureBurst }}
             - --xds-max-request-bytes={{ int .Values.xds.maxRequestBytes }}
@@ -169,6 +173,11 @@ spec:
             - name: xds-serving-cert
               mountPath: /etc/coraza-tls
               readOnly: true
+            {{- if include "coraza-operator.serviceCA" . }}
+            - name: xds-ca
+              mountPath: /etc/coraza-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.metrics.certSecret }}
             - name: metrics-certs
               mountPath: /etc/metrics-certs
@@ -183,7 +192,18 @@ spec:
       volumes:
         - name: xds-serving-cert
           secret:
-            secretName: {{ .Values.tls.existingSecret | default (printf "%s-serving-cert" (include "coraza-operator.fullname" .)) }}
+            secretName: {{ include "coraza-operator.servingCertSecretName" . }}
+        {{- if include "coraza-operator.serviceCA" . }}
+        # Injected by the OpenShift service CA. Mapping only service-ca.crt
+        # keeps the kubelet from starting the operator before the bundle is
+        # there, so the CA it caches at startup is never empty.
+        - name: xds-ca
+          configMap:
+            name: {{ include "coraza-operator.serviceCABundleName" . }}
+            items:
+              - key: service-ca.crt
+                path: ca.crt
+        {{- end }}
         {{- if .Values.metrics.certSecret }}
         - name: metrics-certs
           secret:
