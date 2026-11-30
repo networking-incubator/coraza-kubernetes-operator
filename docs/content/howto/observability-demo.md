@@ -39,7 +39,7 @@ Open [http://localhost:3000](http://localhost:3000):
 
 Dashboards appear under folder **Coraza WAF**:
 
-- **Coraza Operator — Overview** — health summary, validation rates/latency, reconciliation, Kubernetes API & workqueue
+- **Coraza Operator — Overview** — health summary, validation rates/latency, reconciliation, Kubernetes API & workqueue, ECDS serving
 - **Coraza Operator — Resources** — per-namespace CR drill-down with condition tables
 
 Run `make observability.grafana.url` to print credentials and dashboard UIDs.
@@ -51,6 +51,7 @@ Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 | Health summary | Recording-rule counts for not-ready Engines and RuleSets, degraded RuleSources, and the reconcile error ratio. |
 | Validation | `coraza_*_validations_total` rates and latency — spikes on bad rule edits |
 | Kubernetes API & workqueue | `rest_client_*` pressure and controller queue retries |
+| ECDS serving | `coraza_xds_*` streams against the limit, ACK/NACK, refusals, authentication, publication lag, WASM downloads and certificates; see [ECDS serving plane]({{< relref "monitoring-prometheus#ecds-serving-plane" >}}) |
 
 ## What `make observability.demo` does
 
