@@ -49,3 +49,36 @@ def detect_container_runtime() -> str:
     die("Neither docker nor podman is available")
     return ""  # unreachable, satisfies type checker
 
+
+
+# ---------------------------------------------------------------------------
+# Image Builds
+# ---------------------------------------------------------------------------
+
+# Platforms built when MULTI_ARCH is set. Keep in sync with the
+# operatorframework.io/arch.* labels in bundle/base/csv-template.yaml.
+DEFAULT_PLATFORMS = "linux/amd64,linux/arm64"
+
+
+def multi_arch_enabled() -> bool:
+    """True when MULTI_ARCH is set to anything other than empty, 0 or false."""
+    return os.environ.get("MULTI_ARCH", "").strip().lower() not in ("", "0", "false")
+
+
+def image_build_commands(runtime: str, image: str, args: list[str], *, multi_arch: bool, platforms: str) -> list[list[str]]:
+    """Return the commands that build image from args (build flags and context).
+
+    Without multi_arch the image is built for the host platform and kept in the
+    local image store. With multi_arch every platform is built and the result is
+    pushed as one manifest list, because a multi-platform image cannot be loaded
+    into the local store: docker uses buildx, podman a local manifest.
+    """
+    if not multi_arch:
+        return [[runtime, "build", "-t", image, *args]]
+    if runtime == "podman":
+        return [
+            ["podman", "manifest", "rm", image],
+            ["podman", "build", "--platform", platforms, "--manifest", image, *args],
+            ["podman", "manifest", "push", "--all", image, f"docker://{image}"],
+        ]
+    return [["docker", "buildx", "build", "--platform", platforms, "--push", "-t", image, *args]]

@@ -246,9 +246,10 @@ jobs:
           VERSION: ${{ github.ref_name }}
 
       - name: build and push catalog image
-        run: make catalog.build.multiarch
+        run: make catalog.build
         env:
           VERSION: ${{ github.ref_name }}
+          MULTI_ARCH: "1"
 
   publish-release:
     name: publish github release

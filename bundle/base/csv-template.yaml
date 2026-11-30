@@ -10,7 +10,7 @@ metadata:
     support: networking-incubator
   labels:
     # OperatorHub assumes amd64 only unless the CSV declares otherwise. Keep in
-    # sync with PLATFORMS in the Makefile.
+    # sync with DEFAULT_PLATFORMS in hack/lib/container_runtime.py.
     operatorframework.io/arch.amd64: supported
     operatorframework.io/arch.arm64: supported
     operatorframework.io/os.linux: supported

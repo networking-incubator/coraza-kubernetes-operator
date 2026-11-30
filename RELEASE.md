@@ -248,9 +248,10 @@ images alongside the operator image:
 2. `make bundle.build bundle.push` — builds and pushes the bundle image
 3. `make catalog.update` — adds the new version to `catalog.yaml` channel entries
    (with `replaces` pointing to the previous version)
-4. `make catalog.build.multiarch` — builds and pushes the catalog image for
+4. `MULTI_ARCH=1 make catalog.build` — builds and pushes the catalog image for
    `linux/amd64` and `linux/arm64` (runs `opm render` inside the build to pull
-   each bundle image and embed its full content)
+   each bundle image and embed its full content). Without `MULTI_ARCH` it builds
+   only the host architecture; push that with `make catalog.push`.
 
 **Key files:**
 

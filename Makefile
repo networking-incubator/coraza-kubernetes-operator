@@ -153,30 +153,9 @@ build.binaries:
 .PHONY: build
 build: manifests generate fmt vet lint build.binaries
 
-# Platforms for multi-arch images (build.image.multiarch, catalog.build.multiarch).
-# Keep in sync with the operatorframework.io/arch.* labels in bundle/base/csv-template.yaml.
-PLATFORMS ?= linux/amd64,linux/arm64
-
-# $(call image-build,<image>,<build args and context>) builds <image> for the
-# host platform. With MULTIARCH=1 it builds every platform in PLATFORMS and
-# pushes the result as one manifest list, since a multi-platform image cannot be
-# loaded into the local image store: docker uses buildx, podman a local manifest.
-image-build = $(if $(filter 1,$(MULTIARCH)),$(image-build-multiarch),$(CONTAINER_TOOL) build -t $(1) $(2))
-image-build-multiarch = if [ "$(strip $(CONTAINER_TOOL))" = podman ]; then \
-		{ $(CONTAINER_TOOL) manifest rm $(1) >/dev/null 2>&1 || true; } && \
-		$(CONTAINER_TOOL) build --platform $(PLATFORMS) --manifest $(1) $(2) && \
-		$(CONTAINER_TOOL) manifest push --all $(1) docker://$(1); \
-	else \
-		$(CONTAINER_TOOL) buildx build --platform $(PLATFORMS) --push -t $(1) $(2); \
-	fi
-
 .PHONY: build.image
-build.image: container-engine-detect
-	$(call image-build,${CONTROLLER_MANAGER_CONTAINER_IMAGE},$(OCI_LABELS_OPERATOR) .)
-
-.PHONY: build.image.multiarch
-build.image.multiarch: MULTIARCH = 1
-build.image.multiarch: build.image ## Build and push the operator image for every platform in PLATFORMS
+build.image: container-engine-detect ## Build the operator image (MULTI_ARCH=1: build and push every platform)
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py ${CONTROLLER_MANAGER_CONTAINER_IMAGE} $(OCI_LABELS_OPERATOR) .
 
 .PHONY: build.installer
 build.installer: manifests generate helm.sync ## Build a single install manifest (CRDs + operator)
@@ -609,7 +588,7 @@ catalog.update: ## Add the current VERSION to the OLM catalog channel
 	python3 hack/update_catalog.py $(CATALOG_FILE) $(VERSION) coraza-kubernetes-operator $(OLM_CHANNEL)
 
 .PHONY: catalog.build
-catalog.build: container-engine-detect ## Build the OLM catalog image (renders bundles via opm)
+catalog.build: container-engine-detect ## Build the OLM catalog image (MULTI_ARCH=1: build and push every platform; needs QEMU/binfmt)
 	@rm -rf $(CATALOG_DIR)/bundles && mkdir -p $(CATALOG_DIR)/bundles
 	@if [ -z "$${BUNDLE_IMGS}" ] && [ -d "$(BUNDLE_DIR)/manifests" ]; then \
 		cp -r $(BUNDLE_DIR) $(CATALOG_DIR)/bundles/local; \
@@ -621,17 +600,11 @@ catalog.build: container-engine-detect ## Build the OLM catalog image (renders b
 	else \
 		bundle_imgs=$$(python3 hack/list_bundle_images.py $(CATALOG_FILE) $(BUNDLE_IMG_BASE)); \
 	fi && \
-	$(call image-build,$(CATALOG_IMG),$(OCI_LABELS_CATALOG) \
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py $(CATALOG_IMG) $(OCI_LABELS_CATALOG) \
 		--build-arg OPM_VERSION=$(OPM_VERSION) \
 		--build-arg BUNDLE_IMGS="$$bundle_imgs" \
-		-f $(CATALOG_DIR)/Dockerfile $(CATALOG_DIR))
+		-f $(CATALOG_DIR)/Dockerfile $(CATALOG_DIR)
 	@rm -rf $(CATALOG_DIR)/bundles
-
-# The catalog's final stage runs opm, so non-native platforms need QEMU/binfmt
-# (bundled with Docker Desktop and Podman machine; docker/setup-qemu-action in CI).
-.PHONY: catalog.build.multiarch
-catalog.build.multiarch: MULTIARCH = 1
-catalog.build.multiarch: catalog.build ## Build and push the OLM catalog image for every platform in PLATFORMS
 
 .PHONY: catalog.push
 catalog.push: container-engine-detect ## Push the OLM catalog image
