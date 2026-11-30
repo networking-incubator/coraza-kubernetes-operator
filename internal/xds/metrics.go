@@ -46,6 +46,7 @@ type Metrics struct {
 	bundledManifestVerified prometheus.Gauge
 	servingCertNotAfter     prometheus.Gauge
 	caNotAfter              prometheus.Gauge
+	servingCertVerified     prometheus.Gauge
 }
 
 // NewMetrics registers the serving-plane metrics with reg.
@@ -115,6 +116,10 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Name: "coraza_xds_ca_not_after_seconds",
 			Help: "Unix time at which the CA chain that verifies the xDS serving certificate expires (0 until both are loaded).",
 		}),
+		servingCertVerified: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "coraza_xds_serving_cert_verified",
+			Help: "Whether the xDS CA bundle this pod cached verifies its loaded serving certificate (1=yes, 0=no or not loaded yet; pair with coraza_xds_ca_not_after_seconds > 0).",
+		}),
 	}
 
 	// The gauge must age between reconciles: a stuck Engine returns without a
@@ -130,7 +135,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		m.authThrottled, m.refusals,
 		m.publicationLag, m.hashMismatch, m.coldReconstruction,
 		m.snapshotVersionInfo, m.wasmAssetRequests, m.bundledManifestVerified,
-		m.servingCertNotAfter, m.caNotAfter,
+		m.servingCertNotAfter, m.caNotAfter, m.servingCertVerified,
 	} {
 		if err := reg.Register(collector); err != nil {
 			return nil, err
@@ -329,4 +334,17 @@ func (m *Metrics) SetCANotAfter(notAfter time.Time) {
 		return
 	}
 	m.caNotAfter.Set(float64(notAfter.Unix()))
+}
+
+// SetServingCertVerified records whether the cached CA bundle verifies the
+// loaded serving certificate.
+func (m *Metrics) SetServingCertVerified(verified bool) {
+	if m == nil {
+		return
+	}
+	value := 0.0
+	if verified {
+		value = 1
+	}
+	m.servingCertVerified.Set(value)
 }

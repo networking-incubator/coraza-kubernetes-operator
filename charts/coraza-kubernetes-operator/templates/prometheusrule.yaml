@@ -134,7 +134,27 @@ spec:
             severity: critical
           annotations:
             summary: "Coraza xDS certificate has expired"
-            description: 'An xDS serving certificate or CA of pod {{ "{{" }} $labels.pod {{ "}}" }} has expired. Gateways cannot receive WAF configuration until it is rotated.'
+            description: 'An xDS serving certificate or CA of pod {{ "{{" }} $labels.pod {{ "}}" }} has expired. Gateways cannot receive WAF configuration until it is rotated. If the CA on disk was already rotated, restart the operator Deployment to reload it: the operator caches the CA it first reads.'
+
+        # The CA bundle this pod cached no longer verifies the serving
+        # certificate it serves, for example after the certificate was reissued
+        # under a new CA, unless tls.crt carries the new CA signed by the old
+        # one. "> 0" skips the time before both are loaded; "unless" leaves any
+        # expired certificate in the cached bundle or tls.crt to
+        # CorazaXDSCertificateExpired.
+        - alert: CorazaXDSServingCertificateUnverified
+          expr: >-
+            coraza_xds_serving_cert_verified == 0 and coraza_xds_ca_not_after_seconds > 0
+            unless on (namespace, pod)
+            min by (namespace, pod) (
+              {__name__=~"coraza_xds_serving_cert_not_after_seconds|coraza_xds_ca_not_after_seconds"} > 0
+            ) - time() <= 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Coraza xDS CA no longer verifies the serving certificate"
+            description: 'The xDS CA bundle cached by pod {{ "{{" }} $labels.pod {{ "}}" }} no longer verifies its serving certificate, so Gateways that trust that CA reject it. Restart the operator Deployment to reload the CA on all replicas, for example after the certificate was reissued under a new CA.'
 
         {{- with .Values.metrics.prometheusRule.rules }}
         {{- toYaml . | nindent 8 }}

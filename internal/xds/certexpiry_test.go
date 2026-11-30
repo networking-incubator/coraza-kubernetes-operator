@@ -37,9 +37,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// issueCertificate returns a certificate valid until notAfter, signed by
-// parent (self-signed when parent is nil), with its DER and key.
+// issueCertificate returns a certificate for CN localhost valid until
+// notAfter, signed by parent (self-signed when parent is nil), with its DER
+// and key.
 func issueCertificate(t *testing.T, notAfter time.Time, isCA bool, parent *x509.Certificate, parentKey ed25519.PrivateKey) (*x509.Certificate, []byte, ed25519.PrivateKey) {
+	t.Helper()
+	return issueNamedCertificate(t, "localhost", notAfter, isCA, parent, parentKey)
+}
+
+// issueNamedCertificate is issueCertificate with subject CN commonName.
+func issueNamedCertificate(t *testing.T, commonName string, notAfter time.Time, isCA bool, parent *x509.Certificate, parentKey ed25519.PrivateKey) (*x509.Certificate, []byte, ed25519.PrivateKey) {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -47,7 +54,7 @@ func issueCertificate(t *testing.T, notAfter time.Time, isCA bool, parent *x509.
 	require.NoError(t, err)
 	template := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "localhost"},
+		Subject:               pkix.Name{CommonName: commonName},
 		DNSNames:              []string{"localhost"},
 		NotBefore:             notAfter.Add(-365 * 24 * time.Hour),
 		NotAfter:              notAfter,
@@ -118,8 +125,10 @@ func TestCertificateExpiryReportsGaugesAndLogs(t *testing.T) {
 			// earliest certificate of the bundle.
 			_, laterPEM, _ := expiringCertificate(t, tt.notAfter.Add(time.Hour))
 			_, earliestPEM, _ := expiringCertificate(t, tt.notAfter)
+			metrics.servingCertVerified.Set(1) // the observation must write 0
 			expiry.observeCA(append(laterPEM, earliestPEM...))
 			assert.Equal(t, float64(tt.notAfter.Unix()), testutil.ToFloat64(metrics.caNotAfter))
+			assert.Zero(t, testutil.ToFloat64(metrics.servingCertVerified))
 
 			output := logs.String()
 			assert.Contains(t, output, "No certificate chain in the xDS CA bundle verifies the serving certificate")
@@ -157,24 +166,27 @@ func TestCertificateExpiryFollowsTheChainThatVerifies(t *testing.T) {
 	signedByExpiredIntermediate := &tls.Certificate{Certificate: [][]byte{expiredChainLeafDER, expiredIntermediateDER}, Leaf: expiredChainLeaf}
 
 	tests := []struct {
-		name   string
-		leaf   *tls.Certificate
-		bundle []byte
-		want   time.Time
-		logs   string
+		name     string
+		leaf     *tls.Certificate
+		bundle   []byte
+		want     time.Time
+		verified float64
+		logs     string
 	}{
-		{name: "the new root signs the leaf", leaf: signedByRoot, bundle: bundle, want: newRoot.NotAfter},
-		{name: "an intermediate in tls.crt expires first", leaf: signedByIntermediate, bundle: bundle, want: intermediate.NotAfter},
-		{name: "a leaf not valid yet", leaf: notValidYet, bundle: bundle, want: newRoot.NotAfter},
+		{name: "the new root signs the leaf", leaf: signedByRoot, bundle: bundle, want: newRoot.NotAfter, verified: 1},
+		{name: "an intermediate in tls.crt expires first", leaf: signedByIntermediate, bundle: bundle, want: intermediate.NotAfter, verified: 1},
+		{name: "a leaf not valid yet", leaf: notValidYet, bundle: bundle, want: newRoot.NotAfter, verified: 1},
 		{name: "only the expired root is distributed", leaf: signedByRoot, bundle: pemCertificate(oldDER), want: now.Add(-time.Hour), logs: "has expired"},
 		{name: "an expired intermediate in tls.crt", leaf: signedByExpiredIntermediate, bundle: pemCertificate(newDER), want: expiredIntermediate.NotAfter, logs: "has expired"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			expiry, metrics, logs := newTestExpiry(t)
+			metrics.servingCertVerified.Set(-1) // the observation must write 0 or 1
 			expiry.observeCA(tt.bundle)
 			expiry.observeServingCert(current(tt.leaf))
 			assert.Equal(t, float64(tt.want.Unix()), testutil.ToFloat64(metrics.caNotAfter))
+			assert.Equal(t, tt.verified, testutil.ToFloat64(metrics.servingCertVerified))
 			if tt.logs == "" {
 				assert.NotContains(t, logs.String(), "has expired")
 			} else {
@@ -199,12 +211,99 @@ func TestCertificateExpiryRefreshKeepsAnExpiredIntermediate(t *testing.T) {
 	expiry.observeCA(pemCertificate(rootDER))
 	expiry.observeServingCert(current(&tls.Certificate{Certificate: [][]byte{leafDER, intermediateDER}, Leaf: leaf}))
 	require.Equal(t, float64(intermediate.NotAfter.Unix()), testutil.ToFloat64(metrics.caNotAfter))
+	require.Equal(t, float64(1), testutil.ToFloat64(metrics.servingCertVerified))
 
 	expiry.now = func() time.Time { return now.Add(20 * 24 * time.Hour) }
 	expiry.refresh()
 	assert.Equal(t, float64(intermediate.NotAfter.Unix()), testutil.ToFloat64(metrics.caNotAfter), "the gauge must not move to the root's expiry")
+	assert.Zero(t, testutil.ToFloat64(metrics.servingCertVerified), "the refresh must report the chain no longer verifies")
 	assert.Contains(t, logs.String(), "has expired")
 	assert.Contains(t, logs.String(), "No certificate chain in the xDS CA bundle verifies the serving certificate")
+}
+
+// TestCertificateExpiryReportsWhetherTheCAVerifies renews the serving
+// certificate under a new CA while the operator keeps the old bundle, as after
+// a service CA rotation, then swaps the bundle. Both expiries stay the same
+// across the renewal, so the verified gauge must not depend on them changing.
+func TestCertificateExpiryReportsWhetherTheCAVerifies(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	caExpiry, leafExpiry := now.Add(365*24*time.Hour), now.Add(90*24*time.Hour)
+	oldCA, oldCADER, oldCAKey := issueCertificate(t, caExpiry, true, nil, nil)
+	newCA, newCADER, newCAKey := issueCertificate(t, caExpiry, true, nil, nil)
+	oldLeaf, oldLeafDER, _ := issueCertificate(t, leafExpiry, false, oldCA, oldCAKey)
+	newLeaf, newLeafDER, _ := issueCertificate(t, leafExpiry, false, newCA, newCAKey)
+
+	expiry, metrics, _ := newTestExpiry(t)
+	expiry.observeServingCert(current(&tls.Certificate{Certificate: [][]byte{oldLeafDER}, Leaf: oldLeaf}))
+	assert.Zero(t, testutil.ToFloat64(metrics.servingCertVerified), "zero until the bundle is loaded")
+	expiry.observeCA(pemCertificate(oldCADER))
+	require.Equal(t, float64(1), testutil.ToFloat64(metrics.servingCertVerified))
+
+	expiry.observeServingCert(current(&tls.Certificate{Certificate: [][]byte{newLeafDER}, Leaf: newLeaf}))
+	assert.Zero(t, testutil.ToFloat64(metrics.servingCertVerified), "the cached CA does not verify the renewed certificate")
+	assert.Equal(t, float64(caExpiry.Unix()), testutil.ToFloat64(metrics.caNotAfter))
+
+	metrics.servingCertVerified.Set(1) // the refresh must write 0
+	expiry.refresh()
+	assert.Zero(t, testutil.ToFloat64(metrics.servingCertVerified), "a refresh keeps reporting the mismatch")
+
+	expiry.observeCA(pemCertificate(newCADER))
+	assert.Equal(t, float64(1), testutil.ToFloat64(metrics.servingCertVerified), "the new bundle verifies the certificate")
+}
+
+// TestCertificateExpiryVerifiesACrossSignedRotation rotates the way the
+// OpenShift service CA does: tls.crt carries the leaf, the new CA, and the new
+// CA signed by the old one, so the cached old CA still verifies the leaf.
+// Without that bridge in tls.crt nothing verifies it.
+func TestCertificateExpiryVerifiesACrossSignedRotation(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	oldRoot, oldRootDER, oldRootKey := issueNamedCertificate(t, "old-ca", now.Add(300*24*time.Hour), true, nil, nil)
+	newCA, newCADER, newCAKey := issueNamedCertificate(t, "new-ca", now.Add(360*24*time.Hour), true, nil, nil)
+	bridgeTemplate := *newCA
+	bridgeTemplate.NotAfter = now.Add(200 * 24 * time.Hour)
+	bridgeDER, err := x509.CreateCertificate(rand.Reader, &bridgeTemplate, oldRoot, newCAKey.Public(), oldRootKey)
+	require.NoError(t, err)
+	leaf, leafDER, _ := issueCertificate(t, now.Add(90*24*time.Hour), false, newCA, newCAKey)
+
+	tests := []struct {
+		name     string
+		chain    [][]byte
+		verified float64
+		want     time.Time
+	}{
+		{name: "with the bridge", chain: [][]byte{leafDER, newCADER, bridgeDER}, verified: 1, want: bridgeTemplate.NotAfter},
+		{name: "without the bridge", chain: [][]byte{leafDER, newCADER}, verified: 0, want: oldRoot.NotAfter},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			expiry, metrics, _ := newTestExpiry(t)
+			metrics.servingCertVerified.Set(-1) // the observation must write 0 or 1
+			expiry.observeCA(pemCertificate(oldRootDER))
+			expiry.observeServingCert(current(&tls.Certificate{Certificate: tt.chain, Leaf: leaf}))
+			assert.Equal(t, tt.verified, testutil.ToFloat64(metrics.servingCertVerified))
+			assert.Equal(t, float64(tt.want.Unix()), testutil.ToFloat64(metrics.caNotAfter))
+		})
+	}
+}
+
+// TestCertificateExpiryFallsBackToAStaleCA keeps an expired old CA in the
+// cached bundle next to the current one and reissues the leaf under a third
+// CA: nothing verifies it, and the CA gauge falls back to the stale CA, so
+// CorazaXDSCertificateExpired fires instead of the unverified alert.
+func TestCertificateExpiryFallsBackToAStaleCA(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	stale, staleDER, _ := issueNamedCertificate(t, "stale-ca", now.Add(-time.Hour), true, nil, nil)
+	_, currentDER, _ := issueNamedCertificate(t, "current-ca", now.Add(365*24*time.Hour), true, nil, nil)
+	unknown, _, unknownKey := issueNamedCertificate(t, "unknown-ca", now.Add(365*24*time.Hour), true, nil, nil)
+	leaf, leafDER, _ := issueCertificate(t, now.Add(90*24*time.Hour), false, unknown, unknownKey)
+
+	expiry, metrics, _ := newTestExpiry(t)
+	metrics.servingCertVerified.Set(1) // the observation must write 0
+	expiry.observeCA(append(pemCertificate(staleDER), pemCertificate(currentDER)...))
+	expiry.observeServingCert(current(&tls.Certificate{Certificate: [][]byte{leafDER}, Leaf: leaf}))
+	assert.Zero(t, testutil.ToFloat64(metrics.servingCertVerified))
+	assert.Equal(t, float64(stale.NotAfter.Unix()), testutil.ToFloat64(metrics.caNotAfter))
+	assert.Less(t, testutil.ToFloat64(metrics.caNotAfter), float64(now.Unix()), "the fallback expiry is in the past")
 }
 
 func TestCertificateExpiryRefreshReportsAgain(t *testing.T) {
