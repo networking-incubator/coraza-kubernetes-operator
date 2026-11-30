@@ -82,6 +82,7 @@ func NewDependencies(config Config) (*Dependencies, error) {
 	if err != nil {
 		return nil, fmt.Errorf("register xDS metrics: %w", err)
 	}
+	metrics.SetMaxStreams(limits.MaxStreams)
 
 	store := NewSnapshotStore()
 	store.Logger = logger.WithName("xds-store")
@@ -93,6 +94,7 @@ func NewDependencies(config Config) (*Dependencies, error) {
 	authz.Logger = logger.WithName("xds-authz")
 	auth := NewAuthenticator(config.KubeClient.AuthenticationV1().TokenReviews(), config.TokenAudience,
 		limits.TokenReviewRevalidate, limits.StreamMaxLifetime, limits.TokenReviewTimeout, limits.TokenReviewRetries)
+	auth.Metrics = metrics
 	streams = NewStreamRegistry(auth, authz, limits, metrics)
 
 	server := NewServer(store, auth, authz, streams, limits, metrics)

@@ -90,6 +90,8 @@ type Authenticator struct {
 	now            func() time.Time
 	failureLimiter *authFailureLimiter
 	cache          sync.Map // sha256(token)+"|"+audience -> cachedIdentity
+	// Metrics records TokenReview attempts. Nil disables them.
+	Metrics *Metrics
 }
 
 // NewAuthenticator returns an Authenticator for the given client. An empty
@@ -235,7 +237,9 @@ func (a *Authenticator) review(ctx context.Context, token string) (*Identity, er
 			return nil, err
 		}
 		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.timeout)
+		start := time.Now()
 		review, err := a.create(callCtx, request)
+		a.Metrics.TokenReviewObserved(err, time.Since(start))
 		cancel()
 		if err == nil {
 			return a.identityFromReview(review)
@@ -438,10 +442,15 @@ func (r *StreamRegistry) RegisterWithCancel(parent context.Context, cancel conte
 func (r *StreamRegistry) Unregister(id uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.streams[id]; !ok {
+	session, ok := r.streams[id]
+	if !ok {
 		return
 	}
 	delete(r.streams, id)
+	// Counted here, once per registered stream. A lifecycle cancel landing
+	// after the handler returned but before this call relabels an "other" close.
+	// It precedes the active gauge so a reader that sees the gauge drop sees it.
+	r.metrics.StreamEnded(context.Cause(session.ctx))
 	r.metrics.StreamClosed()
 }
 
