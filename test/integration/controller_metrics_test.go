@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func TestCorazaControllerMetrics(t *testing.T) {
 
 	s.Step("obtain service account token")
 	cmd := fw.Kubectl(operatorNamespace, "create", "token",
-		"coraza-kubernetes-operator", "--duration=10m")
+		"coraza-kubernetes-operator", "--duration=30m")
 	tokenBytes, err := cmd.Output()
 	require.NoError(t, err, "create service account token")
 	token := strings.TrimSpace(string(tokenBytes))
@@ -140,4 +141,93 @@ func TestCorazaControllerMetrics(t *testing.T) {
 				"expected coraza_ruleset_info or coraza_rulesets metric after RuleSet creation")
 		}, framework.DefaultTimeout, framework.DefaultInterval)
 	})
+
+	// -------------------------------------------------------------------------
+	// Serve an Engine to a Gateway and verify the xDS serving-plane metrics
+	// -------------------------------------------------------------------------
+
+	s.Step("serve an Engine to a Gateway, verify xDS metrics")
+	t.Run("coraza_xds metrics report a Gateway being served", func(t *testing.T) {
+		ns := s.GenerateNamespace("metrics-xds")
+
+		s.CreateGateway(ns, "gw")
+		s.ExpectGatewayProgrammed(ns, "gw")
+
+		s.CreateRuleSource(ns, "base-rules", `SecRuleEngine On`)
+		s.CreateRuleSource(ns, "block-rules",
+			`SecRule ARGS|REQUEST_URI "@contains xdsmetrics" "id:5201,phase:2,deny,status:403,msg:'xDS metrics'"`)
+		s.CreateRuleSet(ns, "ruleset", []string{"base-rules", "block-rules"}, nil)
+		s.CreateEngine(ns, "engine", framework.EngineOpts{
+			RuleSetName: "ruleset",
+			GatewayName: "gw",
+		})
+		s.ExpectEngineReady(ns, "engine")
+
+		s.CreateEchoBackend(ns, "echo")
+		s.CreateHTTPRoute(ns, "route", "gw", "echo")
+
+		// The Gateway enforces the rules only once its proxy accepted the
+		// ECDS configuration, so its stream is open and acknowledged.
+		gw := s.ProxyToGateway(ns, "gw")
+		gw.ExpectBlocked("/?test=xdsmetrics")
+		gw.ExpectAllowed("/?test=safe")
+
+		// The test cluster runs one operator replica, so the scraped pod is
+		// the one serving the Gateway.
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			body := fetchMetrics(collect)
+			if body == "" {
+				return
+			}
+			atLeast := map[string]float64{
+				"coraza_xds_streams_active":   1,
+				"coraza_xds_streams_admitted": 1,
+				"coraza_xds_max_streams":      1,
+				"coraza_xds_acks_total":       1,
+				"coraza_xds_responses_total":  1,
+			}
+			for series, minimum := range atLeast {
+				value, ok := metricSample(body, series)
+				if assert.True(collect, ok, "expected %s to be exposed", series) {
+					assert.GreaterOrEqual(collect, value, minimum, "%s", series)
+				}
+			}
+
+			// Exported at 0 from start, so every value must be present.
+			for _, cause := range []string{"lifetime_expired", "revoked", "revalidate_failed", "resubscribe", "other"} {
+				series := fmt.Sprintf(`coraza_xds_stream_closes_total{cause=%q}`, cause)
+				_, ok := metricSample(body, series)
+				assert.True(collect, ok, "expected %s to be exposed", series)
+			}
+			for _, result := range []string{"success", "error"} {
+				series := fmt.Sprintf(`coraza_xds_token_review_duration_seconds_count{result=%q}`, result)
+				_, ok := metricSample(body, series)
+				assert.True(collect, ok, "expected %s to be exposed", series)
+			}
+
+			verified, ok := metricSample(body, "coraza_xds_serving_cert_verified")
+			if assert.True(collect, ok, "expected coraza_xds_serving_cert_verified to be exposed") {
+				assert.Equal(collect, 1.0, verified, "the cached CA must verify the serving certificate")
+			}
+		}, framework.DefaultTimeout, framework.DefaultInterval)
+	})
+}
+
+// metricSample returns the value of one series from a Prometheus text
+// exposition. series is the metric name with its labels as exposed, for
+// example `coraza_xds_stream_closes_total{cause="other"}`.
+func metricSample(body, series string) (float64, bool) {
+	for _, line := range strings.Split(body, "\n") {
+		rest, ok := strings.CutPrefix(line, series+" ")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			return 0, false
+		}
+		value, err := strconv.ParseFloat(fields[0], 64)
+		return value, err == nil
+	}
+	return 0, false
 }

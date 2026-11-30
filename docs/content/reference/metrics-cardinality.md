@@ -43,7 +43,33 @@ for counters by Prometheus convention).
 
 | Metric | Type | Labels | Worst-case series/cluster | Notes |
 |--------|------|--------|--------------------------|-------|
+| `coraza_xds_streams_active` | gauge | none | 1 per replica | Registered ECDS streams: streams with an authorized subscription. |
+| `coraza_xds_streams_admitted` | gauge | none | 1 per replica | Streams holding a slot against `--xds-max-streams`, including authenticated streams not yet registered by an authorized subscription. Read at scrape time from the counter the limit is enforced on. |
+| `coraza_xds_max_streams` | gauge | none | 1 per replica | The configured `--xds-max-streams` (default 512). |
+| `coraza_xds_stream_reconnects_total` | counter | none | 1 per replica | Streams registered, reconnects included. |
+| `coraza_xds_stream_limit_rejections_total` | counter | none | 1 per replica | Streams refused because `--xds-max-streams`, the per-pod cap (4 streams), the per-ServiceAccount cap or the per-namespace cap was reached. |
+| `coraza_xds_stream_closes_total` | counter | `cause` | 5 per replica | Registered streams that ended. Every cause is exported at 0 from start. `cause` ∈ {`lifetime_expired` (the stream reached `--xds-stream-max-lifetime`, default 10m, so a rotated token is re-read), `revoked` (no Engine or Gateway authorizes the stream's identity for its resource any more, or its token now belongs to another pod), `revalidate_failed` (its token was rejected on two revalidation passes in a row, every `--xds-token-review-revalidate`, default 2m), `resubscribe` (the operator reset it so the proxy subscribes again after it rejected a configuration), `other` (the peer closed it or the handler returned, including on a refusal counted in `coraza_xds_refusals_total`, and shutdown closes)}. |
+| `coraza_xds_responses_total` | counter | none | 1 per replica | ECDS discovery responses handed to a stream for sending, counted before the write, so a failed write is counted too. |
+| `coraza_xds_acks_total` | counter | none | 1 per replica | Responses the proxy acknowledged. |
+| `coraza_xds_nacks_total` | counter | `reason` | 2 per replica | Responses the proxy rejected. `reason` ∈ {`rejected` (a new rejection of the last response sent; the operator resets the stream after a back-off), `ignored` (a stale rejection of an earlier response, or a repeat while a retry waits)}. Created on first use. |
+| `coraza_xds_auth_successes_total` | counter | none | 1 per replica | Streams authenticated and admitted. |
+| `coraza_xds_auth_failures_total` | counter | `result` | 2 per replica | `result` ∈ {`error` (missing or malformed bearer token, a rejected token or a failed TokenReview, including on revalidation), `unauthorized` (an authenticated identity no Engine authorizes for the resource it asked for, at subscription or on revalidation)}. Created on first use. |
+| `coraza_xds_auth_throttled_total` | counter | none | 1 per replica | Authentication attempts refused by the per-peer-IP failure budget (`--xds-auth-failure-rate`, `--xds-auth-failure-burst`). |
+| `coraza_xds_token_review_duration_seconds` | histogram | `result` | 2 × 13 per replica | Each TokenReview API attempt, retries included, at stream admission and on revalidation. `result` ∈ {`success` (the API server answered, whether or not it authenticated the token), `error` (failed, timed out or panicked)}; both exported from start. Buckets 5ms to 5s: 10 buckets + `+Inf` + sum + count. |
 | `coraza_xds_refusals_total` | counter | `reason` | 9 per replica | ECDS requests and streams the listener refused or reset. `reason` ∈ {`method` (a gRPC method other than the ECDS stream), `request_size` (a request above `--xds-max-request-bytes`), `slow_request` (a request that did not arrive in time), `write_timeout` (a client that stopped reading, including WASM asset downloads), `invalid_request` (a discovery request no Envoy sends: another type URL, a malformed or missing subscription, or an oversized field), `response_budget` (one Gateway pod, or one ServiceAccount without pod-bound tokens, asking for full configurations faster than about one per second after a burst of 16), `connection_evicted` (a connection without an admitted ECDS stream closed to make room for a newer one, over `--xds-max-connections-per-source` or the global share), `unauthorized` (a stream whose ServiceAccount no Engine authorizes), `authentication_queue` (a stream that waited longer than the 5s TokenReview timeout for an authentication slot and a review permit)}. Streams over `--xds-max-streams`, the per-pod cap, the per-ServiceAccount cap or the per-namespace cap are counted in `coraza_xds_stream_limit_rejections_total`. |
+| `coraza_xds_publication_lag_seconds` | gauge | none | 1 per replica | Seconds since this replica first saw an accepted configuration it could not reproduce; 0 when every one is published. Computed at scrape time, so a stuck Engine keeps aging. It also grows on every replica while an edited RuleSource or RuleData waits for, or was refused, a new acceptance, while serving stays correct. |
+| `coraza_xds_hash_mismatch_total` | counter | none | 1 per replica | Reconstructions whose locally rendered artifact did not match the Engine's accepted record (rule content, rendering schema, WASM binary URL or digest, failure policy); the replica keeps its previous snapshot. It counts each RuleSource or RuleData edit until the leader accepts it, and version skew between replicas during an upgrade. Unavailable inputs, a replaced RuleSet and limit violations are not counted. |
+| `coraza_xds_cold_reconstruction_failures_total` | counter | none | 1 per replica | Accepted configurations a restarted or new replica could not reconstruct within its 2m readiness deadline; one per configuration, at the deadline. |
+| `coraza_xds_snapshot_version_info` | gauge=1 | `namespace`, `engine` | 1 per published Engine per replica | Info pattern; removed when the Engine has no accepted configuration or is deleted. |
+| `coraza_wasm_asset_requests_total` | counter | `code` | at most 7 per replica | WASM module requests by HTTP status: `200`, `206`, `304`, `404`, `405`, `412` or `416` (`http.ServeContent` plus the handler's own `404` and `405`). |
+| `coraza_bundled_manifest_verified` | gauge | none | 1 per replica | `1` when every bundled WASM manifest entry exists and matches its digest; `0` fails the `xds-assets` readiness check. |
+| `coraza_xds_serving_cert_not_after_seconds` | gauge | none | 1 per replica | See [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}}). |
+| `coraza_xds_ca_not_after_seconds` | gauge | none | 1 per replica | See [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}}). |
+| `coraza_xds_serving_cert_verified` | gauge | none | 1 per replica | See [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}}). |
+
+Per replica, the serving plane exports 67 series that do not grow with the cluster (16 unlabelled
+series, 2 + 2 + 9 + 5 + 7 labelled children, and 26 histogram series), plus 1
+`coraza_xds_snapshot_version_info` series per published Engine.
 
 ### Controller-Runtime Built-ins (not `coraza_` prefixed)
 
@@ -62,6 +88,9 @@ for the full list.
 
 ## Worked Example: 50-engine cluster
 
+Three operator replicas. The Engine, RuleSet and RuleSource controllers run only on the
+leader, so their lines count once; every replica serves ECDS, so the xDS line counts three times.
+
 ```
 50 Engines × (1 info + 4 conditions)                              =  250 Engine series
 50 Engines grouped in 5 namespaces: 5 namespace aggregates         =    5 series
@@ -73,9 +102,12 @@ for the full list.
 50 RuleData in 5 namespaces: 5 namespace aggregates                =    5 series
 Validation counters: 5 ns × (3 rulesource + 2 ruleset outcomes)    =   25 series
 Validation histograms: 5 ns × (2×13 rulesource + 2×13 ruleset)    =  260 series
+xDS serving plane: 3 replicas × (67 fixed + 50 snapshot info)      =  351 series
                                                                      ─────────────────
-Total coraza_* operator series:                                   ~1555
+Total coraza_* operator series:                                   ~1906
 ```
+
+With the default single replica the xDS line is 117 series and the total about 1,672.
 
 Well within the 5,000 series budget.
 
