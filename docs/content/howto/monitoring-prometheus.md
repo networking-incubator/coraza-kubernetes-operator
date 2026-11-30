@@ -106,6 +106,111 @@ Counters and histograms are emitted during Coraza validation in the RuleSource a
 
 With `metrics.prometheusRule.enabled=true`, the chart alerts on the sooner of the two per pod: `CorazaXDSCertificateExpiringSoon` (warning, less than 30 days left) and `CorazaXDSCertificateExpired` (critical). The operator also logs a warning from 30 days before expiry, repeated daily, and an error once a certificate has expired. A certificate issued for less than 30 days, such as a short-lived certificate from a certificate manager, keeps the warning alert firing and the daily warning logged; silence that alert for such issuers and rely on `CorazaXDSCertificateExpired`. Expiry never affects operator readiness. `CorazaXDSServingCertificateUnverified` (critical) fires when the CA bundle a pod cached no longer verifies its serving certificate and no certificate in the cached bundle or `tls.crt` has expired; expired certificates are left to `CorazaXDSCertificateExpired`. This happens when the serving certificate is reissued under a new CA, unless `tls.crt` carries the new CA signed by the old one: for example a Helm-generated certificate regenerated after deleting its Secret, or a `tls.existingSecret` replaced with a certificate from a different CA. Each replica caches the CA it first reads, and EnvoyFilters carry the leader's cached CA; restarting the operator Deployment reloads it on all replicas. If `CorazaXDSCertificateExpired` fires and the CA on disk was already rotated, restart the operator Deployment to reload it, because the operator caches the CA it first reads. To rotate, see [Serving certificate and GitOps]({{< relref "../reference/helm-values#serving-certificate-and-gitops" >}}).
 
+### ECDS serving plane
+
+Every operator replica serves ECDS streams and the WASM module to the Gateway proxies connected to it, so every series below is per replica: read it by the `pod` label your scrape adds. Labels and series counts are in the [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}). The **ECDS serving** row of the Overview dashboard graphs them.
+
+#### Streams and saturation
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `coraza_xds_streams_active` | Gauge | Registered streams: streams with an authorized subscription. |
+| `coraza_xds_streams_admitted` | Gauge | Streams holding a slot against `--xds-max-streams`, including authenticated streams that have not subscribed yet. |
+| `coraza_xds_max_streams` | Gauge | The configured `--xds-max-streams` (default 512). |
+| `coraza_xds_stream_reconnects_total` | Counter | Streams registered, reconnects included. |
+| `coraza_xds_stream_limit_rejections_total` | Counter | Streams refused because `--xds-max-streams`, the per-pod cap (4 streams), the per-ServiceAccount cap or the per-namespace cap was reached. |
+| `coraza_xds_stream_closes_total` | Counter | Registered streams that ended, by `cause`. Every cause is exported at 0 from start. |
+
+Saturation is admitted streams over the limit:
+
+```promql
+coraza_xds_streams_admitted / (coraza_xds_max_streams > 0)
+```
+
+At 1, new streams are refused and counted in `coraza_xds_stream_limit_rejections_total`. Envoy retries, but until a retry is admitted the Gateway pod gets no new WAF configuration. To add headroom, scale out the operator (Helm value `replicas`); `--xds-max-streams` is a manager flag, not a Helm value. Rejections while saturation is low come from the per-pod, per-ServiceAccount or per-namespace caps; a scale-up can see brief ones.
+
+What each `coraza_xds_stream_closes_total` cause means:
+
+| `cause` | Meaning |
+|---------|---------|
+| `lifetime_expired` | The stream reached `--xds-stream-max-lifetime` (default 10m) and was closed so the proxy reconnects with a fresh token. A steady rate is normal. |
+| `revoked` | No Engine or Gateway authorizes the stream's identity for its resource any more, or its token now belongs to another pod, for example after an Engine was deleted or retargeted. |
+| `revalidate_failed` | The stream's token was rejected on two revalidation passes in a row (every `--xds-token-review-revalidate`, default 2m). A TokenReview outage does not close streams. |
+| `resubscribe` | The operator reset the stream so the proxy subscribes again after it rejected a configuration. It follows `coraza_xds_nacks_total{reason="rejected"}`. |
+| `other` | The proxy closed the stream, or the server ended it, including on a refusal counted in `coraza_xds_refusals_total` and on operator shutdown. |
+
+#### ACK/NACK and responses
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `coraza_xds_responses_total` | Counter | Discovery responses handed to a stream for sending, counted before the write. |
+| `coraza_xds_acks_total` | Counter | Responses the proxy acknowledged. |
+| `coraza_xds_nacks_total` | Counter | Responses the proxy rejected, by `reason`: `rejected` for a new rejection of the last response sent, `ignored` for a stale rejection of an earlier response or a repeat while a retry waits. |
+
+The rejection ratio is rejected NACKs per response sent:
+
+```promql
+sum by (pod) (rate(coraza_xds_nacks_total{reason="rejected"}[10m]))
+/
+sum by (pod) (rate(coraza_xds_responses_total[10m]))
+```
+
+`coraza_xds_nacks_total{reason="rejected"}` is normal for a short time when a Gateway pod starts: Envoy rejects the configuration until it has fetched and cached the WASM module, and the operator resends it after a back-off that starts at 2s and is capped at 30s. A ratio that stays high means proxies keep rejecting the configuration: a rejecting proxy keeps the last configuration it accepted, and a new Gateway pod has none. The ratio hides one stuck Gateway among many healthy streams, so also watch whether rejected NACKs keep occurring at all: `increase(coraza_xds_nacks_total{reason="rejected"}[10m]) > 0` window after window. Both are per operator replica, not per Engine; per-Engine attribution is tracked in [issue #633](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/633). The operator logs `resubscribing proxy after rejected configuration` with the resource and proxy, and the Gateway proxy logs why it rejected it.
+
+#### Refusals and authentication
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `coraza_xds_refusals_total` | Counter | Requests and streams the listener refused or reset, by `reason`; the reasons are listed in the [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}). |
+| `coraza_xds_auth_successes_total` | Counter | Streams authenticated and admitted. |
+| `coraza_xds_auth_failures_total` | Counter | Authentication and authorization failures, by `result`: `error` for a missing, malformed or rejected token or a failed TokenReview, `unauthorized` for an identity no Engine authorizes for the resource it asked for. |
+| `coraza_xds_auth_throttled_total` | Counter | Authentication attempts refused by the per-peer-IP failure budget (`xds.authFailureRate`, `xds.authFailureBurst`). |
+| `coraza_xds_token_review_duration_seconds` | Histogram | Each TokenReview API attempt, retries included, at admission and on revalidation, by `result`: `success` when the API server answered, whether or not it authenticated the token, `error` when the attempt failed or timed out. |
+
+TokenReview latency:
+
+```promql
+histogram_quantile(0.99, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))
+```
+
+The top bucket, 5s, equals the TokenReview timeout, which is fixed at 5s, so attempts that time out land only in the `+Inf` bucket and a quantile that reaches them reports 5s. Compare `coraza_xds_token_review_duration_seconds_count{result="error"}` with `{result="success"}` to see how many attempts failed.
+
+#### Publication
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `coraza_xds_publication_lag_seconds` | Gauge | Seconds since this replica first saw an accepted configuration it could not reproduce; `0` when it published them all. A RuleSource or RuleData edit that the RuleSet refused, or that still waits for acceptance, also raises it on every replica, while they keep serving the accepted configuration correctly. |
+| `coraza_xds_hash_mismatch_total` | Counter | Reconstructions whose locally rendered artifact did not match the Engine's accepted record: rule content, rendering schema, WASM binary URL or digest, or failure policy. It moves on routine edits, because each RuleSource or RuleData edit counts until the leader accepts it, and when replicas run different operator versions during an upgrade. |
+| `coraza_xds_cold_reconstruction_failures_total` | Counter | Accepted configurations a restarted or new replica could not reconstruct within its 2-minute readiness deadline. The replica then serves without them. |
+| `coraza_xds_snapshot_version_info` | Gauge | `1` for each Engine whose configuration this replica serves; labels `namespace`, `engine`. |
+
+#### Assets
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `coraza_wasm_asset_requests_total` | Counter | WASM module requests by HTTP status `code`. `200` and `206` are downloads; `404` is a path other than the bundled module's digest. |
+| `coraza_bundled_manifest_verified` | Gauge | `1` when the bundled WASM module matches its manifest digest. At `0` the `xds-assets` readiness check fails, so the replica is not Ready. |
+
+#### Certificates
+
+The serving certificate and CA gauges and their alerts are described in [xDS serving certificate](#xds-serving-certificate).
+
+#### Alerts
+
+With `metrics.prometheusRule.enabled=true`, the chart adds these alerts for the serving plane, each per replica. Their thresholds are starting values; tune them for your fleet.
+
+| Alert | Severity | Fires when | What to do |
+|-------|----------|------------|------------|
+| `CorazaXDSStreamSaturation` | warning | Admitted streams stay above 80% of `coraza_xds_max_streams` for 10m. | Scale out the operator (Helm value `replicas`). `--xds-max-streams` can also be raised, but it is a manager flag, not a Helm value. |
+| `CorazaXDSStreamLimitRejections` | warning | Streams are refused over a concurrency limit in every 5m window for 15m. A scale-up burst stays pending. | If saturation is high, as above; otherwise a Gateway pod, ServiceAccount or namespace is over its own cap. |
+| `CorazaXDSConfigurationRejected` | warning | Rejected NACKs exceed half the responses sent over 10m, for 15m, and responses were sent. | Read the rejection reason in the Gateway proxy logs; check WASM module fetches and the certificate alerts. |
+| `CorazaXDSConfigurationRejectedSustained` | warning | Rejected NACKs occur in every 10m window for 30m, whatever the ratio, so it catches one stuck Gateway among many healthy streams. It is per replica, not per Engine (see [issue #633](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/633)), and it can also fire in a fleet that starts Gateway pods more often than about every 10 minutes, because each new pod rejects until it has cached the WASM module. | Find the proxy that appears again and again in the `resubscribing proxy after rejected configuration` log lines and read its logs. |
+| `CorazaXDSPublicationLagging` | warning | `coraza_xds_publication_lag_seconds` stays above 300 for 5m. | Check RuleSet Ready first: an edit the RuleSet refused, or one still waiting for acceptance, raises the lag on every replica while serving stays correct, and overlaps `CorazaRuleSetNotReady`; fix or revert it. Otherwise set `logging.level=debug` to see the `Publication:` reason, for example replicas on different operator versions during an upgrade. |
+| `CorazaXDSColdReconstructionFailed` | warning | A restarted or new replica counted a cold reconstruction failure in the last 15m. | Read the `accepted configuration was not reconstructed within the readiness deadline` log line for the Engine and reason. |
+| `CorazaWASMManifestUnverified` | critical | `coraza_bundled_manifest_verified` is `0` for 5m. | The image's bundled module does not match its manifest; deploy an intact operator image. |
+
+The alert tests live in `hack/prometheusrule_test.yaml` and run with `make helm.validate` when `promtool` is installed.
+
 For controller resource gauges, condition metrics, and cardinality guidance, see [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}).
 
 ## Data-plane WAF metrics (Gateway / WASM)

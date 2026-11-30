@@ -67,15 +67,18 @@ echo "$out" | grep -q "monitoring.coreos.com" && pass "monitoring.coreos.com API
 # ── Test 3: PrometheusRule enabled ───────────────────────────────────────────
 section "PrometheusRule enabled"
 out=$(render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true)
-echo "$out" | grep -q "kind: PrometheusRule" && pass "PrometheusRule rendered" || fail "PrometheusRule missing"
-echo "$out" | grep -q "CorazaEngineNotReady" && pass "CorazaEngineNotReady alert present" || fail "CorazaEngineNotReady alert missing"
-echo "$out" | grep -q "coraza:engines_not_ready:count" && pass "Recording rule present" || fail "Recording rule missing"
-for alert in CorazaXDSCertificateExpiringSoon CorazaXDSCertificateExpired CorazaXDSServingCertificateUnverified; do
-  echo "$out" | grep -q "alert: $alert$" && pass "$alert alert present" || fail "$alert alert missing"
+grep -q "kind: PrometheusRule" <<<"$out" && pass "PrometheusRule rendered" || fail "PrometheusRule missing"
+grep -q "CorazaEngineNotReady" <<<"$out" && pass "CorazaEngineNotReady alert present" || fail "CorazaEngineNotReady alert missing"
+grep -q "coraza:engines_not_ready:count" <<<"$out" && pass "Recording rule present" || fail "Recording rule missing"
+for alert in CorazaXDSCertificateExpiringSoon CorazaXDSCertificateExpired CorazaXDSServingCertificateUnverified \
+  CorazaXDSStreamSaturation CorazaXDSStreamLimitRejections CorazaXDSConfigurationRejected \
+  CorazaXDSConfigurationRejectedSustained CorazaXDSPublicationLagging CorazaXDSColdReconstructionFailed \
+  CorazaWASMManifestUnverified; do
+  grep -q "alert: $alert$" <<<"$out" && pass "$alert alert present" || fail "$alert alert missing"
 done
-echo "$out" | grep -q "coraza_xds_serving_cert_not_after_seconds" && echo "$out" | grep -q "coraza_xds_ca_not_after_seconds" &&
+grep -q "coraza_xds_serving_cert_not_after_seconds" <<<"$out" && grep -q "coraza_xds_ca_not_after_seconds" <<<"$out" &&
   pass "certificate expiry alerts read both gauges" || fail "certificate expiry alerts do not read both gauges"
-echo "$out" | grep -q "coraza_xds_serving_cert_verified == 0" &&
+grep -q "coraza_xds_serving_cert_verified == 0" <<<"$out" &&
   pass "certificate verification alert reads its gauge" || fail "certificate verification alert does not read its gauge"
 
 # ── Test 4: PrometheusRule disabled when metrics.enabled=false ───────────────
@@ -112,7 +115,7 @@ echo "$out" | grep -q "kind: PodMonitor" && fail "PodMonitor should be gated on 
 section "PrometheusRule additionalLabels"
 out=$(render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --set 'metrics.prometheusRule.additionalLabels.release=kube-prometheus-stack')
-echo "$out" | grep -q "release: kube-prometheus-stack" && pass "additionalLabels merged" || fail "additionalLabels not merged"
+grep -q "release: kube-prometheus-stack" <<<"$out" && pass "additionalLabels merged" || fail "additionalLabels not merged"
 
 # ── Test 9: PodMonitor port name override ────────────────────────────────────
 section "PodMonitor portName override"
@@ -125,7 +128,7 @@ echo "$out" | grep -q "custom-stats-port" && pass "Custom portName rendered" || 
 section "PrometheusRule custom rules"
 out=$(render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --set-json 'metrics.prometheusRule.rules=[{"alert":"CustomAlert","expr":"up == 0","for":"1m","labels":{"severity":"info"},"annotations":{"summary":"custom"}}]')
-echo "$out" | grep -q "CustomAlert" && pass "Custom alert rule injected" || fail "Custom alert rule missing"
+grep -q "CustomAlert" <<<"$out" && pass "Custom alert rule injected" || fail "Custom alert rule missing"
 
 # ── Test 11: PodMonitor additionalLabels ─────────────────────────────────────
 section "PodMonitor additionalLabels"
@@ -164,18 +167,19 @@ echo "$out" | grep -q "release: kube-prometheus-stack" && pass "ServiceMonitor a
 # ── Test 16: Grafana dashboard gated on metrics.enabled ──────────────────────
 section "Grafana dashboard respects metrics.enabled gate"
 out=$(render --set metrics.enabled=false --set metrics.grafanaDashboard.enabled=true)
-echo "$out" | grep -q "coraza-operator-overview.json" && fail "Dashboard should be gated on metrics.enabled" || pass "Dashboard correctly gated"
+grep -q "coraza-operator-overview.json" <<<"$out" && fail "Dashboard should be gated on metrics.enabled" || pass "Dashboard correctly gated"
 
 # ── Test 16b: Grafana dashboard requires PrometheusRule ───────────────────────
 section "Grafana dashboard requires prometheusRule"
 out=$(render --set metrics.enabled=true --set metrics.grafanaDashboard.enabled=true \
   --set metrics.prometheusRule.enabled=false)
-echo "$out" | grep -q "coraza-operator-overview.json" && fail "Dashboard should require prometheusRule.enabled" || pass "Dashboard correctly gated on prometheusRule"
+grep -q "coraza-operator-overview.json" <<<"$out" && fail "Dashboard should require prometheusRule.enabled" || pass "Dashboard correctly gated on prometheusRule"
 
-# ── Test 17: promtool check rules (optional) ─────────────────────────────────
+# ── Test 17: promtool check rules and alert unit tests (optional) ────────────
 if command -v promtool &>/dev/null; then
   section "promtool check rules"
-  tmpfile=$(mktemp /tmp/prometheusrule-XXXXXX.yaml)
+  tmpdir=$(mktemp -d)
+  tmpfile="$tmpdir/prometheusrule.yaml"
   # Render only the PrometheusRule template and extract spec.groups with
   # dedented indentation so promtool sees a valid rules file.
   render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
@@ -186,7 +190,16 @@ if command -v promtool &>/dev/null; then
   else
     fail "promtool check rules failed"
   fi
-  rm -f "$tmpfile"
+  section "promtool test rules"
+  # The tests name the rendered rules by a path relative to themselves.
+  cp "$(dirname "$0")/prometheusrule_test.yaml" "$tmpdir/"
+  if test_out=$(cd "$tmpdir" && promtool test rules prometheusrule_test.yaml 2>&1); then
+    pass "promtool test rules passed (hack/prometheusrule_test.yaml)"
+  else
+    echo "$test_out"
+    fail "promtool test rules failed (hack/prometheusrule_test.yaml)"
+  fi
+  rm -rf "$tmpdir"
 else
   echo
   echo "SKIP: promtool not found — install prometheus to validate rules"
