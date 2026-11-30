@@ -23,7 +23,7 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
-        {{- if not .Values.openshift.enabled }}
+        {{- if not (include "coraza-operator.openshift" .) }}
         runAsUser: 65532
         fsGroup: 65532
         {{- end }}

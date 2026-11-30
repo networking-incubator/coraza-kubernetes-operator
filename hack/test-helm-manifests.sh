@@ -353,6 +353,21 @@ expect_render_fail "must keep their default names" --set openshift.enabled=true 
 expect_render_fail "must keep their default names" --set openshift.enabled=true --set tls.caName=root.crt
 expect_render_fail "tls.sans cannot be honoured" --set openshift.enabled=true --set 'tls.sans={waf.example.com}'
 
+# ── Test 21g: TLS and OpenShift switches accept only booleans ───────────────
+# Go templates treat every non-empty string as true, so a quoted "false" would
+# switch the feature on instead of off.
+section "TLS and OpenShift switches reject strings"
+expect_render_fail 'tls.generate must be true or false, got "false"' --set-string tls.generate=false
+expect_render_fail 'tls.serviceCA.enabled must be true or false, got "false"' --set openshift.enabled=true --set-string tls.serviceCA.enabled=false
+expect_render_fail 'openshift.enabled must be true or false, got "false"' --set-string openshift.enabled=false
+expect_render_fail 'tls.generate must be true or false' --set-string tls.generate=false --set tls.existingSecret=my-serving-cert
+# helm template skips NOTES.txt; a client-side dry-run install renders it.
+notes() { helm install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --dry-run=client "$@" 2>&1; }
+grep -q "WARNING: a self-signed" <<<"$(notes)" \
+  && pass "NOTES warn about the generated self-signed certificate" || fail "NOTES do not warn about the generated certificate"
+grep -q "WARNING: a self-signed" <<<"$(notes --set openshift.enabled=true)" \
+  && fail "NOTES warn about a self-signed certificate with the service CA" || pass "no self-signed warning with the service CA"
+
 # ── Test 22: operator egress restriction is off by default ───────────────────
 section "NetworkPolicy egress disabled by default"
 out=$(render -s templates/networkpolicy.yaml)

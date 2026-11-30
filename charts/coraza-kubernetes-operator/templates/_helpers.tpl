@@ -43,6 +43,21 @@ Service account name.
 {{- end }}
 
 {{/*
+Renders "true" when a boolean value is true, and fails the render for anything
+that is not a boolean. Go templates treat every non-empty string as true, so a
+quoted "false" (--set-string, or a string in a values file) would otherwise
+switch the feature on. Call with (list "<value name>" <value>).
+*/}}
+{{- define "coraza-operator.bool" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if not (kindIs "bool" $value) -}}
+{{- fail (printf "%s must be true or false, got %q" $name (toString $value)) -}}
+{{- end -}}
+{{- if $value }}true{{ end -}}
+{{- end }}
+
+{{/*
 Renders "true" when the OpenShift service CA issues the xDS serving
 certificate. tls.serviceCA.enabled left null follows openshift.enabled, unless
 tls.existingSecret names a Secret supplied some other way; an explicit true or
@@ -51,10 +66,24 @@ false always wins.
 {{- define "coraza-operator.serviceCA" -}}
 {{- $enabled := (.Values.tls.serviceCA | default dict).enabled -}}
 {{- if kindIs "invalid" $enabled -}}
-{{- if and .Values.openshift.enabled (not .Values.tls.existingSecret) }}true{{ end -}}
-{{- else if $enabled -}}
-true
+{{- if and (include "coraza-operator.openshift" .) (not .Values.tls.existingSecret) }}true{{ end -}}
+{{- else -}}
+{{- include "coraza-operator.bool" (list "tls.serviceCA.enabled" $enabled) -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Renders "true" when openshift.enabled is true.
+*/}}
+{{- define "coraza-operator.openshift" -}}
+{{- include "coraza-operator.bool" (list "openshift.enabled" .Values.openshift.enabled) -}}
+{{- end }}
+
+{{/*
+Renders "true" when the chart generates a self-signed serving certificate.
+*/}}
+{{- define "coraza-operator.tlsGenerate" -}}
+{{- if and (include "coraza-operator.bool" (list "tls.generate" .Values.tls.generate)) (not .Values.tls.existingSecret) (not (include "coraza-operator.serviceCA" .)) }}true{{ end -}}
 {{- end }}
 
 {{/*
