@@ -118,7 +118,7 @@ With `openshift.enabled=true` the chart hands the certificate to the OpenShift s
 
 Helm renders no key material, so this mode is also safe for `helm template` and GitOps renderers. The operator pod stays in `ContainerCreating` until both the Secret and the injected CA exist, usually a few seconds after install.
 
-The service CA renews the leaf on its own, and the operator reloads it without a restart. When the service CA itself rotates (roughly once a year), restart the operator Deployment so the new CA reaches the EnvoyFilters: the operator caches the CA it reads at startup.
+The service CA renews the leaf on its own, and the operator reloads it without a restart. When the service CA itself rotates (roughly once a year), restart the operator Deployment so the new CA reaches the EnvoyFilters: the operator caches the CA it reads at startup. After a rotation the service CA adds an intermediate to `tls.crt`, the new CA signed by the previous one, so the renewed certificate still chains to the cached CA: `CorazaXDSServingCertificateUnverified` normally stays silent, and `CorazaXDSCertificateExpiringSoon` warns before that intermediate or the previous CA expires (see [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}})).
 
 Upgrading an existing OpenShift release to this chart switches it from the Helm-generated CA to the service CA. The new operator pod publishes the new CA and re-renders every EnvoyFilter, and Gateways briefly fail ECDS TLS until they receive it. To keep the generated certificate instead, set `tls.serviceCA.enabled=false`.
 

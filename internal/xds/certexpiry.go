@@ -113,6 +113,7 @@ func (e *certificateExpiry) updateLocked() {
 		return
 	}
 	caAt, err := e.chainNotAfter()
+	e.metrics.SetServingCertVerified(err == nil)
 	if err != nil {
 		e.logger.Error(err, "No certificate chain in the xDS CA bundle verifies the serving certificate; reporting the earliest CA expiry")
 	}
