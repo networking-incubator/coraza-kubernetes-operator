@@ -294,6 +294,65 @@ else
 fi
 echo "$out" | grep -q "secretName: my-serving-cert" && pass "deployment mounts existingSecret" || fail "deployment does not reference existingSecret"
 
+# ── Test 21b: OpenShift uses the service CA by default ───────────────────────
+# The service CA issues the key pair from the Service annotation and injects
+# its CA into the ConfigMap; Helm must mint nothing and the operator must read
+# the CA from the injected bundle, since the issued Secret holds none.
+section "OpenShift service CA by default"
+SCA_SECRET="${RELEASE}-coraza-kubernetes-operator-service-ca-cert"
+SCA_BUNDLE="${RELEASE}-coraza-kubernetes-operator-service-ca"
+out=$(render --set openshift.enabled=true)
+if echo "$out" | grep -q "^kind: Secret"; then
+  fail "chart should not create a serving Secret with the service CA"
+else
+  pass "no Helm-generated serving Secret with the service CA"
+fi
+echo "$out" | grep -qx "    service.beta.openshift.io/serving-cert-secret-name: ${SCA_SECRET}" \
+  && pass "Service annotated to issue the serving Secret" || fail "Service missing serving-cert-secret-name"
+echo "$out" | grep -qx "    service.beta.openshift.io/inject-cabundle: \"true\"" \
+  && pass "CA bundle ConfigMap annotated for injection" || fail "inject-cabundle ConfigMap missing"
+echo "$out" | grep -qx "            secretName: ${SCA_SECRET}" \
+  && pass "deployment mounts the service CA Secret" || fail "deployment does not mount the service CA Secret"
+echo "$out" | grep -A1 -x "          configMap:" | grep -qx "            name: ${SCA_BUNDLE}" \
+  && pass "deployment mounts the CA bundle ConfigMap" || fail "deployment does not mount the CA bundle ConfigMap"
+echo "$out" | grep -A1 -x "              - key: service-ca.crt" | grep -qx "                path: ca.crt" \
+  && pass "injected CA projected as ca.crt" || fail "service-ca.crt not projected as ca.crt"
+grep -qxE -- " *- --xds-ca-path=/etc/coraza-ca/ca.crt" <<<"$out" \
+  && pass "operator reads the CA from the injected bundle" || fail "--xds-ca-path does not point at the injected bundle"
+
+# ── Test 21c: the service CA stays off outside OpenShift ────────────────────
+section "Service CA off by default outside OpenShift"
+out=$(render)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA annotations rendered without openshift.enabled" || pass "no service CA annotations by default"
+grep -qxE -- " *- --xds-ca-path=/etc/coraza-tls/ca.crt" <<<"$out" \
+  && pass "CA read from the serving Secret by default" || fail "default --xds-ca-path changed"
+
+# ── Test 21d: explicit tls.serviceCA.enabled wins over openshift.enabled ─────
+section "tls.serviceCA.enabled overrides"
+out=$(render --set openshift.enabled=true --set tls.serviceCA.enabled=false)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA rendered with tls.serviceCA.enabled=false" || pass "service CA can be turned off on OpenShift"
+echo "$out" | grep -qE "^  name: .+-serving-cert$" \
+  && pass "falls back to the Helm-generated Secret" || fail "no serving Secret when the service CA is off"
+out=$(render --set tls.serviceCA.enabled=true)
+echo "$out" | grep -q "service.beta.openshift.io/serving-cert-secret-name" \
+  && pass "service CA can be forced on without openshift.enabled" || fail "tls.serviceCA.enabled=true ignored"
+
+# ── Test 21e: existingSecret takes over from the service CA by default ───────
+section "tls.existingSecret on OpenShift"
+out=$(render --set openshift.enabled=true --set tls.existingSecret=my-serving-cert)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA rendered alongside existingSecret" || pass "existingSecret turns the default service CA off"
+echo "$out" | grep -q "secretName: my-serving-cert" && pass "deployment mounts existingSecret" || fail "deployment does not reference existingSecret"
+
+# ── Test 21f: settings the service CA cannot honour are rejected ─────────────
+section "Service CA rejects incompatible settings"
+expect_render_fail "mutually exclusive" --set tls.serviceCA.enabled=true --set tls.existingSecret=my-serving-cert
+expect_render_fail "must keep their default names" --set openshift.enabled=true --set tls.certName=server.pem
+expect_render_fail "must keep their default names" --set openshift.enabled=true --set tls.caName=root.crt
+expect_render_fail "tls.sans cannot be honoured" --set openshift.enabled=true --set 'tls.sans={waf.example.com}'
+
 # ── Test 22: operator egress restriction is off by default ───────────────────
 section "NetworkPolicy egress disabled by default"
 out=$(render -s templates/networkpolicy.yaml)

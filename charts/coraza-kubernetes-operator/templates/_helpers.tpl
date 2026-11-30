@@ -43,6 +43,41 @@ Service account name.
 {{- end }}
 
 {{/*
+Renders "true" when the OpenShift service CA issues the xDS serving
+certificate. tls.serviceCA.enabled left null follows openshift.enabled, unless
+tls.existingSecret names a Secret supplied some other way; an explicit true or
+false always wins.
+*/}}
+{{- define "coraza-operator.serviceCA" -}}
+{{- $enabled := (.Values.tls.serviceCA | default dict).enabled -}}
+{{- if kindIs "invalid" $enabled -}}
+{{- if and .Values.openshift.enabled (not .Values.tls.existingSecret) }}true{{ end -}}
+{{- else if $enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the Secret holding the xDS serving certificate. The service CA gets a
+name of its own: its signer refuses to take over a Secret it did not create,
+so reusing the name of one minted by tls.generate would leave it stuck.
+*/}}
+{{- define "coraza-operator.servingCertSecretName" -}}
+{{- if include "coraza-operator.serviceCA" . -}}
+{{- printf "%s-service-ca-cert" (include "coraza-operator.fullname" .) }}
+{{- else -}}
+{{- .Values.tls.existingSecret | default (printf "%s-serving-cert" (include "coraza-operator.fullname" .)) }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the ConfigMap the OpenShift service CA injects its bundle into.
+*/}}
+{{- define "coraza-operator.serviceCABundleName" -}}
+{{- printf "%s-service-ca" (include "coraza-operator.fullname" .) }}
+{{- end }}
+
+{{/*
 Manager service FQDN (used in Istio resources and envoy cluster name).
 */}}
 {{- define "coraza-operator.serviceFQDN" -}}

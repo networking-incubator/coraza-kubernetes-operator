@@ -45,12 +45,13 @@ The Coraza Kubernetes Operator Helm chart is located at `charts/coraza-kubernete
 | `tls.existingSecret` | string | `""` | Existing Secret with `ca.crt`, `tls.crt`, and `tls.key` for the ECDS/WASM endpoint. When set, the chart creates no serving Secret. Required for GitOps and static-manifest installs. |
 | `tls.generate` | bool | `true` | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template` and GitOps pipelines (Argo CD, Flux), which cannot reuse the Secret and would regenerate the CA on every sync. |
 | `tls.sans` | list | `[]` | Extra DNS SANs added when the serving certificate is generated. Changing this list does not update a reused Secret; rotate the certificate and restart the operator before using a newly added hostname. |
+| `tls.serviceCA.enabled` | bool | `null` | Take the serving certificate from the OpenShift service CA: the operator Service is annotated with `service.beta.openshift.io/serving-cert-secret-name` and a `<fullname>-service-ca` ConfigMap with `service.beta.openshift.io/inject-cabundle: "true"` supplies the CA. `null` follows `openshift.enabled` unless `tls.existingSecret` is set; `true`/`false` force it. Takes precedence over `tls.generate`. Incompatible with `tls.existingSecret`, `tls.sans`, and custom `tls.certName`/`keyName`/`caName`. See [OpenShift service CA](#openshift-service-ca). |
 | `networkPolicy.egress.enabled` | bool | `false` | Restrict the operator's egress to the Kubernetes API server. Adds `Egress` to the operator NetworkPolicy with one rule for `apiServer.cidrs` on `apiServer.ports`. No DNS rule is added. |
 | `networkPolicy.egress.apiServer.cidrs` | list | `[]` | API server endpoint addresses in CIDR form (usually `/32` or `/128`). When empty, `helm install`/`helm upgrade` read them from the `kubernetes` EndpointSlice in the `default` namespace; if none are found, rendering fails. Set explicitly for `helm template` and GitOps renderers. |
 | `networkPolicy.egress.apiServer.ports` | list | `[6443, 443]` | API server endpoint ports allowed by the egress rule; at least one is required. When the addresses are read from the `kubernetes` EndpointSlice, its ports are allowed too. |
 | `defaultWasmImage` | string | `""` | Deprecated and ignored. Use the bundled module or `spec.driver.wasm.url` with `sha256`. |
 | `createNamespace` | bool | `true` | Manage the release namespace with Pod Security Standard labels. Requires `--create-namespace` on first install. |
-| `openshift.enabled` | bool | `false` | Omit `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context for OpenShift SCC compatibility. |
+| `openshift.enabled` | bool | `false` | Omit `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context for OpenShift SCC compatibility. Also turns on `tls.serviceCA.enabled` unless that is set explicitly or `tls.existingSecret` is set. |
 | `podSecurityStandard.version` | string | `latest` | Kubernetes version for Pod Security Standard labels (`latest` or `vX.YZ`). |
 | `nodeSelector` | object | `{}` | Node selector constraints. |
 | `tolerations` | list | `[]` | Tolerations. |
@@ -105,6 +106,21 @@ The chart's default `tls.generate=true` mints a self-signed CA and leaf (365-day
 For GitOps and static-manifest installs, set `tls.generate=false` and provide the serving Secret out-of-band — via `tls.existingSecret`, platform tooling, or a certificate manager such as cert-manager (the chart itself adds no cert-manager dependency). Rotate a helm-managed certificate by deleting the generated Secret and re-running `helm upgrade`. Changing `tls.sans` does not update a reused Secret; rotate the certificate and restart the chart-rendered Deployment before using a newly added hostname. A new CA requires this restart so EnvoyFilters receive the new trust bundle; a leaf-only renewal does not.
 
 Rotate before expiry: Gateways reject an expired certificate. The operator reports upcoming expiry through metrics, logs and alerts (see [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}})); expiry does not affect operator readiness.
+
+### OpenShift service CA
+
+With `openshift.enabled=true` the chart hands the certificate to the OpenShift service CA instead of generating one (`tls.serviceCA.enabled`):
+
+| Object | Annotation | What the service CA does | Operator reads |
+|---|---|---|---|
+| Service `<fullname>` | `service.beta.openshift.io/serving-cert-secret-name: <fullname>-service-ca-cert` | Issues `tls.crt`/`tls.key` for `<fullname>.<namespace>.svc` and `<fullname>.<namespace>.svc.cluster.local` | `/etc/coraza-tls/tls.crt`, `/etc/coraza-tls/tls.key` |
+| ConfigMap `<fullname>-service-ca` | `service.beta.openshift.io/inject-cabundle: "true"` | Writes the CA under `service-ca.crt` | `/etc/coraza-ca/ca.crt` (`--xds-ca-path`) |
+
+Helm renders no key material, so this mode is also safe for `helm template` and GitOps renderers. The operator pod stays in `ContainerCreating` until both the Secret and the injected CA exist, usually a few seconds after install.
+
+The service CA renews the leaf on its own, and the operator reloads it without a restart. When the service CA itself rotates (roughly once a year), restart the operator Deployment so the new CA reaches the EnvoyFilters: the operator caches the CA it reads at startup.
+
+Upgrading an existing OpenShift release to this chart switches it from the Helm-generated CA to the service CA. The new operator pod publishes the new CA and re-renders every EnvoyFilter, and Gateways briefly fail ECDS TLS until they receive it. To keep the generated certificate instead, set `tls.serviceCA.enabled=false`.
 
 ## Restricting operator egress
 

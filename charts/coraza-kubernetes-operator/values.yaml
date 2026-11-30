@@ -214,6 +214,21 @@ tls:
   # this list does not update a Secret reused by Helm; rotate the certificate
   # and restart the operator before using a newly added hostname.
   sans: []
+  # OpenShift service CA. When on, the chart annotates the operator Service
+  # with service.beta.openshift.io/serving-cert-secret-name, so the cluster
+  # issues and renews the serving key pair into <fullname>-service-ca-cert,
+  # and creates a <fullname>-service-ca ConfigMap annotated
+  # service.beta.openshift.io/inject-cabundle, whose CA the operator publishes
+  # to Gateways. Takes precedence over generate; nothing is minted by Helm, so
+  # it is also safe for helm template and GitOps renderers.
+  #
+  # Rotating the service CA needs an operator restart: the operator caches the
+  # CA it reads at startup. Incompatible with existingSecret, sans and custom
+  # certName/keyName/caName.
+  serviceCA:
+    # null follows openshift.enabled (on for OpenShift unless existingSecret
+    # is set); true or false forces it. Only works on OpenShift.
+    enabled: null
 
 networkPolicy:
   # The operator only opens outbound connections to the Kubernetes API server.
