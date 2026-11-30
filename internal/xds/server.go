@@ -213,6 +213,7 @@ func NewServer(store *SnapshotStore, auth *Authenticator, authz *AuthzIndex, str
 		perPod:       make(map[string]int),
 	}
 	store.setOnChange(s.wakeRejected)
+	metrics.SetStreamsAdmittedSource(func() float64 { return float64(s.openStreams.Load()) })
 	s.srv = xdsserver.NewServer(context.Background(), store.cache, xdsserver.CallbackFuncs{
 		StreamOpenFunc:     s.onStreamOpen,
 		StreamRequestFunc:  s.onStreamRequest,
@@ -409,16 +410,30 @@ func requestPeerContext(r *http.Request) context.Context {
 	return peer.NewContext(r.Context(), &peer.Peer{Addr: net.TCPAddrFromAddrPort(address)})
 }
 
+// lifecycleCloses is every lifecycle-owned stream close cause, with the
+// bounded gRPC status returned to the client and its stream_closes_total label.
+var lifecycleCloses = []struct {
+	err     error
+	code    codes.Code
+	message string
+	label   string
+}{
+	{ErrRevoked, codes.PermissionDenied, "resource is not authorized", StreamCloseRevoked},
+	{ErrRevalidateFailed, codes.Unauthenticated, "authentication failed", StreamCloseRevalidateFailed},
+	{ErrLifetimeExpired, codes.Unavailable, "stream must be re-established", StreamCloseLifetimeExpired},
+	// The listener closes connections while the registry cancels streams, so
+	// a shutdown close is not reliably labelled with this cause.
+	{ErrServerShutdown, codes.Unavailable, "stream must be re-established", StreamCloseOther},
+	{ErrResubscribe, codes.Unavailable, "stream must be re-established", StreamCloseResubscribe},
+}
+
 // lifecycleStatus maps a stream close cause to the bounded gRPC status
 // returned to the client, or nil when the cause is not lifecycle-owned.
 func lifecycleStatus(cause error) error {
-	switch cause {
-	case ErrRevoked:
-		return status.Error(codes.PermissionDenied, "resource is not authorized")
-	case ErrRevalidateFailed:
-		return status.Error(codes.Unauthenticated, "authentication failed")
-	case ErrLifetimeExpired, ErrServerShutdown, ErrResubscribe:
-		return status.Error(codes.Unavailable, "stream must be re-established")
+	for _, entry := range lifecycleCloses {
+		if cause == entry.err {
+			return status.Error(entry.code, entry.message)
+		}
 	}
 	return nil
 }
@@ -999,6 +1014,9 @@ func nackDelay(base time.Duration, attempt int) time.Duration {
 // response by nonce; its version_info is the previously accepted version, so it
 // cannot identify the rejected content by itself.
 func (s *Server) onStreamResponse(_ context.Context, streamID int64, _ *discoveryv3.DiscoveryRequest, resp *discoveryv3.DiscoveryResponse) {
+	// go-control-plane calls this once per response, just before Send, so a
+	// response whose write then fails is still counted.
+	s.Metrics.Response()
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
 		return

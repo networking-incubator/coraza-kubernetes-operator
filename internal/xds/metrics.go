@@ -17,8 +17,10 @@ limitations under the License.
 package xds
 
 import (
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -47,6 +49,13 @@ type Metrics struct {
 	servingCertNotAfter     prometheus.Gauge
 	caNotAfter              prometheus.Gauge
 	servingCertVerified     prometheus.Gauge
+
+	maxStreams          prometheus.Gauge
+	streamsAdmitted     prometheus.GaugeFunc
+	admittedSource      atomic.Pointer[func() float64]
+	responses           prometheus.Counter
+	streamCloses        *prometheus.CounterVec
+	tokenReviewDuration *prometheus.HistogramVec
 }
 
 // NewMetrics registers the serving-plane metrics with reg.
@@ -120,6 +129,24 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Name: "coraza_xds_serving_cert_verified",
 			Help: "Whether the xDS CA bundle this pod cached verifies its loaded serving certificate (1=yes, 0=no or not loaded yet; pair with coraza_xds_ca_not_after_seconds > 0).",
 		}),
+
+		maxStreams: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "coraza_xds_max_streams",
+			Help: "Configured limit of concurrent ECDS streams served by this replica.",
+		}),
+		responses: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "coraza_xds_responses_total",
+			Help: "Total ECDS discovery responses handed to a stream for sending.",
+		}),
+		streamCloses: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "coraza_xds_stream_closes_total",
+			Help: "Total registered ECDS streams that ended, by bounded cause.",
+		}, []string{"cause"}),
+		tokenReviewDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "coraza_xds_token_review_duration_seconds",
+			Help:    "Duration of each TokenReview API call attempt, by result.",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
+		}, []string{"result"}),
 	}
 
 	// The gauge must age between reconciles: a stuck Engine returns without a
@@ -129,6 +156,21 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		Help: "Seconds since this replica first observed an accepted configuration it could not publish.",
 	}, m.publicationLagSeconds)
 
+	// Read at scrape time from the counter the stream limit is enforced on,
+	// so it cannot drift from it.
+	m.streamsAdmitted = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "coraza_xds_streams_admitted",
+		Help: "ECDS streams admitted against --xds-max-streams on this replica, including authenticated streams not yet registered by an authorized subscription.",
+	}, m.streamsAdmittedCount)
+	// Close causes and TokenReview results are exported at 0 from the start,
+	// so rate() and absent() see 0 rather than no data.
+	for _, cause := range streamCloseCauses {
+		m.streamCloses.WithLabelValues(cause)
+	}
+	for _, result := range []string{TokenReviewSuccess, TokenReviewError} {
+		m.tokenReviewDuration.WithLabelValues(result)
+	}
+
 	for _, collector := range []prometheus.Collector{
 		m.streamsActive, m.streamReconnects, m.streamLimitRejections, m.acks,
 		m.nacks, m.authFailures, m.authSuccesses,
@@ -136,6 +178,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		m.publicationLag, m.hashMismatch, m.coldReconstruction,
 		m.snapshotVersionInfo, m.wasmAssetRequests, m.bundledManifestVerified,
 		m.servingCertNotAfter, m.caNotAfter, m.servingCertVerified,
+		m.maxStreams, m.streamsAdmitted, m.responses, m.streamCloses, m.tokenReviewDuration,
 	} {
 		if err := reg.Register(collector); err != nil {
 			return nil, err
@@ -347,4 +390,105 @@ func (m *Metrics) SetServingCertVerified(verified bool) {
 		value = 1
 	}
 	m.servingCertVerified.Set(value)
+}
+
+// SetMaxStreams records the configured concurrent ECDS stream limit.
+func (m *Metrics) SetMaxStreams(limit int) {
+	if m == nil {
+		return
+	}
+	m.maxStreams.Set(float64(limit))
+}
+
+// SetStreamsAdmittedSource installs the function that reports how many
+// streams hold a slot against the stream limit. It runs on every scrape.
+func (m *Metrics) SetStreamsAdmittedSource(source func() float64) {
+	if m == nil {
+		return
+	}
+	m.admittedSource.Store(&source)
+}
+
+func (m *Metrics) streamsAdmittedCount() float64 {
+	if source := m.admittedSource.Load(); source != nil && *source != nil {
+		return (*source)()
+	}
+	return 0
+}
+
+// Response records one ECDS discovery response handed to a stream.
+func (m *Metrics) Response() {
+	if m == nil {
+		return
+	}
+	m.responses.Inc()
+}
+
+// Stream close causes. The set is fixed so the label stays bounded.
+const (
+	// StreamCloseLifetimeExpired is a stream closed at its maximum lifetime.
+	StreamCloseLifetimeExpired = "lifetime_expired"
+	// StreamCloseRevoked is a stream whose authorization was revoked.
+	StreamCloseRevoked = "revoked"
+	// StreamCloseRevalidateFailed is a stream whose token failed revalidation.
+	StreamCloseRevalidateFailed = "revalidate_failed"
+	// StreamCloseResubscribe is a stream closed so its client resubscribes.
+	StreamCloseResubscribe = "resubscribe"
+	// StreamCloseOther is a stream that ended without a lifecycle
+	// cancellation: the peer closed it, or the handler returned, including
+	// with a server error such as a refusal counted in coraza_xds_refusals_total.
+	// Shutdown closes land here too: the listener closes connections while
+	// the registry cancels streams, so neither cause wins reliably.
+	StreamCloseOther = "other"
+)
+
+// streamCloseCauses is every cause label, derived from lifecycleCloses.
+var streamCloseCauses = func() []string {
+	causes := []string{StreamCloseOther}
+	for _, entry := range lifecycleCloses {
+		if !slices.Contains(causes, entry.label) {
+			causes = append(causes, entry.label)
+		}
+	}
+	return causes
+}()
+
+// streamCloseCause maps a stream context cause to its bounded label.
+func streamCloseCause(cause error) string {
+	for _, entry := range lifecycleCloses {
+		if cause == entry.err {
+			return entry.label
+		}
+	}
+	return StreamCloseOther
+}
+
+// StreamEnded records why a registered stream ended. cause is the stream
+// context's cause, nil when the context is still live.
+func (m *Metrics) StreamEnded(cause error) {
+	if m == nil {
+		return
+	}
+	m.streamCloses.WithLabelValues(streamCloseCause(cause)).Inc()
+}
+
+// TokenReview results. The set is fixed so the label stays bounded.
+const (
+	// TokenReviewSuccess is an attempt the API server answered, whether or
+	// not it authenticated the token.
+	TokenReviewSuccess = "success"
+	// TokenReviewError is an attempt that failed, timed out or panicked.
+	TokenReviewError = "error"
+)
+
+// TokenReviewObserved records the duration of one TokenReview attempt.
+func (m *Metrics) TokenReviewObserved(err error, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	result := TokenReviewSuccess
+	if err != nil {
+		result = TokenReviewError
+	}
+	m.tokenReviewDuration.WithLabelValues(result).Observe(duration.Seconds())
 }
