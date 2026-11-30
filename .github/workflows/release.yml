@@ -140,7 +140,7 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
             ${{ env.QUAY_REGISTRY }}/${{ env.QUAY_IMAGE_NAME }}:${{ github.ref_name }}
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
 
   build-push-bundle:
     name: build and push bundle image
@@ -226,6 +226,10 @@ jobs:
       - name: install python dependencies
         run: pip install -r hack/requirements.txt
 
+      # The catalog's final stage runs opm, so arm64 is built under emulation.
+      - name: set up qemu
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
       - name: set up docker buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -242,7 +246,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
 
       - name: build and push catalog image
-        run: make catalog.build catalog.push
+        run: make catalog.build.multiarch
         env:
           VERSION: ${{ github.ref_name }}
 
