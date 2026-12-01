@@ -4,45 +4,68 @@ import os
 import unittest
 from unittest import mock
 
-from lib.container_runtime import image_build_commands, multi_arch_enabled
+from build_image import parse_args
+from lib.container_runtime import image_build_commands
 
 ARGS = ["--label", "a=b c", "-f", "Dockerfile", "."]
-
-
-class MultiArchEnabledTest(unittest.TestCase):
-    def test_values(self):
-        for value, want in [("", False), ("0", False), ("false", False), ("1", True), ("true", True)]:
-            with mock.patch.dict(os.environ, {"MULTI_ARCH": value}):
-                self.assertEqual(multi_arch_enabled(), want, value)
-
-    def test_unset(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(multi_arch_enabled())
+PLATFORMS = "linux/amd64,linux/arm64"
 
 
 class ImageBuildCommandsTest(unittest.TestCase):
-    def test_host_platform(self):
+    def test_host_platform_builds_locally_and_never_pushes(self):
         for runtime in ("docker", "podman"):
-            self.assertEqual(
-                image_build_commands(runtime, "img:v1", ARGS, multi_arch=False, platforms="linux/amd64"),
-                [[runtime, "build", "-t", "img:v1", *ARGS]],
-            )
+            commands = image_build_commands(runtime, "img:v1", ARGS, multi_arch=False, platforms=PLATFORMS)
+            self.assertEqual(commands, [[runtime, "build", "-t", "img:v1", *ARGS]])
+            flat = [arg for cmd in commands for arg in cmd]
+            self.assertNotIn("--push", flat)
+            self.assertNotIn("push", flat)
 
     def test_docker_multi_arch_uses_buildx_and_pushes(self):
         self.assertEqual(
-            image_build_commands("docker", "img:v1", ARGS, multi_arch=True, platforms="linux/amd64,linux/arm64"),
-            [["docker", "buildx", "build", "--platform", "linux/amd64,linux/arm64", "--push", "-t", "img:v1", *ARGS]],
+            image_build_commands("docker", "img:v1", ARGS, multi_arch=True, platforms=PLATFORMS),
+            [["docker", "buildx", "build", "--platform", PLATFORMS, "--push", "-t", "img:v1", *ARGS]],
         )
 
     def test_podman_multi_arch_builds_and_pushes_a_manifest(self):
         self.assertEqual(
-            image_build_commands("podman", "img:v1", ARGS, multi_arch=True, platforms="linux/amd64,linux/arm64"),
+            image_build_commands("podman", "img:v1", ARGS, multi_arch=True, platforms=PLATFORMS),
             [
                 ["podman", "manifest", "rm", "img:v1"],
-                ["podman", "build", "--platform", "linux/amd64,linux/arm64", "--manifest", "img:v1", *ARGS],
+                ["podman", "build", "--platform", PLATFORMS, "--manifest", "img:v1", *ARGS],
                 ["podman", "manifest", "push", "--all", "img:v1", "docker://img:v1"],
             ],
         )
+
+
+class ParseArgsTest(unittest.TestCase):
+    """Multi-arch must come from the explicit CLI flag, never from the environment.
+
+    A manifest-list build always pushes, so no ambient variable may turn a plain
+    `make build.image` into a publish.
+    """
+
+    def test_without_the_flag(self):
+        self.assertEqual(parse_args(["img:v1", "-f", "Dockerfile", "."]), (False, "img:v1", ["-f", "Dockerfile", "."]))
+
+    def test_with_the_flag(self):
+        self.assertEqual(parse_args(["--multi-arch", "img:v1", "."]), (True, "img:v1", ["."]))
+
+    def test_the_flag_is_only_recognised_in_first_position(self):
+        # Anything later belongs to the build args and must reach the runtime
+        # verbatim, not silently enable a push.
+        multi_arch, image, args = parse_args(["img:v1", "--multi-arch", "."])
+        self.assertFalse(multi_arch)
+        self.assertEqual((image, args), ("img:v1", ["--multi-arch", "."]))
+
+    def test_environment_cannot_enable_multi_arch(self):
+        for name in ("MULTI_ARCH", "PUSH"):
+            with mock.patch.dict(os.environ, {name: "1"}):
+                self.assertFalse(parse_args(["img:v1", "."])[0], name)
+
+    def test_too_few_arguments_exits(self):
+        with mock.patch("build_image.die", side_effect=SystemExit(1)):
+            with self.assertRaises(SystemExit):
+                parse_args(["--multi-arch", "img:v1"])
 
 
 if __name__ == "__main__":

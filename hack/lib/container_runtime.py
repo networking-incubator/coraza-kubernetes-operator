@@ -55,23 +55,23 @@ def detect_container_runtime() -> str:
 # Image Builds
 # ---------------------------------------------------------------------------
 
-# Platforms built when MULTI_ARCH is set. Keep in sync with the
+# Platforms built for a multi-arch build. Keep in sync with the
 # operatorframework.io/arch.* labels in bundle/base/csv-template.yaml.
 DEFAULT_PLATFORMS = "linux/amd64,linux/arm64"
-
-
-def multi_arch_enabled() -> bool:
-    """True when MULTI_ARCH is set to anything other than empty, 0 or false."""
-    return os.environ.get("MULTI_ARCH", "").strip().lower() not in ("", "0", "false")
 
 
 def image_build_commands(runtime: str, image: str, args: list[str], *, multi_arch: bool, platforms: str) -> list[list[str]]:
     """Return the commands that build image from args (build flags and context).
 
     Without multi_arch the image is built for the host platform and kept in the
-    local image store. With multi_arch every platform is built and the result is
-    pushed as one manifest list, because a multi-platform image cannot be loaded
-    into the local store: docker uses buildx, podman a local manifest.
+    local image store, and nothing is pushed.
+
+    With multi_arch every platform is built and the result is pushed as one
+    manifest list. Building and pushing cannot be separated here: a manifest
+    list has no local representation (docker's image store cannot hold one at
+    all, and `buildx --load` rejects several platforms), so the registry is the
+    only destination such a build can write to. That is why multi_arch is
+    reachable only from a release target, never from a plain build target.
     """
     if not multi_arch:
         return [[runtime, "build", "-t", image, *args]]
