@@ -162,17 +162,24 @@ for i in "${!V_NAMES[@]}"; do
         git -C "${REPO_ROOT}" archive "${ref}" -- docs/ api/ hack/crd-ref-templates/ go.mod go.sum | tar -x -C "${work_dir}"
     fi
 
-    # Generate CRD API reference from Go types for this version
+    # Generate CRD API reference from Go types for this version.
+    # --user 0:0 overrides the image's USER hugo (uid 1000): the bind mount is
+    # owned by the host user, so uid 1000 cannot create api.md under it on
+    # Linux. The trailing chown hands the file back. Docker Desktop on macOS
+    # masks the mismatch, so this only fails on Linux hosts and in CI.
+    # As with the Hugo run below, the chown is unconditional and the original
+    # status is re-raised, so a failed run cannot strand a root-owned partial
+    # api.md in the repo during the HEAD build.
     echo "    Generating API reference for ${name}..."
-    ${CONTAINER_TOOL} run --rm \
+    ${CONTAINER_TOOL} run --rm --user 0:0 \
         -v "${work_dir}:/repo:z" -w /repo "${DOCS_IMG}" \
         sh -c 'crd-ref-docs \
             --source-path=api \
             --config=hack/crd-ref-templates/config.yaml \
             --templates-dir=hack/crd-ref-templates \
             --renderer=markdown \
-            --output-path=docs/content/reference/api.md \
-        && chown '"$(id -u):$(id -g)"' docs/content/reference/api.md'
+            --output-path=docs/content/reference/api.md; \
+        rc=$?; chown '"$(id -u):$(id -g)"' docs/content/reference/api.md 2>/dev/null || true; exit $rc'
 
     # Generate override config via yq
     override_file="${TMPDIR_BASE}/${name}-override.yaml"
@@ -201,15 +208,36 @@ for i in "${!V_NAMES[@]}"; do
     version_output="${TMPDIR_BASE}/${name}-output"
     mkdir -p "${version_output}"
 
+    # Docsy 0.18 takes Bootstrap and Font Awesome from npm rather than
+    # vendoring them, and docs/hugo.container.yaml is what mounts them from
+    # /deps/node_modules into assets/vendor. Without it the theme's SCSS
+    # import of ../vendor/bootstrap fails and no page renders. Refs that
+    # predate the file (Docsy 0.14 and earlier) vendor their own copy and
+    # must not be passed a config that does not exist in their tree.
+    hugo_config="hugo.yaml"
+    if [[ -f "${src_dir}/hugo.container.yaml" ]]; then
+        hugo_config="${hugo_config},hugo.container.yaml"
+    fi
+    # The per-version override must stay last so it wins on conflicts.
+    hugo_config="${hugo_config},/tmp/hugo-version-override.yaml"
+
     # Run Hugo in the docs container. The container pre-fetches Hugo modules
     # from HEAD as a cache optimization; Hugo re-downloads if the tag's
     # go.mod requires different versions.
-    ${CONTAINER_TOOL} run --rm \
+    # --user 0:0 for the same reason as the crd-ref-docs run above: Hugo writes
+    # /src/resources into a host-owned bind mount.
+    # The chown runs whether or not Hugo succeeded, and Hugo's status is
+    # re-raised afterwards: for the HEAD build /src is the repo's own docs
+    # directory, so bailing out early would strand root-owned files there and
+    # break the next non-root build. .hugo_build.lock is included because Hugo
+    # keeps it between builds and reopens it read/write, which would otherwise
+    # make a later docs.serve (host uid) fail on a clean checkout.
+    ${CONTAINER_TOOL} run --rm --user 0:0 \
         -v "${src_dir}:/src:z" \
         -v "${override_file}:/tmp/hugo-version-override.yaml:ro,z" \
         -v "${version_output}:/output:z" \
         "${DOCS_IMG}" \
-        sh -c 'hugo --config hugo.yaml,/tmp/hugo-version-override.yaml --minify --destination /output && chown -R '"$(id -u):$(id -g)"' /output /src/resources'
+        sh -c 'hugo --config '"${hugo_config}"' --minify --destination /output; rc=$?; chown -R '"$(id -u):$(id -g)"' /output /src/resources /src/.hugo_build.lock 2>/dev/null || true; exit $rc'
 
     # Move to final output
     mv "${version_output}" "${OUTPUT_DIR}/${name}"
