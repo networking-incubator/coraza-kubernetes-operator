@@ -141,7 +141,8 @@ You can follow along on the [actions page].
 
 The `release` workflow will:
 
-1. build and tag a container image (e.g. `ghcr.io/networking-incubator/coraza-kubernetes-operator:v0.1.1`)
+1. build and tag a multi-arch (`linux/amd64`, `linux/arm64`) container image
+   (e.g. `ghcr.io/networking-incubator/coraza-kubernetes-operator:v0.1.1`)
 2. push the tag to GHCR
 3. cut a `draft` release from the tag
 
@@ -181,17 +182,23 @@ Once you've verified the release, we need to tag the container image appropriate
 ### Step 4 - Container Image Tagging
 
 The release workflow pushes the operator image tagged as the git tag
-(e.g. `v0.1.1`) to GHCR and Quay. When OLM bundle publishing is enabled, the
-bundle references the operator image by its immutable digest.
+(e.g. `v0.1.1`) to GHCR and Quay as a multi-arch manifest list
+(`linux/amd64`, `linux/arm64`). When OLM bundle publishing is enabled, the
+bundle references the operator image by its immutable manifest-list digest.
 
 For stable (non-pre-release) versions, tag the image as `latest` before
 publishing the release:
 
 ```console
-docker pull ghcr.io/networking-incubator/coraza-kubernetes-operator:v0.1.1
-docker tag ghcr.io/networking-incubator/coraza-kubernetes-operator:v0.1.1 ghcr.io/networking-incubator/coraza-kubernetes-operator:latest
-docker push ghcr.io/networking-incubator/coraza-kubernetes-operator:latest
+docker buildx imagetools create \
+  -t ghcr.io/networking-incubator/coraza-kubernetes-operator:latest \
+  ghcr.io/networking-incubator/coraza-kubernetes-operator:v0.1.1
 ```
+
+Do not use `docker pull`/`tag`/`push` for this: it re-pushes only the
+architecture of the machine running it, and `latest` loses arm64 (or amd64).
+`imagetools create` copies the whole manifest list without pulling layers.
+With podman, `skopeo copy --all docker://…:v0.1.1 docker://…:latest` does the same.
 
 > **Warning**: Do **not** push the `latest` tag until you are confident the
 > release is correct. Pre-release versions (`v0.x.x`, `-alpha`, `-beta`,
@@ -241,8 +248,27 @@ images alongside the operator image:
 2. `make bundle.build bundle.push` — builds and pushes the bundle image
 3. `make catalog.update` — adds the new version to `catalog.yaml` channel entries
    (with `replaces` pointing to the previous version)
-4. `make catalog.build catalog.push` — builds the catalog image (runs `opm render`
-   inside the Docker build to pull each bundle image and embed its full content)
+4. `make catalog.publish` — builds and pushes the catalog image for
+   `linux/amd64` and `linux/arm64` (runs `opm render` inside the build to pull
+   each bundle image and embed its full content).
+
+   `catalog.publish` builds *and* pushes in one step. Under docker the two
+   halves cannot be separated: its default image store cannot hold a manifest
+   list and `buildx --load` rejects several platforms, so the registry is the
+   only destination a multi-platform build can write to. Podman could separate
+   them, since its local storage does hold a manifest list, but the target
+   behaves the same either way. Keeping that in its own target is what stops a
+   plain `make build.image` or `make catalog.build` from ever pushing.
+
+   For a host-architecture catalog, `make catalog.build` builds locally and
+   `make catalog.push` publishes it. Neither touches other architectures.
+
+   > **Warning**: never point `catalog.push` at a tag `catalog.publish` already
+   > published. Both default to `CATALOG_IMG`, and pushing a single-architecture
+   > image over a manifest list replaces it, leaving the release unpullable on
+   > every other architecture. Override `CATALOG_IMG_TAG` for host-platform
+   > pushes. The same applies to the operator image: retag `latest` with
+   > `imagetools create`, as above, never `docker pull`/`tag`/`push`.
 
 **Key files:**
 
