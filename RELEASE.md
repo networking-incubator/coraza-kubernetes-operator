@@ -252,13 +252,12 @@ images alongside the operator image:
    `linux/amd64` and `linux/arm64` (runs `opm render` inside the build to pull
    each bundle image and embed its full content).
 
-   `catalog.publish` builds *and* pushes in one step, and refuses to run outside
-   GitHub Actions unless `ALLOW_LOCAL_PUBLISH=1` is set. The two halves cannot be
+   `catalog.publish` builds *and* pushes in one step. The two halves cannot be
    separated: a manifest list has no local representation — docker's image store
    cannot hold one, and `buildx --load` rejects several platforms — so a
-   multi-platform build can only write to a registry. Keeping it in its own
-   release-only target is what stops a plain `make build.image` or
-   `make catalog.build` from ever pushing.
+   multi-platform build can only write to a registry. Keeping that in its own
+   target is what stops a plain `make build.image` or `make catalog.build` from
+   ever pushing.
 
    For a host-architecture catalog, `make catalog.build` builds locally and
    `make catalog.push` publishes it. Neither touches other architectures.

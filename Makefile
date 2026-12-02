@@ -611,23 +611,12 @@ catalog.build: container-engine-detect ## Build the OLM catalog image for the ho
 		-f $(CATALOG_DIR)/Dockerfile $(CATALOG_DIR)
 	@rm -rf $(CATALOG_DIR)/bundles
 
-# Refuses outside GitHub Actions. Guards the targets that both build and push,
-# which must not run by accident on a workstation. Listed before any other
-# prerequisite so it reports before slower checks do.
-.PHONY: release-only
-release-only:
-	@if [ "$${GITHUB_ACTIONS}" != "true" ] && [ -z "$${ALLOW_LOCAL_PUBLISH}" ]; then \
-		echo "ERROR: $(MAKECMDGOALS) builds and pushes a manifest list; it is meant for the release workflow." >&2; \
-		echo "       Build locally with 'make catalog.build', or set ALLOW_LOCAL_PUBLISH=1 to override." >&2; \
-		exit 1; \
-	fi
-
 # Builds every platform in PLATFORMS and pushes them as one manifest list. The
 # two halves cannot be separated: a manifest list has no local representation,
 # so such a build can only write to a registry. That is why this is its own
-# target rather than a flag on catalog.build, and why it is release-only.
+# target rather than a flag on catalog.build, which never pushes.
 .PHONY: catalog.publish
-catalog.publish: release-only container-engine-detect ## Build and push the multi-arch OLM catalog image (release workflow only; needs QEMU/binfmt)
+catalog.publish: container-engine-detect ## Build and push the multi-arch OLM catalog image (needs QEMU/binfmt)
 	$(MAKE) catalog.build CATALOG_BUILD_FLAGS=--multi-arch
 
 .PHONY: catalog.push
