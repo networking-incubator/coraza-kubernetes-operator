@@ -6,9 +6,13 @@ ARG OPM_VERSION=v1.64.0
 
 FROM quay.io/operator-framework/opm:${OPM_VERSION} AS opm
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal AS builder
+# Rendering is architecture-independent, so it runs on the build host; only the
+# final stage is built per target platform.
+FROM --platform=$BUILDPLATFORM quay.io/operator-framework/opm:${OPM_VERSION} AS opm-build
 
-COPY --from=opm /bin/opm /bin/opm
+FROM --platform=$BUILDPLATFORM registry.access.redhat.com/ubi9/ubi-minimal AS builder
+
+COPY --from=opm-build /bin/opm /bin/opm
 
 RUN mkdir -p /etc/containers && \
     echo '{"default":[{"type":"insecureAcceptAnything"}]}' > /etc/containers/policy.json

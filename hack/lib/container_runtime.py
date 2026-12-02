@@ -49,3 +49,38 @@ def detect_container_runtime() -> str:
     die("Neither docker nor podman is available")
     return ""  # unreachable, satisfies type checker
 
+
+
+# ---------------------------------------------------------------------------
+# Image Builds
+# ---------------------------------------------------------------------------
+
+# Platforms built for a multi-arch build. Keep in sync with the
+# operatorframework.io/arch.* labels in bundle/base/csv-template.yaml.
+DEFAULT_PLATFORMS = "linux/amd64,linux/arm64"
+
+
+def image_build_commands(runtime: str, image: str, args: list[str], *, multi_arch: bool, platforms: str) -> list[list[str]]:
+    """Return the commands that build image from args (build flags and context).
+
+    Without multi_arch the image is built for the host platform and kept in the
+    local image store, and nothing is pushed.
+
+    With multi_arch every platform is built and the result is pushed as one
+    manifest list. The two are fused because of docker, not because of manifest
+    lists: docker's default image store cannot hold one, and `buildx --load`
+    rejects several platforms, so the registry is the only destination a docker
+    multi-platform build can write to. Podman's local storage does hold a
+    manifest list, which is why its branch below really is a local build
+    followed by a separate push. Both are kept behind catalog.publish so the
+    caller gets one behaviour rather than one that depends on the runtime.
+    """
+    if not multi_arch:
+        return [[runtime, "build", "-t", image, *args]]
+    if runtime == "podman":
+        return [
+            ["podman", "manifest", "rm", image],
+            ["podman", "build", "--platform", platforms, "--manifest", image, *args],
+            ["podman", "manifest", "push", "--all", image, f"docker://{image}"],
+        ]
+    return [["docker", "buildx", "build", "--platform", platforms, "--push", "-t", image, *args]]
