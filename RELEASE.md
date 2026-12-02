@@ -252,15 +252,23 @@ images alongside the operator image:
    `linux/amd64` and `linux/arm64` (runs `opm render` inside the build to pull
    each bundle image and embed its full content).
 
-   `catalog.publish` builds *and* pushes in one step. The two halves cannot be
-   separated: a manifest list has no local representation — docker's image store
-   cannot hold one, and `buildx --load` rejects several platforms — so a
-   multi-platform build can only write to a registry. Keeping that in its own
-   target is what stops a plain `make build.image` or `make catalog.build` from
-   ever pushing.
+   `catalog.publish` builds *and* pushes in one step. Under docker the two
+   halves cannot be separated: its default image store cannot hold a manifest
+   list and `buildx --load` rejects several platforms, so the registry is the
+   only destination a multi-platform build can write to. Podman could separate
+   them, since its local storage does hold a manifest list, but the target
+   behaves the same either way. Keeping that in its own target is what stops a
+   plain `make build.image` or `make catalog.build` from ever pushing.
 
    For a host-architecture catalog, `make catalog.build` builds locally and
    `make catalog.push` publishes it. Neither touches other architectures.
+
+   > **Warning**: never point `catalog.push` at a tag `catalog.publish` already
+   > published. Both default to `CATALOG_IMG`, and pushing a single-architecture
+   > image over a manifest list replaces it, leaving the release unpullable on
+   > every other architecture. Override `CATALOG_IMG_TAG` for host-platform
+   > pushes. The same applies to the operator image: retag `latest` with
+   > `imagetools create`, as above, never `docker pull`/`tag`/`push`.
 
 **Key files:**
 

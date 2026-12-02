@@ -588,9 +588,14 @@ bundle.push: container-engine-detect ## Push the OLM bundle image
 catalog.update: ## Add the current VERSION to the OLM catalog channel
 	python3 hack/update_catalog.py $(CATALOG_FILE) $(VERSION) coraza-kubernetes-operator $(OLM_CHANNEL)
 
-# Extra flags for the catalog's build_image.py call. catalog.publish sets this
-# to --multi-arch; nothing else should.
-CATALOG_BUILD_FLAGS ?=
+# Extra flags for the catalog's build_image.py call, set only by catalog.publish
+# through a recursive make. Plain `=`, not `?=`: with `?=` an exported
+# CATALOG_BUILD_FLAGS=--multi-arch would reach catalog.build and turn it into a
+# publish, which is exactly what keeping build and publish in separate targets
+# is meant to prevent. A makefile assignment beats the environment, so this
+# closes that path while leaving the command line (what the recursive make uses)
+# able to set it.
+CATALOG_BUILD_FLAGS =
 
 .PHONY: catalog.build
 catalog.build: container-engine-detect ## Build the OLM catalog image for the host platform
@@ -611,16 +616,22 @@ catalog.build: container-engine-detect ## Build the OLM catalog image for the ho
 		-f $(CATALOG_DIR)/Dockerfile $(CATALOG_DIR)
 	@rm -rf $(CATALOG_DIR)/bundles
 
-# Builds every platform in PLATFORMS and pushes them as one manifest list. The
-# two halves cannot be separated: a manifest list has no local representation,
-# so such a build can only write to a registry. That is why this is its own
-# target rather than a flag on catalog.build, which never pushes.
+# Builds every platform in PLATFORMS and pushes them as one manifest list. Under
+# docker the two halves cannot be separated, because its default image store
+# cannot hold a manifest list and `buildx --load` rejects several platforms, so
+# the registry is the only destination; podman could separate them, but this
+# target behaves the same either way. Keeping it apart from catalog.build is
+# what lets catalog.build never push.
 .PHONY: catalog.publish
 catalog.publish: container-engine-detect ## Build and push the multi-arch OLM catalog image (needs QEMU/binfmt)
 	$(MAKE) catalog.build CATALOG_BUILD_FLAGS=--multi-arch
 
+# Publishes a host-platform build, so it must not be pointed at a tag that
+# catalog.publish already published: overwriting a manifest list with a
+# single-architecture image makes the release unpullable on every other
+# architecture. Override CATALOG_IMG_TAG for host-platform pushes.
 .PHONY: catalog.push
-catalog.push: container-engine-detect ## Push a host-platform OLM catalog image built by catalog.build
+catalog.push: container-engine-detect ## Push a host-platform OLM catalog image built by catalog.build (never over a released multi-arch tag)
 	$(CONTAINER_TOOL) push $(CATALOG_IMG)
 
 CATALOG_NAMESPACE ?= olm

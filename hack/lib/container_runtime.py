@@ -67,11 +67,13 @@ def image_build_commands(runtime: str, image: str, args: list[str], *, multi_arc
     local image store, and nothing is pushed.
 
     With multi_arch every platform is built and the result is pushed as one
-    manifest list. Building and pushing cannot be separated here: a manifest
-    list has no local representation (docker's image store cannot hold one at
-    all, and `buildx --load` rejects several platforms), so the registry is the
-    only destination such a build can write to. That is why multi_arch is
-    reachable only from a release target, never from a plain build target.
+    manifest list. The two are fused because of docker, not because of manifest
+    lists: docker's default image store cannot hold one, and `buildx --load`
+    rejects several platforms, so the registry is the only destination a docker
+    multi-platform build can write to. Podman's local storage does hold a
+    manifest list, which is why its branch below really is a local build
+    followed by a separate push. Both are kept behind catalog.publish so the
+    caller gets one behaviour rather than one that depends on the runtime.
     """
     if not multi_arch:
         return [[runtime, "build", "-t", image, *args]]

@@ -1,7 +1,10 @@
 """Tests for host-platform and multi-arch image build commands."""
 
 import os
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from build_image import parse_args
@@ -9,6 +12,7 @@ from lib.container_runtime import image_build_commands
 
 ARGS = ["--label", "a=b c", "-f", "Dockerfile", "."]
 PLATFORMS = "linux/amd64,linux/arm64"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class ImageBuildCommandsTest(unittest.TestCase):
@@ -66,6 +70,40 @@ class ParseArgsTest(unittest.TestCase):
         with mock.patch("build_image.die", side_effect=SystemExit(1)):
             with self.assertRaises(SystemExit):
                 parse_args(["--multi-arch", "img:v1"])
+
+
+@unittest.skipIf(shutil.which("make") is None, "make not installed")
+class MakefileTargetsTest(unittest.TestCase):
+    """No environment variable may turn a build target into a publish.
+
+    CATALOG_BUILD_FLAGS must stay a plain `=` assignment. With `?=` an exported
+    CATALOG_BUILD_FLAGS=--multi-arch reaches catalog.build and pushes the
+    catalog, defeating the point of a separate catalog.publish.
+    """
+
+    def dry_run(self, target, **env):
+        result = subprocess.run(
+            ["make", "-n", target],
+            cwd=REPO_ROOT,
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_catalog_build_ignores_the_environment(self):
+        self.assertNotIn("--multi-arch", self.dry_run("catalog.build", CATALOG_BUILD_FLAGS="--multi-arch"))
+
+    def test_catalog_build_does_not_push(self):
+        self.assertNotIn("--multi-arch", self.dry_run("catalog.build"))
+
+    def test_catalog_publish_builds_multi_arch(self):
+        self.assertIn("--multi-arch", self.dry_run("catalog.publish"))
+
+    def test_build_image_never_builds_multi_arch(self):
+        self.assertNotIn("--multi-arch", self.dry_run("build.image"))
 
 
 if __name__ == "__main__":
