@@ -14,7 +14,7 @@ This project does not maintain CoreRuleSet rules. A CRS-enabled `envoy-coraza` b
 ## Use the embedded CoreRuleSet
 
 `make demo` downloads the published CRS-enabled `envoy-coraza` artifact, and
-`make wasm.crs` builds the same thing from source, with the CRS release pinned by the operator (`v4.30.0`; recorded as `crs_version` in `plugin.manifest.yaml`). The default and release builds do **not** embed CRS, so `crs/...` includes require a CRS-enabled module: the operator rejects a RuleSet that uses them while the bundled module reports `crs_version: none`.
+`make wasm.crs` builds the same thing from source, with the CRS release pinned by the operator (`v4.31.0`; recorded as `crs_version` in `plugin.manifest.yaml`). The default and release builds do **not** embed CRS, so `crs/...` includes require a CRS-enabled module: the operator rejects a RuleSet that uses them while the bundled module reports `crs_version: none`.
 
 Apply the [recommended `base-rules` manifest]({{< relref "/howto/creating-firewall-rules#start-with-the-recommended-configuration" >}})
 in `my-namespace`. It enables enforcement for the blocking checks below.
@@ -82,7 +82,7 @@ The previous Go plugin's aliases are not all file references:
 
 Use the generator when you need a different CRS version or per-rule exclusions. Set
 `CRS_VERSION` to the release you download and pass the same version with `--version`.
-To match the embedded release, use `4.30.0` for both.
+To match the embedded release, use `4.31.0` for both.
 
 ## Install the kubectl-coraza Plugin
 
@@ -111,7 +111,7 @@ kubectl coraza --help
 Download the CoreRuleSet release archive and extract the rules:
 
 ```bash
-export CRS_VERSION=4.30.0
+export CRS_VERSION=4.31.0
 curl -fsSL "https://github.com/coreruleset/coreruleset/archive/refs/tags/v${CRS_VERSION}.tar.gz" \
   | tar xz
 ```

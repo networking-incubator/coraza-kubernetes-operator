@@ -45,7 +45,7 @@ make wasm.verify
   pinned in coraza-rs's `crs.pin` and builds with `embed-crs`; `crs/...`
   includes only work with that module. The bundle
   manifest records `crs_version: none` for the release build and the pinned
-  release (for example `v4.30.0`) for the CRS-enabled build.
+  release (for example `v4.31.0`) for the CRS-enabled build.
 - Pass `CORAZA_RS_DIR=/path/to/coraza-rs` to build a local checkout; the target
   reads it through `git archive` and does not modify it.
 - `wasm.bundle` copies `WASM_MODULE` to `internal/assets/plugin.wasm` and
