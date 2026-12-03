@@ -70,7 +70,12 @@ func CheckDirectiveSyntax(rules string, dataFiles map[string][]byte) error {
 // content, so a rule Coraza would skip or read another way never passes
 // validation.
 func CheckGatewayParity(rules string, dataFiles map[string][]byte) error {
-	return checkEachText(rules, dataFiles, checkParityText)
+	if err := checkEachText(rules, dataFiles, checkParityText); err != nil {
+		return err
+	}
+	// Directives in another source or an included RuleData file can set the
+	// limit it must match, so this runs on the assembled content.
+	return checkInMemoryLimit(rules, dataFiles)
 }
 
 // checkEachText runs check on the rules and on every RuleData file they

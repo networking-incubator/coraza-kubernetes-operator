@@ -169,6 +169,10 @@ func ParseRulePolicy(deniedOperators, deniedDirectives string, maxRequestBodyLim
 	if maxRequestBodyLimit < MaxRequestBodyLimit {
 		p.MaxRequestBodyLimit = maxRequestBodyLimit
 	}
+	if p.MaxRequestBodyLimit > 0 &&
+		slices.Contains(p.DeniedDirectives, "SecRequestBodyLimit") && slices.Contains(p.DeniedDirectives, "SecRequestBodyAccess") {
+		return RulePolicy{}, fmt.Errorf("rule-max-request-body-limit %d needs SecRequestBodyLimit or SecRequestBodyAccess, but rule-denied-directives denies both, so no rule text could be accepted", maxRequestBodyLimit)
+	}
 	switch responseBodyAccess {
 	case ResponseBodyAccessAllowed:
 	case ResponseBodyAccessDenied:

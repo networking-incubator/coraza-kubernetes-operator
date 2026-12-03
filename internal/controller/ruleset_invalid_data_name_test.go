@@ -333,6 +333,14 @@ func TestAcceptedContentIsCheckedForGatewayParity(t *testing.T) {
 	}{
 		{name: "operator with leading whitespace", rules: `SecRule ARGS " @contains evil" "id:1,phase:1,deny"`, wantErr: "must not start with whitespace"},
 		{name: "content that passes the checks", rules: `SecRule ARGS "@contains evil" "id:1,phase:1,deny"`},
+		{
+			// Coraza accepts an in-memory limit below the request body limit, but
+			// envoy-coraza refuses it, so the plugin never ran this content and
+			// the Engine keeps what it accepted.
+			name:    "in-memory limit below the request body limit",
+			rules:   "SecRuleEngine On\nSecRequestBodyAccess On\nSecRequestBodyInMemoryLimit 131072",
+			wantErr: "SecRequestBodyInMemoryLimit 131072 must equal the effective SecRequestBodyLimit of 16777216",
+		},
 	}
 
 	for _, tc := range tests {
