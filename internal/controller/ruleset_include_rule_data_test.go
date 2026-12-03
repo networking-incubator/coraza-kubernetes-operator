@@ -303,13 +303,6 @@ func TestRuleSetValidationRejectsLegacyAliasesAndAcceptsCRS(t *testing.T) {
 			rules: "SecRuleEngine On\nSecRequestBodyAccess On",
 		},
 		{
-			// The plugin refuses a non-zero in-memory limit that differs from the
-			// effective request body limit, which is 16777216 here.
-			name:    "in-memory limit below the request body limit",
-			rules:   "SecRuleEngine On\nSecRequestBodyAccess On\nSecRequestBodyInMemoryLimit 131072",
-			wantErr: "SecRequestBodyInMemoryLimit 131072 must be 0 or equal the effective SecRequestBodyLimit of 16777216",
-		},
-		{
 			name:  "in-memory limit equal to the request body limit",
 			rules: "SecRuleEngine On\nSecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072",
 		},

@@ -185,10 +185,9 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	guardErr := validation.ValidateIncludes(content.Rules, content.DataFiles)
 	if guardErr == nil {
 		// The plugin refuses a policy whose effective request-body limit is
-		// outside (0, 16 MiB] while body access is on, which is its default, or
-		// whose SecRequestBodyInMemoryLimit is neither 0 nor equal to that limit.
-		// The directives may live in another source or an included RuleData
-		// file, so only the assembled content shows the effective values.
+		// outside (0, 16 MiB] while body access is on, which is its default. The
+		// directives may live in another source or an included RuleData file,
+		// so only the assembled content shows the effective values.
 		guardErr = validation.ValidateAssembledBodyLimits(content.Rules, content.DataFiles)
 	}
 	if guardErr != nil {
