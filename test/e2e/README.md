@@ -27,6 +27,18 @@ make test.e2e \
 GATEWAY_CLASS=openshift-default make test.e2e
 ```
 
+### Coraza upstream e2e suite
+
+`TestE2E_CorazaUpstreamSuite` runs Coraza's connector e2e suite
+(`github.com/corazawaf/coraza/v3/http/e2e`, at the version in `go.mod`)
+against a Gateway whose Engine carries the suite's directives, with
+go-httpbin behind it (`HTTPBIN_IMAGE` overrides the image). CI runs it in
+the integration job, on the same KIND cluster, before the integration tests.
+
+```bash
+make test.e2e TEST_ARGS='-run ^TestE2E_CorazaUpstreamSuite$$'
+```
+
 ### Central Istio ALS metrics
 
 `TestCentralALSMetricsPipeline` validates the complete data-plane path:

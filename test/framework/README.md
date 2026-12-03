@@ -23,6 +23,7 @@ The framework has three layers:
 | `KUBECONFIG` | Fallback: connects via standard kubeconfig |
 | `ISTIO_GATEWAY_REVISION` | If set, `CreateGateway` / `BuildGateway` add `metadata.labels["istio.io/rev"]` with this value. Empty omits the label (default-revision Istio). Kind Makefile targets default to `coraza`; on OpenShift use e.g. `openshift-gateway` to match your operator Helm `istio.revision`, or leave unset/empty when not using a named revision. |
 | `ECHO_IMAGE` | Override the default echo backend image |
+| `HTTPBIN_IMAGE` | Override the default go-httpbin backend image |
 | `ARTIFACTS_DIR` | If set, write diagnostic dumps (YAML, logs, events) to this directory on test failure |
 
 Engines built by the framework always use the operator's bundled module; there
@@ -90,6 +91,7 @@ SecRule ARGS "@contains attack" "id:1,phase:2,deny,status:403"`)
 | `TryCreateEngine(ns, name, opts)` | Create Engine, return error (for validation tests) |
 | `CreateHTTPRoute(ns, name, gw, backend)` | Create HTTPRoute with cleanup |
 | `CreateEchoBackend(ns, name)` | Deploy echo server (Deployment + Service), wait for Ready |
+| `CreateHTTPBinBackend(ns, name)` | Deploy go-httpbin (Deployment + Service), wait for Ready |
 | `ApplyManifest(ns, path)` | Apply YAML file via kubectl with cleanup |
 
 ### Scenario - Resource Updates
