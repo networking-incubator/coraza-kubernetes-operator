@@ -8,12 +8,14 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import sys
+import time
 
-from lib import (
-    HELM_CHART_DIR, HELM_RELEASE_NAME,
-    detect_container_runtime, die, run,
-)
+from lib.constants import HELM_CHART_DIR, HELM_RELEASE_NAME
+from lib.container_runtime import detect_container_runtime
+from lib.error import die
+from lib.run import run
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -25,6 +27,8 @@ GATEWAY_API_URL = (
     "/releases/download/v1.6.1/standard-install.yaml"
 )
 SAIL_REPO = "https://istio-ecosystem.github.io/sail-operator"
+OTEL_OPERATOR_REPO = "https://open-telemetry.github.io/opentelemetry-helm-charts"
+KIND_CLUSTER_NAME_RE = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 
 
 # ---------------------------------------------------------------------------
@@ -45,13 +49,36 @@ def get_kind_context(name: str) -> str:
     return f"kind-{name}"
 
 
+def kind_cluster_name(value: str) -> str:
+    """Accept the DNS-label names KIND uses for clusters."""
+    if not KIND_CLUSTER_NAME_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError("must be a lowercase DNS label up to 63 characters")
+    return value
+
+
 # ---------------------------------------------------------------------------
 # KIND Cluster Lifecycle
 # ---------------------------------------------------------------------------
 
 
+def sync_kind_provider() -> None:
+    """Set KIND_EXPERIMENTAL_PROVIDER from the detected container runtime.
+
+    The kind binary reads this env var to choose its provider. When podman is
+    the runtime, kind needs KIND_EXPERIMENTAL_PROVIDER=podman for both create
+    and delete. Deriving it here (from CONTAINER_TOOL / autodetection) means
+    users no longer have to set it alongside CONTAINER_TOOL. An explicit value
+    already in the environment is left untouched.
+    """
+    if os.environ.get("KIND_EXPERIMENTAL_PROVIDER"):
+        return
+    if detect_container_runtime() == "podman":
+        os.environ["KIND_EXPERIMENTAL_PROVIDER"] = "podman"
+
+
 def create_cluster(name: str) -> None:
     """Create a KIND cluster (no-op if it already exists)."""
+    sync_kind_provider()
     print(f"Creating kind cluster: {name}")
     result = run(f"kind get clusters | grep -q '^{name}$'", check=False)
     if result.returncode == 0:
@@ -61,6 +88,7 @@ def create_cluster(name: str) -> None:
 
 
 def delete_cluster(name: str) -> None:
+    sync_kind_provider()
     print(f"Deleting kind cluster: {name}")
     run(f"kind delete cluster --name {name}", check=False)
 
@@ -95,34 +123,58 @@ def deploy_gateway_api_crds(context: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _kind_network_ipv4_cidr(network: dict) -> str:
+    """Extract the IPv4 CIDR of the kind network from docker or podman JSON.
+
+    docker reports {"IPAM": {"Config": [{"Subnet": ..., "IPRange": ...}]}};
+    podman reports {"subnets": [{"subnet": ..., "gateway": ...}]}. Podman also
+    accepts docker-compatible output in some versions, so both are handled.
+    """
+    ipam_config = network.get("IPAM", {}).get("Config") or []
+    for entry in ipam_config:
+        subnet = entry.get("Subnet", "")
+        if subnet and ":" not in subnet:
+            return entry.get("IPRange") or subnet
+
+    for entry in network.get("subnets") or []:
+        subnet = entry.get("subnet", "")
+        if subnet and ":" not in subnet:
+            return subnet
+
+    raise ValueError("No IPv4 subnet found for the kind network")
+
+
 def get_kind_network_range() -> str:
-    """Derive a MetalLB IP pool from the KIND docker network subnet."""
-    result = run("docker network inspect kind", check=False, capture_output=True)
+    """Derive a MetalLB IP pool from the KIND container network subnet.
+
+    Returns an empty string when the network cannot be inspected, so the caller
+    can fall back to a ClusterIP Gateway instead of failing the whole setup.
+    """
+    runtime = detect_container_runtime()
+    result = run(f"{runtime} network inspect kind", check=False, capture_output=True)
     if result.returncode != 0:
-        die("Could not inspect the kind docker network")
+        print(
+            f"WARNING: could not inspect the kind {runtime} network",
+            file=sys.stderr,
+        )
+        return ""
 
     try:
         pool_size = int(os.environ.get("METALLB_POOL_SIZE", "128"))
         if pool_size > 255 or pool_size < 1:
             print(f"WARNING: Unusual METALLB_POOL_SIZE: {pool_size}", file=sys.stderr)
 
-        kind_network = json.loads(result.stdout)
-        ipam_config = kind_network[0].get("IPAM", {}).get("Config", [])
-        if not ipam_config:
-            raise ValueError("No IPAM configuration found for kind network")
-
-        ipv4_config = next((c for c in ipam_config if ":" not in c.get("Subnet", "")), None)
-        if not ipv4_config:
-            raise ValueError("No IPv4 configuration found")
-
-        cidr = ipv4_config.get("IPRange") or ipv4_config.get("Subnet")
+        networks = json.loads(result.stdout)
+        cidr = _kind_network_ipv4_cidr(networks[0])
         net = ipaddress.ip_network(cidr)
+        if pool_size > net.num_addresses - 2:
+            raise ValueError("METALLB_POOL_SIZE exceeds usable subnet addresses")
         last = net.broadcast_address - 1
         first = net.broadcast_address - pool_size
         return f"{first}-{last}"
-    except (ValueError, KeyError, IndexError, StopIteration) as e:
-        die(f"Invalid IP address range: {e}")
-        return ""  # unreachable
+    except (ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as e:
+        print(f"WARNING: could not derive a MetalLB range: {e}", file=sys.stderr)
+        return ""
 
 
 def deploy_metallb(context: str) -> bool:
@@ -182,12 +234,70 @@ spec:
   ipAddressPools:
   - kube-services
 """
-    run(f"echo '{manifests}' | kubectl --context {context} apply --server-side -f -")
+    # The MetalLB validating webhook can lag behind the controller rollout on a
+    # fresh cluster; retry until it accepts the pool.
+    for attempt in range(1, 7):
+        if run(
+            f"echo '{manifests}' | kubectl --context {context} apply --server-side -f -",
+            check=False,
+        ).returncode == 0:
+            return
+        print(f"MetalLB webhook not ready (attempt {attempt}), retrying in 5s", file=sys.stderr)
+        time.sleep(5)
+    die("Failed to create the MetalLB IPAddressPool after 6 attempts")
 
 
 # ---------------------------------------------------------------------------
 # Istio (Sail Operator)
 # ---------------------------------------------------------------------------
+
+
+def resolve_sail_version(istio_version: str) -> str:
+    """Pick a Sail operator chart that supports the requested Istio version.
+
+    Sail chart releases share the Istio minor version they ship, so an override
+    on a different minor can never manage the requested control plane.
+    """
+    minor = ".".join(istio_version.split(".")[:2])
+    override = os.environ.get("SAIL_OPERATOR_VERSION", "").strip()
+    if override:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", override):
+            die(f"invalid SAIL_OPERATOR_VERSION: {override!r} (expected X.Y.Z)")
+        if ".".join(override.split(".")[:2]) != minor:
+            die(
+                f"SAIL_OPERATOR_VERSION {override} does not match ISTIO_VERSION "
+                f"{istio_version}: the Sail operator chart must use Istio minor {minor}.x"
+            )
+        return override
+
+    result = run(
+        "helm search repo sail-operator/sail-operator --versions -o json",
+        check=False, capture_output=True,
+    )
+    if result.returncode == 0:
+        try:
+            entries = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError:
+            entries = []
+        versions = [
+            entry.get("version", "")
+            for entry in entries
+            if isinstance(entry, dict)
+        ]
+        matching = [
+            version for version in versions
+            if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            and version.startswith(minor + ".")
+        ]
+        if matching:
+            newest = max(matching, key=lambda version: tuple(int(part) for part in version.split(".")))
+            return newest
+
+    die(
+        f"no sail-operator chart found for Istio {minor}: "
+        f"set SAIL_OPERATOR_VERSION to a {minor}.x release"
+    )
+    return ""  # unreachable
 
 
 def deploy_istio_sail(context: str) -> None:
@@ -197,6 +307,9 @@ def deploy_istio_sail(context: str) -> None:
     print("Deploying Istio Sail Operator")
     run(f"helm repo add sail-operator {SAIL_REPO}")
     run("helm repo update")
+
+    sail_version = resolve_sail_version(istio_version)
+    print(f"Using Sail operator {sail_version} for Istio {istio_version}")
     run(f"kubectl --context {context} create namespace sail-operator", check=False)
 
     result = run(
@@ -207,7 +320,7 @@ def deploy_istio_sail(context: str) -> None:
     if result.returncode != 0:
         run(
             f"helm install sail-operator sail-operator/sail-operator "
-            f"--version {istio_version} "
+            f"--version {sail_version} "
             f"--namespace sail-operator --kube-context {context}"
         )
     else:
@@ -299,6 +412,38 @@ def create_gateway(context: str, loadbalancer: bool) -> None:
 
 
 # ---------------------------------------------------------------------------
+# OpenTelemetry Operator
+# ---------------------------------------------------------------------------
+
+
+def deploy_opentelemetry_operator(context: str) -> None:
+    """Install the OpenTelemetry Operator via Helm and wait for readiness."""
+    otel_operator_version = require_env("OTEL_OPERATOR_VERSION")
+    print("Deploying OpenTelemetry Operator")
+    run(f"helm repo add open-telemetry {OTEL_OPERATOR_REPO}")
+    run("helm repo update")
+
+    ns = "opentelemetry-operator-system"
+    run(
+        f"helm upgrade --install opentelemetry-operator "
+        f"open-telemetry/opentelemetry-operator "
+        f"--version {otel_operator_version} "
+        f"--namespace {ns} --create-namespace --kube-context {context} "
+        f"--set admissionWebhooks.certManager.enabled=false "
+        f"--set admissionWebhooks.autoGenerateCert.enabled=true "
+        f'--set "manager.collectorImage.repository='
+        f'ghcr.io/open-telemetry/opentelemetry-collector-releases/'
+        f'opentelemetry-collector-contrib"'
+    )
+
+    run(
+        f"kubectl --context {context} wait --for=condition=Available "
+        f"deployment/opentelemetry-operator "
+        f"-n {ns} --timeout=300s"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Operator Deployment
 # ---------------------------------------------------------------------------
 
@@ -338,7 +483,6 @@ def deploy_coraza_operator(context: str) -> None:
 
 def setup_cluster(name: str) -> None:
     """End-to-end cluster setup: create, load images, install components."""
-    docker_available = detect_container_runtime() == "docker"
     if os.environ.get("SKIP_IMAGE_BUILD", "").lower() != "true":
         build_images()
     create_cluster(name)
@@ -348,15 +492,25 @@ def setup_cluster(name: str) -> None:
 
     deploy_gateway_api_crds(context)
 
+    # MetalLB works on any runtime whose kind network exposes an IPv4 subnet
+    # (docker and podman both do); without one the Gateway falls back to
+    # ClusterIP.
     metallb_enabled = False
-    if docker_available:
-        if deploy_metallb(context):
-            create_metallb_manifests(context, get_kind_network_range())
-            metallb_enabled = True
+    iprange = get_kind_network_range()
+    if not iprange:
+        print("Skipping MetalLB: no IPv4 range for the kind network", file=sys.stderr)
+    elif deploy_metallb(context):
+        create_metallb_manifests(context, iprange)
+        metallb_enabled = True
 
     deploy_istio_sail(context)
     create_istio_control_plane(context)
     create_gateway_class(context)
+    # Default off: OTC sidecars overload CI load tests. Enable with make cluster.kind.otel.
+    if os.environ.get("INSTALL_OTEL_OPERATOR", "").lower() == "true":
+        deploy_opentelemetry_operator(context)
+    else:
+        print("Skipping OpenTelemetry Operator (set INSTALL_OTEL_OPERATOR=true to enable)")
     create_gateway(context, metallb_enabled)
     deploy_coraza_operator(context)
 
@@ -371,7 +525,7 @@ def setup_cluster(name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Manage KIND integration clusters")
     parser.add_argument("action", choices=["create", "delete", "setup"])
-    parser.add_argument("--name", default="coraza-kubernetes-operator-integration")
+    parser.add_argument("--name", default="coraza-kubernetes-operator-integration", type=kind_cluster_name)
     args = parser.parse_args()
 
     if args.action == "create":

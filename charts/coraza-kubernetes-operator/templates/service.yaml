@@ -5,11 +5,17 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "coraza-operator.labels" . | nindent 4 }}
+  {{- if include "coraza-operator.serviceCA" . }}
+  annotations:
+    # The OpenShift service CA issues the xDS serving key pair into this
+    # Secret and renews it before expiry; see templates/service-ca.yaml.
+    service.beta.openshift.io/serving-cert-secret-name: {{ include "coraza-operator.servingCertSecretName" . }}
+  {{- end }}
 spec:
   type: ClusterIP
   ports:
-    - name: http-ruleset-cache-server
-      port: 80
+    - name: ecds
+      port: 18080
       protocol: TCP
       targetPort: 18080
     {{- if .Values.metrics.enabled }}

@@ -96,7 +96,7 @@ type RuleSetSpec struct {
 	//
 	// +required
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=2048
+	// +kubebuilder:validation:MaxItems=256
 	// +listType=atomic
 	Sources []SourceReference `json:"sources,omitempty"`
 
@@ -106,31 +106,31 @@ type RuleSetSpec struct {
 	//
 	// +optional
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
 	Data []DataReference `json:"data,omitempty"`
-}
 
-// -----------------------------------------------------------------------------
-// RuleSet - Cache Server
-// -----------------------------------------------------------------------------
-
-// RuleSetCacheServerConfig defines the configuration for the RuleSet cache server.
-// +kubebuilder:validation:MinProperties=0
-type RuleSetCacheServerConfig struct {
-	// pollIntervalSeconds specifies how often the WAF should check for
-	// configuration updates. The value is specified in seconds.
+	// emptyRulesPolicy controls how an assembled RuleSet with no rules is
+	// treated. Reject fails acceptance; Allow accepts and renders an explicit
+	// no-op payload. Empty rules are never treated as missing.
 	//
-	// When omitted, this means the user has no opinion and the platform
-	// will choose a reasonable default, which is subject to change over time.
-	// The current default is 15 seconds.
-	//
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=3600
 	// +optional
-	// +default=15
-	PollIntervalSeconds int32 `json:"pollIntervalSeconds,omitempty"`
+	// +default="Reject"
+	// +kubebuilder:validation:Enum=Reject;Allow
+	EmptyRulesPolicy EmptyRulesPolicy `json:"emptyRulesPolicy,omitempty"`
 }
+
+// EmptyRulesPolicy controls how an empty assembled RuleSet is treated.
+type EmptyRulesPolicy string
+
+const (
+	// EmptyRulesPolicyReject rejects an empty assembled RuleSet.
+	EmptyRulesPolicyReject EmptyRulesPolicy = "Reject"
+
+	// EmptyRulesPolicyAllow accepts an empty assembled RuleSet and renders an
+	// explicit no-op payload.
+	EmptyRulesPolicyAllow EmptyRulesPolicy = "Allow"
+)
 
 // -----------------------------------------------------------------------------
 // RuleSet - References
@@ -183,4 +183,29 @@ type RuleSetStatus struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
+
+	// acceptedContent records the last accepted assembled content. It survives
+	// desired-input degradation.
+	//
+	// +optional
+	//nolint:kubeapilinter // optional pointer distinguishes absence from an accepted record
+	AcceptedContent *RuleSetAcceptedContent `json:"acceptedContent,omitempty"`
+}
+
+// RuleSetAcceptedContent records the assembled content accepted for a RuleSet
+// generation.
+type RuleSetAcceptedContent struct {
+	// observedGeneration is the RuleSet generation whose content was accepted.
+	//
+	// +required
+	// +kubebuilder:validation:Minimum=1
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// contentHash is the deterministic hash of the accepted assembled content,
+	// in the form sha256:<64 lowercase hexadecimal characters>.
+	//
+	// +required
+	// +kubebuilder:validation:MinLength=71
+	// +kubebuilder:validation:MaxLength=71
+	ContentHash string `json:"contentHash,omitempty"`
 }

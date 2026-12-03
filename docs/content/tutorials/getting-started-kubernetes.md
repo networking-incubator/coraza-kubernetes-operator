@@ -9,6 +9,48 @@ This tutorial walks you through installing the Coraza Kubernetes Operator on a K
 
 By the end, you will have a working WAF protecting a sample application behind a Kubernetes Gateway.
 
+## Local demo in one command
+
+To see the whole flow on a local [KIND](https://kind.sigs.k8s.io/) cluster — operator,
+Gateway, demo rules, and the CRS-enabled `envoy-coraza` module built from `coraza-rs` —
+run from the repository root:
+
+```bash
+make demo
+```
+
+By default, `make demo` downloads the published CRS-enabled `coraza-rs` v0.0.3-rc.2 artifact,
+verifies its SHA-256 digest, and bundles it into the operator image. It then creates the
+cluster with Istio (Sail operator), installs the operator, applies `config/samples`, and
+asserts that a normal request passes while the demo attacks are blocked:
+
+```
+  allowed  GET /                      -> 200 (want 200)
+  blocked  GET /?q=evilmonkey         -> 403 (want 403)
+  blocked  GET /?q=evildata           -> 403 (want 403, @pmFromFile RuleData)
+  blocked  GET /?q=select+*+from+users -> 403 (want 403, block action)
+  blocked  GET /?q=<script>alert(1)</script> -> 403 (want 403, block action)
+```
+
+Requirements: Docker, `kind`, `helm`, `kubectl`, `python3`, `curl`, `sha256sum`, and
+network access.
+Rust, `rustup`, Cargo, and Binaryen are **not** needed for the default demo. To build the
+module from source instead, run `make demo WASM_SOURCE=build`; that path installs the
+pinned Rust toolchain and `wasm32-wasip1` target, fetches CRS, and links the WASI stubs
+with Binaryen.
+
+The downloaded module replaces the fixture in `internal/assets`; restore it with
+`git checkout internal/assets`. The demo overwrites both `plugin.wasm` and
+`plugin.manifest.yaml`, and the suggested checkout discards any other local edits in that
+directory. Save or stash them first. That is the only directory `make demo` changes in
+the operator checkout; build inputs stay in `.cache/`.
+
+The artifact also contains the pinned OWASP CRS. See [Using the OWASP
+CoreRuleSet]({{< relref "/howto/using-coreruleset" >}}) for a RuleSet that includes
+the embedded `crs/` tree.
+
+The rest of this tutorial assumes you bring your own cluster.
+
 ## Prerequisites
 
 Before you begin, ensure you have:
@@ -135,20 +177,15 @@ kubectl wait -n waf-tutorial gateway/waf-gateway \
 
 ## Step 4: Define Firewall Rules
 
-Create **RuleSource** resources with SecLang. The first sets the base Coraza configuration; the second blocks requests whose query string contains the word "attack":
+Apply the recommended Coraza configuration as your `base-rules` **RuleSource**.
+It enables enforcement and adds JSON/XML parsing and rules for malformed requests.
+
+{{< recommended-conf kubectl >}}
+
+Add a second **RuleSource** that blocks requests whose query string contains the word "attack":
 
 ```bash
 kubectl apply -n waf-tutorial -f - <<EOF
-apiVersion: waf.k8s.coraza.io/v1alpha1
-kind: RuleSource
-metadata:
-  name: base-rules
-spec:
-  rules: |
-    SecRuleEngine On
-    SecRequestBodyAccess On
-    SecResponseBodyAccess Off
----
 apiVersion: waf.k8s.coraza.io/v1alpha1
 kind: RuleSource
 metadata:

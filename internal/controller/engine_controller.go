@@ -19,9 +19,9 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
+	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -30,9 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -46,6 +44,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/xds"
 )
 
 // -----------------------------------------------------------------------------
@@ -58,6 +57,8 @@ import (
 // +kubebuilder:rbac:groups=waf.k8s.coraza.io,resources=rulesets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=waf.k8s.coraza.io,resources=rulesets/status,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=telemetry.istio.io,resources=telemetries,verbs=get;list;watch;create;update;patch;delete
 
 // -----------------------------------------------------------------------------
 // EngineReconciler
@@ -70,27 +71,48 @@ type EngineReconciler struct {
 	Metrics  *CorazaMetrics
 
 	client.Client
-	kubeClient                kubernetes.Interface
-	ruleSetCacheServerCluster string
-	istioRevision             string
-	// defaultWasmImage is the OCI URL used for Istio WasmPlugin spec.url when the
-	// Engine omits spec.driver.wasm.image.
-	defaultWasmImage  string
+	istioRevision string
+	// xdsConfig carries the ECDS endpoint and CA material injected into the
+	// EnvoyFilter.
+	xdsConfig ECDSConfig
+	// assetBaseURL is the base URL Envoy fetches the WASM asset from. The
+	// bundled module is served at <assetBaseURL>/wasm/<sha256>.wasm.
+	assetBaseURL      string
 	operatorNamespace string
-
-	// tokenStore is a thread-safe store for cache client tokens, keyed by
-	// "namespace/engineName/rulesetName". Uses sync.Map for simple concurrent access.
-	// Each Engine+RuleSet pair has its own token (no sharing), so no per-key mutex is needed.
-	// Including the rulesetName in the key ensures that changing an Engine's
-	// spec.ruleSet.name invalidates the cached token (which encodes the audience).
-	tokenStore sync.Map
+	renderCache       engineRenderCache
+	// Limits bounds the configuration an Engine may accept. Acceptance must
+	// reject content the ECDS serving plane could not deliver.
+	Limits xds.Limits
 }
 
-const engineTargetIndex = "spec.target"
+const (
+	engineTargetIndex     = "spec.target"
+	engineRuleSetIndex    = "spec.ruleSet.name"
+	engineTargetNameIndex = "spec.target.name"
+)
+
+// engineNameLabel associates managed resources with their owning Engine.
+const engineNameLabel = "waf.k8s.coraza.io/engine-name"
 
 // engineTargetKey returns the composite index key for an Engine's target.
 func engineTargetKey(targetType wafv1alpha1.EngineTargetType, name string) string {
 	return string(targetType) + "/" + name
+}
+
+func engineRuleSetIndexValues(obj client.Object) []string {
+	name := obj.(*wafv1alpha1.Engine).Spec.RuleSet.Name
+	if name == "" {
+		return nil
+	}
+	return []string{name}
+}
+
+func engineTargetNameIndexValues(obj client.Object) []string {
+	engine := obj.(*wafv1alpha1.Engine)
+	if engine.Spec.Target.Type != wafv1alpha1.EngineTargetTypeGateway || engine.Spec.Target.Name == "" {
+		return nil
+	}
+	return []string{engine.Spec.Target.Name}
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -104,18 +126,29 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}); err != nil {
 		return fmt.Errorf("index %s: %w", engineTargetIndex, err)
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineRuleSetIndex, engineRuleSetIndexValues); err != nil {
+		return fmt.Errorf("index %s: %w", engineRuleSetIndex, err)
+	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineTargetNameIndex, engineTargetNameIndexValues); err != nil {
+		return fmt.Errorf("index %s: %w", engineTargetNameIndex, err)
+	}
 
-	wasmPlugin := &unstructured.Unstructured{}
-	wasmPlugin.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "extensions.istio.io",
-		Version: "v1alpha1",
-		Kind:    "WasmPlugin",
-	})
+	envoyFilter := &unstructured.Unstructured{}
+	envoyFilter.SetGroupVersionKind(envoyFilterGVK)
+	telemetry := &unstructured.Unstructured{}
+	telemetry.SetGroupVersionKind(telemetryGVK)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&wafv1alpha1.Engine{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Owns(wasmPlugin).
-		Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGateway)).
+		// A no-op server-side apply does not bump generation, so this reacts
+		// to external spec drift without looping on the operator's own apply.
+		Owns(envoyFilter, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(telemetry, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// GenerationChanged only: status/managedFields updates must not requeue Engines.
+		Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGateway),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&gatewayv1.GatewayClass{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGatewayClass),
+			builder.WithPredicates(gatewayClassWatchPredicate())).
 		Watches(&wafv1alpha1.RuleSet{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForRuleSet)).
 		Watches(&wafv1alpha1.Engine{}, r.competingEngineHandler(), builder.WithPredicates(
 			predicate.Funcs{
@@ -162,16 +195,12 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Get(ctx, req.NamespacedName, &engine); err != nil {
 		if apierrors.IsNotFound(err) {
 			logDebug(log, req, "Engine", "Resource not found")
+			r.renderCache.delete(req.NamespacedName)
 			r.Metrics.ForgetEngine(req.Namespace, req.Name)
 			var list wafv1alpha1.EngineList
 			if listErr := r.List(ctx, &list, client.InNamespace(req.Namespace)); listErr == nil {
 				r.Metrics.SetEnginesTotal(req.Namespace, len(list.Items))
 			}
-
-			// Remove cached tokens for this Engine so a recreated Engine
-			// with the same name does not reuse a token bound to the
-			// now-deleted ServiceAccount.
-			r.deleteTokensByPrefix(req.Namespace + "/" + req.Name + "/")
 
 			// Best-effort cleanup: remove any orphaned NetworkPolicy that may
 			// remain if the Engine was deleted before the finalizer was added
@@ -200,6 +229,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// Handle deletion: clean up cross-namespace NetworkPolicy before removing
 	// the finalizer so the Engine can be garbage-collected.
 	if deleting, err := r.handleNetworkPolicyDeletion(ctx, log, req, &engine); deleting || err != nil {
+		r.renderCache.delete(req.NamespacedName)
 		return ctrl.Result{}, err
 	}
 
@@ -266,6 +296,11 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	logDebug(log, req, "Engine", "Checking referenced RuleSet status")
+	if !observabilityEnabled(&engine) {
+		if err := r.reconcileTelemetry(ctx, &engine); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if degraded, err := r.isRuleSetDegraded(ctx, log, req, &engine); err != nil {
 		return ctrl.Result{}, err
 	} else if degraded {
@@ -337,7 +372,7 @@ func (r *EngineReconciler) isRuleSetDegraded(ctx context.Context, log logr.Logge
 		if apierrors.IsNotFound(err) {
 			msg := fmt.Sprintf("RuleSet %s not found", engine.Spec.RuleSet.Name)
 			logInfo(log, req, "Engine", "RuleSet not found; marking Engine degraded", "ruleSet", engine.Spec.RuleSet.Name)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetNotFound", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetNotFound", msg, func() { clearAcceptedConfiguration(engine) }); patchErr != nil {
 				return true, patchErr
 			}
 			return true, nil
@@ -347,15 +382,64 @@ func (r *EngineReconciler) isRuleSetDegraded(ctx context.Context, log logr.Logge
 	}
 
 	degradedCond := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
-	if degradedCond == nil || degradedCond.Status != metav1.ConditionTrue {
+	if degradedCond == nil || degradedCond.Status != metav1.ConditionTrue || degradedCond.ObservedGeneration != ruleSet.Generation {
 		return false, nil
 	}
 
 	msg := fmt.Sprintf("RuleSet %s is degraded: %s", engine.Spec.RuleSet.Name, degradedCond.Message)
 	logInfo(log, req, "Engine", "RuleSet is degraded; marking Engine degraded", "ruleSet", engine.Spec.RuleSet.Name)
-	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetDegraded", msg); patchErr != nil {
+	// A degraded RuleSet is usually a wait state (RuleData not found yet). Keep
+	// the accepted record: the previous snapshot keeps serving and the
+	// publication readiness deadline is the safety net if it never recovers.
+	// A recreated RuleSet (new UID) or one whose rules this build rejects is not
+	// a wait state: the accepted record cannot be reconstructed, so it must be
+	// dropped even though the RuleSet is Degraded.
+	var clear []func()
+	if acceptedRecordUnjustified(engine, &ruleSet) {
+		clear = append(clear, func() { clearAcceptedConfiguration(engine) })
+	}
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetDegraded", msg, clear...); patchErr != nil {
 		return true, patchErr
 	}
 
 	return true, nil
+}
+
+// Bootstrap policies. A fail-closed bootstrap denies traffic until the first
+// accepted configuration arrives; fail-open allows it.
+const (
+	bootstrapPolicyFail  = "fail"
+	bootstrapPolicyAllow = "allow"
+
+	rbacActionDeny = "DENY"
+)
+
+// bootstrapPolicy returns the policy to apply now, given the previous applied
+// policy, the desired policy, and whether a matching accepted configuration is
+// already active. It implements the stricter-of rule.
+//
+// Tightening applies immediately. Weakening from fail to allow is deferred
+// until the matching configuration is accepted and active, so a Gateway can
+// never run with the weaker default before its WAF is live. Unknown values
+// fail closed.
+func bootstrapPolicy(previous, desired string, acceptedActive bool) string {
+	if desired == bootstrapPolicyAllow {
+		// Weakening requires either an already-weakened filter or an existing
+		// filter plus an active accepted configuration. With no previous filter
+		// the first attachment must be fail-closed, even if the Engine status
+		// already records the accepted configuration.
+		if previous == bootstrapPolicyAllow || (previous != "" && acceptedActive) {
+			return bootstrapPolicyAllow
+		}
+	}
+	return bootstrapPolicyFail
+}
+
+// bootstrapRBACActionEnum returns the typed action. ALLOW with no matching
+// policy denies; DENY with no matching policy allows.
+func bootstrapRBACActionEnum(policy string) rbacv3.RBAC_Action {
+	if policy == bootstrapPolicyAllow {
+		return rbacv3.RBAC_DENY
+	}
+	return rbacv3.RBAC_ALLOW
 }

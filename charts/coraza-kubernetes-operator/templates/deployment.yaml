@@ -23,7 +23,7 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
-        {{- if not .Values.openshift.enabled }}
+        {{- if not (include "coraza-operator.openshift" .) }}
         runAsUser: 65532
         fsGroup: 65532
         {{- end }}
@@ -54,11 +54,56 @@ spec:
             {{- end }}
             {{- end }}
             - --envoy-cluster-name={{ printf "outbound|80||%s" (include "coraza-operator.serviceFQDN" .) }}
-            - --cache-gc-interval={{ .Values.cache.gcInterval }}
             {{- if .Values.istio.revision }}
             - --istio-revision={{ .Values.istio.revision }}
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
+            - --xds-cert-path=/etc/coraza-tls
+            - --xds-cert-name={{ .Values.tls.certName | default "tls.crt" }}
+            - --xds-key-name={{ .Values.tls.keyName | default "tls.key" }}
+            {{- if include "coraza-operator.serviceCA" . }}
+            - --xds-ca-path=/etc/coraza-ca/ca.crt
+            {{- else }}
+            - --xds-ca-path=/etc/coraza-tls/{{ .Values.tls.caName | default "ca.crt" }}
+            {{- end }}
+            - --xds-auth-failure-rate={{ .Values.xds.authFailureRate }}
+            - --xds-auth-failure-burst={{ .Values.xds.authFailureBurst }}
+            - --xds-max-request-bytes={{ int .Values.xds.maxRequestBytes }}
+            - --xds-write-timeout={{ .Values.xds.writeTimeout }}
+            - --xds-max-connections-per-source={{ int .Values.xds.maxConnectionsPerSource }}
+            {{- with .Values.rulePolicy }}
+            {{- $policy := . }}
+            {{- range $key := list "deniedOperators" "deniedDirectives" }}
+            {{- $names := index $policy $key | default list }}
+            {{- if not (kindIs "slice" $names) }}
+            {{- fail (printf "rulePolicy.%s must be a list, got %v" $key (index $policy $key)) }}
+            {{- end }}
+            {{- range $names }}
+            {{- if not (kindIs "string" .) }}
+            {{- fail (printf "rulePolicy.%s entries must be strings, got %v" $key .) }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- with compact (.deniedOperators | default list) }}
+            - {{ printf "--rule-denied-operators=%s" (join "," .) | quote }}
+            {{- end }}
+            {{- with compact (.deniedDirectives | default list) }}
+            - {{ printf "--rule-denied-directives=%s" (join "," .) | quote }}
+            {{- end }}
+            {{- $limit := .maxRequestBodyLimit }}
+            {{- if or (not (include "coraza-operator.isInt" $limit)) (le (int64 $limit) 0) (gt (int64 $limit) 16777216) }}
+            {{- fail (printf "rulePolicy.maxRequestBodyLimit must be an integer number of bytes from 1 to 16777216, got %v" $limit) }}
+            {{- end }}
+            {{- if not (has .responseBodyAccess (list "Allowed" "Denied")) }}
+            {{- fail (printf "rulePolicy.responseBodyAccess must be Allowed or Denied, got %v" .responseBodyAccess) }}
+            {{- end }}
+            {{- if or (not (include "coraza-operator.isInt" .maxRules)) (le (int64 .maxRules) 0) }}
+            {{- fail (printf "rulePolicy.maxRules must be a positive integer, got %v" .maxRules) }}
+            {{- end }}
+            - {{ printf "--rule-max-request-body-limit=%d" (int64 $limit) | quote }}
+            - {{ printf "--rule-response-body-access=%s" .responseBodyAccess | quote }}
+            - {{ printf "--rule-max-rules=%d" (int64 .maxRules) | quote }}
+            {{- end }}
             {{- if .Values.defaultWasmImage }}
             - --default-wasm-image={{ .Values.defaultWasmImage }}
             {{- end }}
@@ -82,6 +127,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # The operator sets its Go memory limit to 90% of this value.
+            - name: MEMORY_LIMIT_BYTES
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
           securityContext:
             runAsNonRoot: true
             privileged: false
@@ -119,24 +169,46 @@ spec:
             periodSeconds: 10
             successThreshold: 1
             failureThreshold: 3
-          {{- if .Values.metrics.certSecret }}
           volumeMounts:
+            - name: xds-serving-cert
+              mountPath: /etc/coraza-tls
+              readOnly: true
+            {{- if include "coraza-operator.serviceCA" . }}
+            - name: xds-ca
+              mountPath: /etc/coraza-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.metrics.certSecret }}
             - name: metrics-certs
               mountPath: /etc/metrics-certs
               readOnly: true
-          {{- end }}
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- with .Values.resizePolicy }}
           resizePolicy:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- if .Values.metrics.certSecret }}
       volumes:
+        - name: xds-serving-cert
+          secret:
+            secretName: {{ include "coraza-operator.servingCertSecretName" . }}
+        {{- if include "coraza-operator.serviceCA" . }}
+        # Injected by the OpenShift service CA. Mapping only service-ca.crt
+        # keeps the kubelet from starting the operator before the bundle is
+        # there, so the CA it caches at startup is never empty.
+        - name: xds-ca
+          configMap:
+            name: {{ include "coraza-operator.serviceCABundleName" . }}
+            items:
+              - key: service-ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if .Values.metrics.certSecret }}
         - name: metrics-certs
           secret:
             secretName: {{ .Values.metrics.certSecret }}
-      {{- end }}
+        {{- end }}
       serviceAccountName: {{ include "coraza-operator.serviceAccountName" . }}
       terminationGracePeriodSeconds: 10
       {{- with .Values.nodeSelector }}

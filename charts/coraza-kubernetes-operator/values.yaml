@@ -8,17 +8,17 @@ image:
 #  https://github.com/networking-incubator/coraza-kubernetes-operator/issues/38
 replicas: 1
 
-cache:
-  # Interval between cache garbage-collection sweeps.
-  gcInterval: "5m"
-
+# Memory covers one maximal RuleSet compile on top of the cached rule objects;
+# compile cost depends on the shape of the rules. See the sizing section of the
+# Helm values reference. The operator sets its Go memory limit to 90% of
+# limits.memory.
 resources:
   limits:
     cpu: 500m
-    memory: 256Mi
+    memory: 1Gi
   requests:
     cpu: 10m
-    memory: 128Mi
+    memory: 512Mi
 
 
 metrics:
@@ -118,8 +118,141 @@ istio:
   # When empty, the operator does not set an Istio revision label on managed resources.
   revision: ""
 
-# Default WASM plugin OCI URL when an Engine omits spec.driver.wasm.image.
-# When empty, the operator's built-in default (internal/defaults.DefaultCorazaWasmOCIReference) is used.
+xds:
+  # Per-peer-IP token bucket for failed ECDS authentication attempts. Successful
+  # authentication does not consume the bucket. The burst also bounds how many
+  # new streams from one peer IP can be in token review at once. Gateways that
+  # share an address (host-network pods on one node, or pods behind NAT) share
+  # the budget, so a client on that address that sends many invalid tokens can
+  # delay those Gateways' reconnects until it refills; Gateways whose tokens are
+  # already cached are not affected.
+  authFailureRate: 10
+  authFailureBurst: 1024
+  # Maximum size in bytes of one ECDS request from a Gateway. Envoy's node
+  # metadata dominates the first request on a stream (about 47 KB for an Istio
+  # Gateway) and grows with the Gateway pod's labels and annotations. A
+  # Gateway whose requests exceed the limit stays on its bootstrap policy.
+  maxRequestBytes: 262144
+  # Each 256 KiB of a response to an ECDS or WASM asset client must be written
+  # within this time, and a whole ECDS response within it plus its size at
+  # 64 KiB/s, or the stream is reset. A connection whose writes make no
+  # progress for this long is closed with all its streams. Idle ECDS streams
+  # between updates are not affected; a connection idle for a minute is
+  # pinged and closed if it does not answer within 15s.
+  writeTimeout: 30s
+  # Maximum connections from one source address that carry no admitted ECDS
+  # stream, such as module downloads; over it one of them is closed for the
+  # newest, one without a request first. 0 means a 16th of the stream limit.
+  # Connections that carry an admitted ECDS stream are never closed for room.
+  # How fair the rest is depends on how many source addresses hold such
+  # connections, Gateways included: when sources tie, a newcomer from another
+  # source closes the oldest connection without a request, which can be a
+  # Gateway's connection still in its handshake or before its first stream; a
+  # connection with a request in progress, under token review or downloading
+  # the module is closed only after idle ones.
+  # Host-network Gateway pods on one node share the node's address.
+  # Under connection pressure a module download in progress can be closed
+  # this way; Envoy retries it.
+  maxConnectionsPerSource: 0
+
+# Cluster rule policy. It narrows what tenant rule text (RuleSource rules and
+# the RuleData files they Include) may use below what envoy-coraza supports and
+# never allows more; the bundled crs/ tree is not scanned. It applies to new or
+# changed RuleSet content: a tightened policy applies to the next change of a
+# RuleSet's content, does not report RuleSets whose accepted content it would
+# refuse, and returning to the last accepted content is accepted. A violation
+# marks the RuleSet Degraded with reason InvalidRuleSet; the policy is enforced
+# on the RuleSet, so a RuleSource can show Validated while its RuleSet reports
+# InvalidRuleSet. Only the operator should have write access to
+# rulesets/status; the policy reads status.acceptedContent to tell accepted
+# content from new content.
+rulePolicy:
+  # Operator names tenants may not use, without the "@" (e.g. [pmFromFile]).
+  # Matched case-insensitively; an alias is denied with its operator (pmf with
+  # pmFromFile). An operator envoy-coraza does not support fails startup.
+  deniedOperators: []
+  # Directive names tenants may not use (e.g. [SecRuleEngine, Include]), and
+  # the ctl actions with the same effect. Matched case-insensitively; a
+  # directive envoy-coraza does not support fails startup.
+  deniedDirectives: []
+  # Highest SecRequestBodyLimit accepted, in bytes: at most 16777216, the
+  # envoy-coraza ceiling.
+  maxRequestBodyLimit: 16777216
+  # Allowed or Denied. Denied rejects SecResponseBodyAccess On.
+  responseBodyAccess: Allowed
+  # Most rules one RuleSet may hold (--rule-max-rules). Unlike the values
+  # above, it applies to every RuleSet.
+  maxRules: 20000
+
+# Serving certificate for the ECDS and WASM asset endpoint. When existingSecret
+# is empty and generate is true, `helm install`/`helm upgrade` create a
+# self-signed CA and certificate valid for 365 days and reuse the generated
+# Secret across upgrades via `lookup`.
+#
+# IMPORTANT: the reuse is a `helm install`/`helm upgrade` behavior only.
+# `helm template`, `--dry-run`, and GitOps renderers (Argo CD, Flux) cannot
+# read the cluster, so they mint a fresh CA on every render, which breaks the
+# trust bundle inlined into EnvoyFilters. For those flows set generate=false
+# and provide existingSecret (or provision the certificate with cert-manager).
+#
+# Rotation: delete the generated Secret and re-run `helm upgrade`, then restart
+# the operator Deployment so it reloads the CA. Engines whose RuleSet is
+# degraded do not publish the new CA until the RuleSet is repaired.
+tls:
+  # Name of an existing Secret in the release namespace with keys
+  # ca.crt, tls.crt, and tls.key.
+  existingSecret: ""
+  # Generate a self-signed serving certificate (365-day CA and leaf) when
+  # existingSecret is empty. Only safe for helm-managed installs; set to
+  # false for static manifests and GitOps pipelines: no private key is
+  # published, and the referenced Secret must already exist.
+  generate: true
+  certName: "tls.crt"
+  keyName: "tls.key"
+  caName: "ca.crt"
+  # Extra DNS SANs appended when the serving certificate is generated. Changing
+  # this list does not update a Secret reused by Helm; rotate the certificate
+  # and restart the operator before using a newly added hostname.
+  sans: []
+  # OpenShift service CA. When on, the chart annotates the operator Service
+  # with service.beta.openshift.io/serving-cert-secret-name, so the cluster
+  # issues and renews the serving key pair into <fullname>-service-ca-cert,
+  # and creates a <fullname>-service-ca ConfigMap annotated
+  # service.beta.openshift.io/inject-cabundle, whose CA the operator publishes
+  # to Gateways. Takes precedence over generate; nothing is minted by Helm, so
+  # it is also safe for helm template and GitOps renderers.
+  #
+  # Rotating the service CA needs an operator restart: the operator caches the
+  # CA it reads at startup. Incompatible with existingSecret, sans and custom
+  # certName/keyName/caName.
+  serviceCA:
+    # null follows openshift.enabled (on for OpenShift unless existingSecret
+    # is set); true or false forces it. Only works on OpenShift.
+    enabled: null
+
+networkPolicy:
+  # The operator only opens outbound connections to the Kubernetes API server.
+  # When enabled, the operator's NetworkPolicy also restricts egress to the
+  # API server addresses and ports below (no DNS rule is added). Off by
+  # default: the addresses depend on where the API server runs, and a stale
+  # address cuts the operator off. See the Helm values reference before enabling.
+  egress:
+    enabled: false
+    apiServer:
+      # API server endpoint addresses in CIDR form (usually /32 or /128), for
+      # example ["10.0.0.1/32"]
+      # (use the node or control-plane addresses behind the kubernetes Service,
+      # not the Service ClusterIP). When empty, `helm install`/`helm upgrade`
+      # read them from the kubernetes EndpointSlice in the default namespace;
+      # `helm template` and GitOps renderers cannot, so set them explicitly.
+      cidrs: []
+      # API server endpoint ports (the kubernetes Service port and the
+      # endpoint's target port, for example 443 and 6443); at least one. When
+      # the addresses are read from the EndpointSlice, its ports are added too.
+      ports: [6443, 443]
+
+# Deprecated and ignored. The Engine API no longer has spec.driver.wasm.image.
+# Use the bundled module, or set spec.driver.wasm.url with sha256.
 defaultWasmImage: ""
 
 openshift:
@@ -136,8 +269,10 @@ affinity: {}
 topologySpreadConstraints: []
 imagePullSecrets: []
 
+# The Go memory limit is read from limits.memory at container start, so an
+# in-place memory resize restarts the container to apply it.
 resizePolicy:
   - resourceName: cpu
     restartPolicy: NotRequired
   - resourceName: memory
-    restartPolicy: NotRequired
+    restartPolicy: RestartContainer

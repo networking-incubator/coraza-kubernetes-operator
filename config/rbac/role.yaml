@@ -16,18 +16,7 @@ rules:
   resources:
   - serviceaccounts
   verbs:
-  - create
   - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - ""
-  resources:
-  - serviceaccounts/token
-  verbs:
-  - create
 - apiGroups:
   - ""
   - events.k8s.io
@@ -36,12 +25,6 @@ rules:
   verbs:
   - create
   - patch
-- apiGroups:
-  - apps
-  resources:
-  - deployments
-  verbs:
-  - get
 - apiGroups:
   - authentication.k8s.io
   resources:
@@ -67,9 +50,18 @@ rules:
   - update
   - watch
 - apiGroups:
-  - extensions.istio.io
+  - gateway.networking.k8s.io
   resources:
-  - wasmplugins
+  - gatewayclasses
+  - gateways
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - networking.istio.io
+  resources:
+  - envoyfilters
   verbs:
   - create
   - delete
@@ -79,23 +71,17 @@ rules:
   - update
   - watch
 - apiGroups:
-  - gateway.networking.k8s.io
+  - telemetry.istio.io
   resources:
-  - gateways
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - networking.istio.io
-  resources:
-  - destinationrules
-  - serviceentries
+  - telemetries
   verbs:
   - create
+  - delete
   - get
+  - list
   - patch
   - update
+  - watch
 - apiGroups:
   - waf.k8s.coraza.io
   resources:

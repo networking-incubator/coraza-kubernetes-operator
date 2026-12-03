@@ -18,7 +18,9 @@ from pathlib import Path
 
 import yaml
 
-from lib import SemverYAML, die, load_yaml_docs, run, write_yaml
+from lib.error import die
+from lib.run import run
+from lib.yaml_helpers import SemverYAML, load_yaml_docs, write_yaml
 
 
 class LiteralBlockStr(str):
@@ -38,9 +40,24 @@ yaml.add_representer(LiteralBlockStr, _represent_literal_block_str)
 # Resource kinds to include as extra bundle manifests (beyond CRDs and the CSV).
 BUNDLE_RESOURCE_KINDS = {"Service"}
 
+# The bundle is rendered for OpenShift, where the chart takes the xDS serving
+# certificate from the service CA: the Service annotation issues the key pair,
+# and the Deployment mounts this ConfigMap for the CA. It must ship with the
+# bundle or the operator pod never starts. Other ConfigMaps stay out.
+SERVICE_CA_BUNDLE_ANNOTATION = "service.beta.openshift.io/inject-cabundle"
+
+
+def is_bundle_manifest(doc: dict) -> bool:
+    """Report whether a rendered document ships as an extra bundle manifest."""
+    if doc.get("kind") in BUNDLE_RESOURCE_KINDS:
+        return True
+    annotations = doc.get("metadata", {}).get("annotations") or {}
+    return doc.get("kind") == "ConfigMap" and annotations.get(SERVICE_CA_BUNDLE_ANNOTATION) == "true"
+
 # Kinds rendered by Helm that are NOT included in the bundle.
 EXCLUDED_KINDS = {"Namespace", "PodDisruptionBudget", "ServiceMonitor",
-                  "ServiceAccount", "ClusterRole", "ClusterRoleBinding"}
+                  "ServiceAccount", "ClusterRole", "ClusterRoleBinding",
+                  "Role", "RoleBinding"}
 
 # Default when --min-kube-version is omitted. Keep in sync with KUBE_VERSION in the Makefile.
 DEFAULT_MIN_KUBE_VERSION = "1.32.0"
@@ -143,7 +160,7 @@ def build_csv(template_path: str, deployment: dict, cluster_role: dict,
               sa_name: str, version: str, image: str,
               replaces: str, channels: str, default_channel: str,
               package_name: str, min_kube_version: str,
-              alm_examples: list) -> dict:
+              alm_examples: list, roles: list | None = None) -> dict:
     """Build the CSV by injecting Helm-rendered resources into the template."""
     with open(template_path) as f:
         csv = yaml.safe_load(f)
@@ -168,6 +185,15 @@ def build_csv(template_path: str, deployment: dict, cluster_role: dict,
     csv["spec"]["install"]["spec"]["clusterPermissions"] = [
         {"serviceAccountName": sa_name, "rules": rules},
     ]
+
+    if roles:
+        permissions = []
+        for role in roles:
+            permissions.append({
+                "serviceAccountName": sa_name,
+                "rules": copy.deepcopy(role.get("rules", [])),
+            })
+        csv["spec"]["install"]["spec"]["permissions"] = permissions
 
     return csv
 
@@ -332,6 +358,7 @@ def main():
     deployment = find_by_kind(docs, "Deployment")
     cluster_role = find_by_kind(docs, "ClusterRole")
     service_account = find_by_kind(docs, "ServiceAccount")
+    roles = find_all_by_kind(docs, "Role")
 
     if not deployment:
         die("No Deployment found in Helm output")
@@ -343,7 +370,7 @@ def main():
     override_container_image(deployment, args.image)
     sa_name = service_account["metadata"]["name"]
 
-    extra_manifests = [strip_helm_labels(d) for d in docs if d.get("kind") in BUNDLE_RESOURCE_KINDS]
+    extra_manifests = [strip_helm_labels(d) for d in docs if is_bundle_manifest(d)]
 
     alm_examples = load_owned_cr_examples(args.samples_dir)
     print(f"  alm-examples: {len(alm_examples)} owned CR(s) from {args.samples_dir}", file=sys.stderr)
@@ -363,6 +390,7 @@ def main():
         package_name=args.package_name,
         min_kube_version=min_kube_version,
         alm_examples=alm_examples,
+        roles=roles,
     )
     csv = strip_helm_labels(csv)
 

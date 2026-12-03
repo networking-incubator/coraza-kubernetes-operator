@@ -43,8 +43,80 @@ Service account name.
 {{- end }}
 
 {{/*
+Renders "true" when a boolean value is true, and fails the render for anything
+that is not a boolean. Go templates treat every non-empty string as true, so a
+quoted "false" (--set-string, or a string in a values file) would otherwise
+switch the feature on. Call with (list "<value name>" <value>).
+*/}}
+{{- define "coraza-operator.bool" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if not (kindIs "bool" $value) -}}
+{{- fail (printf "%s must be true or false, got %q" $name (toString $value)) -}}
+{{- end -}}
+{{- if $value }}true{{ end -}}
+{{- end }}
+
+{{/*
+Renders "true" when the OpenShift service CA issues the xDS serving
+certificate. tls.serviceCA.enabled left null follows openshift.enabled, unless
+tls.existingSecret names a Secret supplied some other way; an explicit true or
+false always wins.
+*/}}
+{{- define "coraza-operator.serviceCA" -}}
+{{- $enabled := (.Values.tls.serviceCA | default dict).enabled -}}
+{{- if kindIs "invalid" $enabled -}}
+{{- if and (include "coraza-operator.openshift" .) (not .Values.tls.existingSecret) }}true{{ end -}}
+{{- else -}}
+{{- include "coraza-operator.bool" (list "tls.serviceCA.enabled" $enabled) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Renders "true" when openshift.enabled is true.
+*/}}
+{{- define "coraza-operator.openshift" -}}
+{{- include "coraza-operator.bool" (list "openshift.enabled" .Values.openshift.enabled) -}}
+{{- end }}
+
+{{/*
+Renders "true" when the chart generates a self-signed serving certificate.
+*/}}
+{{- define "coraza-operator.tlsGenerate" -}}
+{{- if and (include "coraza-operator.bool" (list "tls.generate" .Values.tls.generate)) (not .Values.tls.existingSecret) (not (include "coraza-operator.serviceCA" .)) }}true{{ end -}}
+{{- end }}
+
+{{/*
+Name of the Secret holding the xDS serving certificate. The service CA gets a
+name of its own: its signer refuses to take over a Secret it did not create,
+so reusing the name of one minted by tls.generate would leave it stuck.
+*/}}
+{{- define "coraza-operator.servingCertSecretName" -}}
+{{- if include "coraza-operator.serviceCA" . -}}
+{{- printf "%s-service-ca-cert" (include "coraza-operator.fullname" .) }}
+{{- else -}}
+{{- .Values.tls.existingSecret | default (printf "%s-serving-cert" (include "coraza-operator.fullname" .)) }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the ConfigMap the OpenShift service CA injects its bundle into.
+*/}}
+{{- define "coraza-operator.serviceCABundleName" -}}
+{{- printf "%s-service-ca" (include "coraza-operator.fullname" .) }}
+{{- end }}
+
+{{/*
 Manager service FQDN (used in Istio resources and envoy cluster name).
 */}}
 {{- define "coraza-operator.serviceFQDN" -}}
 {{- printf "%s.%s.svc.cluster.local" (include "coraza-operator.fullname" .) .Release.Namespace }}
+{{- end }}
+
+{{/*
+Renders "true" when the value is an integer: an int from --set, or a whole
+number from a values file.
+*/}}
+{{- define "coraza-operator.isInt" -}}
+{{- if or (kindIs "int64" .) (kindIs "int" .) (and (kindIs "float64" .) (eq . (float64 (int64 .)))) }}true{{ end }}
 {{- end }}

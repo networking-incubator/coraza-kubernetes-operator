@@ -37,7 +37,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
-	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/cache"
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/ecds/render"
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/assemble"
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/utils"
 )
 
@@ -94,7 +95,6 @@ func TestRuleSetReconciler_ReconcileNotFound(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{
@@ -105,35 +105,6 @@ func TestRuleSetReconciler_ReconcileNotFound(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, result)
-}
-
-func TestRuleSetReconciler_ReconcileNotFoundDeletesCache(t *testing.T) {
-	_, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
-
-	ruleSetCache := cache.NewRuleSetCache()
-	cacheKey := testNamespace + "/deleted-ruleset"
-	ruleSetCache.Put(cacheKey, "SecCollectionTimeout 1", nil)
-	require.Equal(t, 1, ruleSetCache.Len(), "pre-condition: cache should have one entry")
-
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
-	}
-	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      "deleted-ruleset",
-			Namespace: testNamespace,
-		},
-	})
-
-	require.NoError(t, err)
-	assert.Equal(t, reconcile.Result{}, result)
-	_, ok := ruleSetCache.Get(cacheKey)
-	assert.False(t, ok, "cache entry should be removed when RuleSet is deleted")
-	assert.Equal(t, 0, ruleSetCache.Len(), "cache should be empty after deletion")
 }
 
 func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
@@ -166,8 +137,6 @@ func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			ruleSetCache := cache.NewRuleSetCache()
-
 			t.Logf("Creating %d RuleSource(s)", len(tt.ruleSources))
 			names := make([]string, 0, len(tt.ruleSources))
 			for name := range tt.ruleSources {
@@ -212,31 +181,26 @@ func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
 				Client:   k8sClient,
 				Scheme:   scheme,
 				Recorder: recorder,
-				Cache:    ruleSetCache,
 			}
 			nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 			result, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 
-			t.Log("Verifying cache was populated with combined rules")
+			t.Log("Verifying accepted content matches the assembled rules")
 			require.NoError(t, err)
 			assert.Equal(t, reconcile.Result{}, result)
-			cacheKey := testNamespace + "/" + tt.ruleSetName
-			entry, ok := ruleSetCache.Get(cacheKey)
-			require.True(t, ok, "Cache entry should exist")
-			assert.Equal(t, tt.expectedRules, entry.Rules)
-			assert.NotEmpty(t, entry.UUID)
+			require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+			require.NotNil(t, ruleSet.Status.AcceptedContent)
+			assert.Equal(t, ruleSet.Generation, ruleSet.Status.AcceptedContent.ObservedGeneration)
+			assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
-			assert.True(t, recorder.HasEvent("Normal", "RulesCached"),
-				"expected Normal/RulesCached event; got: %v", recorder.Events)
+			assert.True(t, recorder.HasEvent("Normal", "RulesAccepted"),
+				"expected Normal/RulesAccepted event; got: %v", recorder.Events)
 		})
 	}
 }
 
 func TestRuleSetReconciler_MissingRuleSource(t *testing.T) {
 	ctx := context.Background()
-
-	ruleSetCache := cache.NewRuleSetCache()
-
 	t.Log("Creating RuleSet referencing non-existent RuleSource")
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "missing-src-ruleset",
@@ -259,7 +223,6 @@ func TestRuleSetReconciler_MissingRuleSource(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: recorder,
-		Cache:    ruleSetCache,
 	}
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{
@@ -268,12 +231,12 @@ func TestRuleSetReconciler_MissingRuleSource(t *testing.T) {
 		},
 	})
 
-	t.Log("Verifying cache was not populated due to missing RuleSource")
+	t.Log("Verifying nothing was accepted due to missing RuleSource")
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, result, "Should requeue when RuleSource is not found")
-	cacheKey := testNamespace + "/missing-src-ruleset"
-	_, ok := ruleSetCache.Get(cacheKey)
-	assert.False(t, ok)
+	var got wafv1alpha1.RuleSet
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, &got))
+	assert.Nil(t, got.Status.AcceptedContent)
 
 	assert.True(t, recorder.HasEvent("Warning", "RuleSourceNotFound"),
 		"expected Warning/RuleSourceNotFound event; got: %v", recorder.Events)
@@ -296,7 +259,7 @@ func TestRuleSetReconciler_ValidationRejection(t *testing.T) {
 			name:        "too many sources",
 			ruleSetName: "too-many-sources-ruleset",
 			sources: func() []wafv1alpha1.SourceReference {
-				sources := make([]wafv1alpha1.SourceReference, 2049)
+				sources := make([]wafv1alpha1.SourceReference, 257)
 				for i := range sources {
 					sources[i] = wafv1alpha1.SourceReference{Name: "test"}
 				}
@@ -330,10 +293,8 @@ func TestRuleSetReconciler_ValidationRejection(t *testing.T) {
 	}
 }
 
-func TestRuleSetReconciler_UpdateCache(t *testing.T) {
+func TestRuleSetReconciler_UpdatesAcceptedContent(t *testing.T) {
 	ctx := context.Background()
-
-	ruleSetCache := cache.NewRuleSetCache()
 
 	t.Log("Creating RuleSource with initial rules")
 	rs := utils.NewTestRuleSource("update-rules", "default", "SecDefaultAction \"phase:1,log,auditlog,pass\"")
@@ -361,21 +322,21 @@ func TestRuleSetReconciler_UpdateCache(t *testing.T) {
 		}
 	})
 
-	t.Log("Performing initial reconciliation to populate cache")
+	t.Log("Performing initial reconciliation to accept content")
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
 	t.Log("Updating RuleSource with new rules")
-	cacheKey := testNamespace + "/update-ruleset"
-	entry1, _ := ruleSetCache.Get(cacheKey)
-	uuid1 := entry1.UUID
+	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+	require.NotNil(t, ruleSet.Status.AcceptedContent)
+	before := *ruleSet.Status.AcceptedContent
+
 	var updatedRS wafv1alpha1.RuleSource
 	err = k8sClient.Get(ctx, types.NamespacedName{Name: "update-rules", Namespace: testNamespace}, &updatedRS)
 	require.NoError(t, err)
@@ -383,20 +344,21 @@ func TestRuleSetReconciler_UpdateCache(t *testing.T) {
 	err = k8sClient.Update(ctx, &updatedRS)
 	require.NoError(t, err)
 
-	t.Log("Reconciling after RuleSource update to refresh cache")
+	t.Log("Reconciling after RuleSource update to refresh accepted content")
 	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
-	t.Log("Verifying cache was updated with new rules and UUID changed")
-	entry2, _ := ruleSetCache.Get(cacheKey)
-	assert.Equal(t, "SecDefaultAction \"phase:2,log,auditlog,pass\"", entry2.Rules)
-	assert.NotEqual(t, uuid1, entry2.UUID, "UUID should change when rules are updated")
+	t.Log("Verifying accepted content was updated with new rules")
+	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+	require.NotNil(t, ruleSet.Status.AcceptedContent)
+	after := *ruleSet.Status.AcceptedContent
+	assert.Equal(t, before.ObservedGeneration, after.ObservedGeneration)
+	assert.NotEqual(t, before.ContentHash, after.ContentHash, "content hash should change when rules are updated")
+	assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), after.ContentHash)
 }
 
 func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	ruleSrc := utils.NewTestRuleSource("missing-data-rule", testNamespace, "SecCollectionTimeout 1")
 	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
 	t.Cleanup(func() {
@@ -427,15 +389,14 @@ func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: recorder,
-		Cache:    ruleSetCache,
 	}
 	result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, result)
 
-	cacheKey := testNamespace + "/missing-data-ruleset"
-	_, ok := ruleSetCache.Get(cacheKey)
-	assert.False(t, ok, "cache should be empty when RuleData is missing")
+	var got wafv1alpha1.RuleSet
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, &got))
+	assert.Nil(t, got.Status.AcceptedContent, "nothing should be accepted when RuleData is missing")
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
 	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
@@ -450,8 +411,6 @@ func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 
 func TestRuleSetReconciler_DataSourcesDuplicateFileKeysLastListedWins(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	dataFirst := utils.NewTestRuleData("dup-data-first", testNamespace, map[string]string{
 		"overlap.data": "alpha",
 	})
@@ -503,28 +462,37 @@ func TestRuleSetReconciler_DataSourcesDuplicateFileKeysLastListedWins(t *testing
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
-	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
+	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
-	cacheKey := testNamespace + "/dup-key-ruleset"
-	entry, ok := ruleSetCache.Get(cacheKey)
-	require.True(t, ok)
-	require.Contains(t, entry.DataFiles, "overlap.data")
-	assert.Equal(t, []byte("bravo"), entry.DataFiles["overlap.data"],
+	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+	require.NotNil(t, ruleSet.Status.AcceptedContent)
+
+	const dupRule = `SecRule ARGS "@pmFromFile overlap.data" "id:77777,phase:1,pass,nolog"`
+	bravoHash, err := render.RuleSetContentHash(assemble.Content{
+		Rules:     dupRule,
+		DataFiles: map[string][]byte{"overlap.data": []byte("bravo")},
+	})
+	require.NoError(t, err)
+	alphaHash, err := render.RuleSetContentHash(assemble.Content{
+		Rules:     dupRule,
+		DataFiles: map[string][]byte{"overlap.data": []byte("alpha")},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, bravoHash, ruleSet.Status.AcceptedContent.ContentHash,
 		"later-listed RuleData should overwrite the same files map key")
+	assert.NotEqual(t, alphaHash, ruleSet.Status.AcceptedContent.ContentHash)
 }
 
 func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 	ctx := context.Background()
-
-	ruleSetCache := cache.NewRuleSetCache()
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 
 	ruleSources := []struct {
@@ -598,7 +566,7 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 				t.Logf("Failed to delete RuleSet: %v", err)
 			}
 		})
-		t.Log("Performing initial reconciliation to populate cache")
+		t.Log("Performing initial reconciliation to accept content")
 
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 		_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
@@ -621,7 +589,7 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 				t.Logf("Failed to delete RuleSet: %v", err)
 			}
 		})
-		t.Log("Performing initial reconciliation to populate cache")
+		t.Log("Performing initial reconciliation to accept content")
 		resource := types.NamespacedName{
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
@@ -672,7 +640,7 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 		require.NoError(t, err)
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, "RulesCached", ready.Reason)
+		assert.Equal(t, "RulesAccepted", ready.Reason)
 	})
 
 	t.Run("ruleset using a valid data source should pass", func(t *testing.T) {
@@ -705,7 +673,7 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 		require.NoError(t, err)
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, "RulesCached", ready.Reason)
+		assert.Equal(t, "RulesAccepted", ready.Reason)
 	})
 
 	t.Run("ruleset referring missing RuleSource should fail", func(t *testing.T) {
@@ -776,8 +744,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("ruleset with unsupported rule should be rejected", func(t *testing.T) {
-		ruleSetCache := cache.NewRuleSetCache()
-
 		t.Log("Creating RuleSource with an unsupported multipart charset detection rule")
 		rs := utils.NewTestRuleSource("unsupported-rules-src", testNamespace,
 			`SecRule ARGS "@rx test" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`)
@@ -807,7 +773,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Client:   k8sClient,
 			Scheme:   scheme,
 			Recorder: recorder,
-			Cache:    ruleSetCache,
 		}
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
@@ -818,10 +783,10 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		require.NoError(t, err, "should not return error (non-retriable)")
 		assert.Equal(t, reconcile.Result{}, result)
 
-		t.Log("Verifying cache was NOT populated")
-		cacheKey := testNamespace + "/unsupported-ruleset"
-		_, ok := ruleSetCache.Get(cacheKey)
-		assert.False(t, ok, "cache should be empty for rejected ruleset")
+		t.Log("Verifying nothing was accepted")
+		var got wafv1alpha1.RuleSet
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, &got))
+		assert.Nil(t, got.Status.AcceptedContent, "nothing should be accepted for a rejected ruleset")
 
 		t.Log("Verifying status conditions")
 		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{
@@ -846,8 +811,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	})
 
 	t.Run("ruleset with only supported rules should succeed", func(t *testing.T) {
-		ruleSetCache := cache.NewRuleSetCache()
-
 		t.Log("Creating RuleSource with only supported rules")
 		rs := utils.NewTestRuleSource("supported-rules-src", testNamespace,
 			`SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`)
@@ -877,7 +840,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Client:   k8sClient,
 			Scheme:   scheme,
 			Recorder: recorder,
-			Cache:    ruleSetCache,
 		}
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
@@ -888,29 +850,23 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, reconcile.Result{}, result)
 
-		t.Log("Verifying cache WAS populated")
-		cacheKey := testNamespace + "/supported-ruleset"
-		entry, ok := ruleSetCache.Get(cacheKey)
-		assert.True(t, ok, "cache should contain entry for valid ruleset")
-		assert.Contains(t, entry.Rules, "id:1")
+		t.Log("Verifying content was accepted")
+		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
+		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+		require.NotNil(t, ruleSet.Status.AcceptedContent)
+		assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
 		t.Log("Verifying Ready status")
-		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{
-			Name:      ruleSet.Name,
-			Namespace: ruleSet.Namespace,
-		}, ruleSet))
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, "RulesCached", ready.Reason)
+		assert.Equal(t, "RulesAccepted", ready.Reason)
 
-		assert.True(t, recorder.HasEvent("Normal", "RulesCached"),
-			"expected Normal/RulesCached event; got: %v", recorder.Events)
+		assert.True(t, recorder.HasEvent("Normal", "RulesAccepted"),
+			"expected Normal/RulesAccepted event; got: %v", recorder.Events)
 	})
 
 	t.Run("ruleset mixing supported and unsupported rules should be rejected", func(t *testing.T) {
-		ruleSetCache := cache.NewRuleSetCache()
-
 		rsSupported := utils.NewTestRuleSource("mix-supported-src", testNamespace,
 			`SecRule REQUEST_URI "@contains /test" "id:1,phase:1,pass,nolog"`)
 		require.NoError(t, k8sClient.Create(ctx, rsSupported))
@@ -949,7 +905,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Client:   k8sClient,
 			Scheme:   scheme,
 			Recorder: recorder,
-			Cache:    ruleSetCache,
 		}
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
@@ -960,28 +915,18 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, reconcile.Result{}, result)
 
-		cacheKey := testNamespace + "/mixed-ruleset"
-		_, ok := ruleSetCache.Get(cacheKey)
-		assert.False(t, ok, "cache should be empty for rejected ruleset")
+		var got wafv1alpha1.RuleSet
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, &got))
+		assert.Nil(t, got.Status.AcceptedContent, "nothing should be accepted for a rejected ruleset")
 
 		assert.True(t, recorder.HasEvent("Warning", "UnsupportedRules"),
 			"expected Warning/UnsupportedRules event; got: %v", recorder.Events)
 	})
 
-	t.Run("previously valid cache entry is preserved when ruleset update introduces unsupported rules", func(t *testing.T) {
-		ruleSetCache := cache.NewRuleSetCache()
-		cacheKey := testNamespace + "/update-to-unsupported"
-
-		t.Log("Pre-populating cache to simulate a previously valid reconciliation")
-		const previousRules = `SecCollectionTimeout 1`
-		ruleSetCache.Put(cacheKey, previousRules, nil)
-		prior, ok := ruleSetCache.Get(cacheKey)
-		require.True(t, ok, "pre-condition: cache entry should exist")
-		priorUUID := prior.UUID
-
-		t.Log("Creating RuleSource with unsupported rules (simulating a bad update)")
-		rs := utils.NewTestRuleSource("update-to-unsupported-rules-src", testNamespace,
-			`SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Bad update'"`)
+	t.Run("previously accepted content is preserved when an update introduces unsupported rules", func(t *testing.T) {
+		t.Log("Creating a valid RuleSource and accepting its content")
+		const validRule = `SecCollectionTimeout 1`
+		rs := utils.NewTestRuleSource("update-to-unsupported-rules-src", testNamespace, validRule)
 		require.NoError(t, k8sClient.Create(ctx, rs))
 		t.Cleanup(func() {
 			if err := k8sClient.Delete(ctx, rs); err != nil {
@@ -1007,22 +952,37 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Client:   k8sClient,
 			Scheme:   scheme,
 			Recorder: recorder,
-			Cache:    ruleSetCache,
 		}
-		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
+		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+		require.NoError(t, err)
+
+		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+		require.NotNil(t, ruleSet.Status.AcceptedContent)
+		accepted := *ruleSet.Status.AcceptedContent
+
+		t.Log("Updating RuleSource to an unsupported rule (simulating a bad update)")
+		var updated wafv1alpha1.RuleSource
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, &updated))
+		updated.Spec.Rules = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Bad update'"`
+		require.NoError(t, k8sClient.Update(ctx, &updated))
+
+		result, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 		require.NoError(t, err)
 		assert.Equal(t, reconcile.Result{}, result)
 
-		t.Log("Verifying the previously valid entry is still served (last-known-good)")
-		entry, ok := ruleSetCache.Get(cacheKey)
-		require.True(t, ok, "prior cache entry must be preserved when update is rejected")
-		assert.Equal(t, priorUUID, entry.UUID, "cache entry must not have changed")
-		assert.Equal(t, previousRules, entry.Rules, "previously cached rules must still be served")
+		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
+		require.NotNil(t, degraded)
+		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
+		assert.Equal(t, "UnsupportedRules", degraded.Reason)
+
+		t.Log("Verifying the previously accepted content is preserved (last-known-good)")
+		require.NotNil(t, ruleSet.Status.AcceptedContent)
+		assert.Equal(t, accepted, *ruleSet.Status.AcceptedContent)
 	})
 
-	t.Run("ruleset with skip annotation should be cached with unsupported rules listed in status", func(t *testing.T) {
-		ruleSetCache := cache.NewRuleSetCache()
-
+	t.Run("ruleset with skip annotation should be accepted with unsupported rules listed in status", func(t *testing.T) {
 		t.Log("Creating RuleSource with an unsupported response body inspection rule")
 		const unsupportedRule = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`
 		rs := utils.NewTestRuleSource("skip-annotation-rules-src", testNamespace, unsupportedRule)
@@ -1053,7 +1013,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Client:   k8sClient,
 			Scheme:   scheme,
 			Recorder: recorder,
-			Cache:    ruleSetCache,
 		}
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
@@ -1064,21 +1023,17 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, reconcile.Result{}, result)
 
-		t.Log("Verifying cache WAS populated despite unsupported rules")
-		cacheKey := testNamespace + "/skip-annotation-ruleset"
-		entry, ok := ruleSetCache.Get(cacheKey)
-		assert.True(t, ok, "cache should contain entry when annotation overrides unsupported rules check")
-		assert.Contains(t, entry.Rules, "id:922110")
+		t.Log("Verifying content was accepted despite unsupported rules")
+		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
+		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+		require.NotNil(t, ruleSet.Status.AcceptedContent)
+		assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
 		t.Log("Verifying Ready=True with unsupported rules listed in the message")
-		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{
-			Name:      ruleSet.Name,
-			Namespace: ruleSet.Namespace,
-		}, ruleSet))
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, "RulesCached", ready.Reason)
+		assert.Equal(t, "RulesAccepted", ready.Reason)
 		assert.Contains(t, ready.Message, "922110", "ready message should list the detected unsupported rule ID")
 
 		t.Log("Verifying Degraded condition is absent")
@@ -1090,9 +1045,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			"expected Warning/UnsupportedRules event even with annotation override; got: %v", recorder.Events)
 	})
 
-	t.Run("removing skip annotation degrades cached ruleset with unsupported rules", func(t *testing.T) {
-		ruleSetCache := cache.NewRuleSetCache()
-
+	t.Run("removing skip annotation degrades accepted ruleset with unsupported rules", func(t *testing.T) {
 		const unsupportedRule = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`
 		rs := utils.NewTestRuleSource("remove-skip-rules-src", testNamespace, unsupportedRule)
 		require.NoError(t, k8sClient.Create(ctx, rs))
@@ -1121,7 +1074,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Client:   k8sClient,
 			Scheme:   scheme,
 			Recorder: utils.NewFakeRecorder(),
-			Cache:    ruleSetCache,
 		}
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 
@@ -1151,8 +1103,6 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 
 func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	ruleSrc := utils.NewTestRuleSource("dup-ref-src", testNamespace, "SecCollectionTimeout 1")
 	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
 	t.Cleanup(func() {
@@ -1181,7 +1131,6 @@ func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: recorder,
-		Cache:    ruleSetCache,
 	}
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace},
@@ -1189,11 +1138,8 @@ func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, result)
 
-	cacheKey := testNamespace + "/dup-src-ref-ruleset"
-	_, ok := ruleSetCache.Get(cacheKey)
-	assert.False(t, ok, "cache should be empty when duplicate sources are detected")
-
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
+	assert.Nil(t, ruleSet.Status.AcceptedContent, "nothing should be accepted when duplicate sources are detected")
 	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
@@ -1206,8 +1152,6 @@ func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 
 func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	ruleSrc := utils.NewTestRuleSource("dup-data-ref-src", testNamespace, "SecCollectionTimeout 1")
 	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
 	t.Cleanup(func() {
@@ -1249,7 +1193,6 @@ func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: recorder,
-		Cache:    ruleSetCache,
 	}
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace},
@@ -1257,11 +1200,8 @@ func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, result)
 
-	cacheKey := testNamespace + "/dup-data-ref-ruleset"
-	_, ok := ruleSetCache.Get(cacheKey)
-	assert.False(t, ok, "cache should be empty when duplicate data refs are detected")
-
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
+	assert.Nil(t, ruleSet.Status.AcceptedContent, "nothing should be accepted when duplicate data refs are detected")
 	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
@@ -1278,8 +1218,6 @@ func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusValidated(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	rs := utils.NewTestRuleSource("status-valid-src", testNamespace,
 		"SecRule REQUEST_URI \"@contains /test\" \"id:1,phase:1,pass,nolog\"")
 	require.NoError(t, k8sClient.Create(ctx, rs))
@@ -1297,7 +1235,6 @@ func TestRuleSetReconciler_RuleSourceStatusValidated(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
@@ -1315,8 +1252,6 @@ func TestRuleSetReconciler_RuleSourceStatusValidated(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusInvalidRules(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	validSrc := utils.NewTestRuleSource("status-ok-src", testNamespace, "SecCollectionTimeout 1")
 	require.NoError(t, k8sClient.Create(ctx, validSrc))
 	t.Cleanup(func() { _ = k8sClient.Delete(ctx, validSrc) })
@@ -1341,7 +1276,6 @@ func TestRuleSetReconciler_RuleSourceStatusInvalidRules(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
@@ -1365,8 +1299,6 @@ func TestRuleSetReconciler_RuleSourceStatusInvalidRules(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusValidationSkipped(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	rs := utils.NewTestRuleSource("status-skip-src", testNamespace, "SecCollectionTimeout 1")
 	rs.Annotations = map[string]string{
 		wafv1alpha1.AnnotationSkipValidation: "false",
@@ -1386,7 +1318,6 @@ func TestRuleSetReconciler_RuleSourceStatusValidationSkipped(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
@@ -1400,8 +1331,6 @@ func TestRuleSetReconciler_RuleSourceStatusValidationSkipped(t *testing.T) {
 
 func TestRuleSetReconciler_RuleDataStatusLoaded(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	rd := utils.NewTestRuleData("status-data", testNamespace, map[string]string{
 		"test.data": "alpha\nbravo",
 	})
@@ -1426,7 +1355,6 @@ func TestRuleSetReconciler_RuleDataStatusLoaded(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
@@ -1440,8 +1368,6 @@ func TestRuleSetReconciler_RuleDataStatusLoaded(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusRecoversAfterRulesFixed(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	validBuddy := utils.NewTestRuleSource("status-recover-buddy", testNamespace, "SecCollectionTimeout 1")
 	require.NoError(t, k8sClient.Create(ctx, validBuddy))
 	t.Cleanup(func() { _ = k8sClient.Delete(ctx, validBuddy) })
@@ -1466,7 +1392,6 @@ func TestRuleSetReconciler_RuleSourceStatusRecoversAfterRulesFixed(t *testing.T)
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
@@ -1497,8 +1422,6 @@ func TestRuleSetReconciler_RuleSourceStatusRecoversAfterRulesFixed(t *testing.T)
 
 func TestRuleSetReconciler_RuleDataStatusRefreshesAfterSpecUpdate(t *testing.T) {
 	ctx := context.Background()
-	ruleSetCache := cache.NewRuleSetCache()
-
 	rd := utils.NewTestRuleData("status-data-refresh", testNamespace, map[string]string{
 		"refresh.data": "one",
 	})
@@ -1523,7 +1446,6 @@ func TestRuleSetReconciler_RuleDataStatusRefreshesAfterSpecUpdate(t *testing.T) 
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
 	}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
@@ -1584,7 +1506,6 @@ func TestRuleSetReconciler_MetricsRecordOnSuccess(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 
@@ -1623,7 +1544,6 @@ func TestRuleSetReconciler_MetricsValidationInvalid(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 
@@ -1671,7 +1591,6 @@ func TestRuleSetReconciler_MetricsCorazaAggregateInvalid(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 
@@ -1712,7 +1631,6 @@ func TestRuleSetReconciler_MetricsNotIncrementedOnResync(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 
@@ -1720,67 +1638,11 @@ func TestRuleSetReconciler_MetricsNotIncrementedOnResync(t *testing.T) {
 	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 	assert.Equal(t, float64(1), gatherRuleSetValidationCounter(t, reg, "valid"))
-	assert.Equal(t, uint64(1), gatherCacheSetDurationSampleCount(t, reg))
 
 	_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
 	require.NoError(t, err)
 	assert.Equal(t, float64(1), gatherRuleSetValidationCounter(t, reg, "valid"),
-		"second reconcile with unchanged cached content must not increment validation counter")
-	assert.Equal(t, uint64(1), gatherCacheSetDurationSampleCount(t, reg),
-		"second reconcile with unchanged cached content must not observe cache duration")
-}
-
-func TestRuleSetReconciler_MetricsCacheDurationOnlyOnPut(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
-
-	src := utils.NewTestRuleSource("cache-dur-src", testNamespace,
-		`SecRule REQUEST_URI "@contains /r" "id:901,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
-
-	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
-		Name:      "cache-dur-rs",
-		Namespace: testNamespace,
-		Sources:   []wafv1alpha1.SourceReference{{Name: "cache-dur-src"}},
-	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
-
-	ruleSetCache := cache.NewRuleSetCache()
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
-
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Cache:    ruleSetCache,
-		Metrics:  m,
-	}
-
-	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1), gatherCacheSetDurationSampleCount(t, reg))
-
-	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
-	patch := client.MergeFrom(ruleSet.DeepCopy())
-	setConditionFalse(&ruleSet.Status.Conditions, ruleSet.Generation, conditionReady, "StatusReset", "test reset")
-	require.NoError(t, k8sClient.Status().Patch(ctx, ruleSet, patch))
-
-	reg2 := prometheus.NewRegistry()
-	m2, err := NewCorazaMetrics(reg2)
-	require.NoError(t, err)
-	reconciler.Metrics = m2
-
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(0), gatherCacheSetDurationSampleCount(t, reg2),
-		"status-only reconcile with unchanged cache must not observe cache Put duration")
-	assert.Equal(t, uint64(1), gatherCacheSetDurationSampleCount(t, reg),
-		"original cache Put observation must be unchanged")
+		"second reconcile with unchanged accepted content must not increment validation counter")
 }
 
 // TestRuleSetReconciler_MetricsForgetOnNotFound verifies that a not-found
@@ -1802,7 +1664,6 @@ func TestRuleSetReconciler_MetricsForgetOnNotFound(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 
@@ -1853,7 +1714,6 @@ func TestRuleSetReconciler_MetricsSourceDataCountsUpdateOnSpecChange(t *testing.
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
@@ -1940,13 +1800,12 @@ func TestRuleSetReconciler_MetricsForgetRuleDataOnSpecRemoval(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 
 	// First reconcile: RuleData is referenced, so RecordRuleData must fire via
-	// the cache path in ruleset_controller_cache.go.
+	// the RuleData load path in ruleset_controller_rule_aggregation.go.
 	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
@@ -2023,7 +1882,6 @@ func TestRuleSetReconciler_MetricsMultiRuleSetRuleDataIsolation(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 
@@ -2086,7 +1944,6 @@ func TestRuleSetReconciler_MetricsRuleSetDeletionCleansUpRuleData(t *testing.T) 
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		Metrics:  m,
 	}
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
@@ -2123,13 +1980,21 @@ func TestRuleSetReconciler_MetricsRuleDataDeleteRefreshesNamespaceTotal(t *testi
 	ctx, cleanup := setupTest(t)
 	t.Cleanup(cleanup)
 
-	const ns = "ruledata-metrics-delete"
-	require.NoError(t, k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) })
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "ruledata-metrics-delete-"}}
+	require.NoError(t, k8sClient.Create(ctx, namespace))
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, namespace) })
+	ns := namespace.Name
 
 	rd := utils.NewTestRuleData("orphan-rd", ns, map[string]string{"orphan.data": "x"})
 	require.NoError(t, k8sClient.Create(ctx, rd))
 	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	require.Eventually(t, func() bool {
+		var list wafv1alpha1.RuleDataList
+		if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
+			return false
+		}
+		return len(list.Items) == 1
+	}, 5*time.Second, 50*time.Millisecond, "RuleData should appear in the test cache after create")
 
 	reg := prometheus.NewRegistry()
 	m, err := NewCorazaMetrics(reg)

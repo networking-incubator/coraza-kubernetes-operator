@@ -107,6 +107,8 @@ Add `--version <chart-version>` to any of the install commands above. Replace `<
 
 Setting `openshift.enabled` to `true` omits `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context so that OpenShift can inject its own UID via Security Context Constraints (SCCs).
 
+It also has the OpenShift service CA issue the operator's serving certificate: the chart annotates the operator Service with `service.beta.openshift.io/serving-cert-secret-name` and creates a ConfigMap annotated `service.beta.openshift.io/inject-cabundle: "true"`, whose CA the operator publishes to Gateways. No certificate needs to be created by hand, and the service CA renews it. See [OpenShift service CA]({{< relref "../reference/helm-values#openshift-service-ca" >}}) for rotation and for upgrading an existing release; set `tls.serviceCA.enabled=false` to keep a Helm-generated or supplied certificate.
+
 For more advanced configuration, use a values file:
 
 ```yaml

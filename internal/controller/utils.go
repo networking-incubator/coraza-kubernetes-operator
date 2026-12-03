@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +28,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,6 +36,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 )
 
 // -----------------------------------------------------------------------------
@@ -44,10 +48,11 @@ import (
 const debugLevel = 1
 
 const (
-	conditionReady       = "Ready"
-	conditionDegraded    = "Degraded"
-	conditionProgressing = "Progressing"
-	conditionAccepted    = "Accepted"
+	conditionReady              = "Ready"
+	conditionDegraded           = "Degraded"
+	conditionProgressing        = "Progressing"
+	conditionAccepted           = "Accepted"
+	conditionObservabilityReady = "ObservabilityReady"
 )
 
 // logInfo logs an info-level message with consistent structured context.
@@ -119,7 +124,7 @@ func extractStatusErrorFields(err error) []any {
 
 // trackedConditionTypes are the operator-owned condition types whose transitions
 // are logged at Info level.
-var trackedConditionTypes = []string{conditionReady, conditionDegraded, conditionProgressing, conditionAccepted}
+var trackedConditionTypes = []string{conditionReady, conditionDegraded, conditionProgressing, conditionAccepted, conditionObservabilityReady}
 
 // conditionSnapshot captures the Status and Reason of each tracked condition
 // type before mutation. A nil entry means the condition was absent.
@@ -187,7 +192,7 @@ func setConditionTrue(conditions *[]metav1.Condition, generation int64, conditio
 		ObservedGeneration: generation,
 		LastTransitionTime: metav1.Now(),
 		Reason:             reason,
-		Message:            message,
+		Message:            truncateMessage(message, maxConditionMessageBytes),
 	})
 }
 
@@ -199,7 +204,7 @@ func setConditionFalse(conditions *[]metav1.Condition, generation int64, conditi
 		ObservedGeneration: generation,
 		LastTransitionTime: metav1.Now(),
 		Reason:             reason,
-		Message:            message,
+		Message:            truncateMessage(message, maxConditionMessageBytes),
 	})
 }
 
@@ -222,18 +227,35 @@ func applyStatusProgressing(conditions *[]metav1.Condition, generation int64, re
 // Events exceeding this limit are silently rejected by the API server.
 const maxEventNoteBytes = 1024
 
+// maxConditionMessageBytes is the API's limit on a condition message; a longer
+// one fails the whole status patch.
+const maxConditionMessageBytes = 32768
+
 // truncateEventNote truncates a message to fit within the events v1 API note
-// field limit. Status condition messages are unaffected by this limit.
+// field limit.
 func truncateEventNote(msg string) string {
-	if len(msg) <= maxEventNoteBytes {
+	return truncateMessage(msg, maxEventNoteBytes)
+}
+
+// truncateMessage shortens msg to at most limit bytes, without splitting a
+// UTF-8 character, and marks the cut with "...".
+func truncateMessage(msg string, limit int) string {
+	if len(msg) <= limit {
 		return msg
 	}
-	return msg[:maxEventNoteBytes-3] + "..."
+	cut := limit - len("...")
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut] + "..."
 }
 
 // patchDegraded marks a resource as Degraded, emits a Warning event, and
 // patches the status in a single call. It consolidates the repeated pattern of
 // Eventf → DeepCopy → apply status → Status().Patch → logConditionTransitions on success.
+// Optional mutations run after the merge baseline is taken, so a caller can
+// drop fields (e.g. an accepted record that cannot be delivered) in the same
+// patch.
 func patchDegraded(
 	ctx context.Context,
 	statusWriter client.StatusWriter,
@@ -245,10 +267,14 @@ func patchDegraded(
 	conditions *[]metav1.Condition,
 	generation int64,
 	reason, message string,
+	mutate ...func(),
 ) error {
 	recorder.Eventf(obj, nil, "Warning", reason, "Reconcile", truncateEventNote(message))
 	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
 	before := snapshotConditions(*conditions)
+	for _, m := range mutate {
+		m()
+	}
 	applyStatusConditionDegraded(conditions, generation, reason, message)
 	if err := statusWriter.Patch(ctx, obj, patch); err != nil {
 		logAPIError(log, req, kind, err, "Failed to patch status", obj)
@@ -404,14 +430,35 @@ func serverSideApply(ctx context.Context, c client.Client, desired *unstructured
 	return nil
 }
 
-// buildCacheReadyMessage constructs the Ready condition message after successful
-// caching. When unsupportedMsg is non-empty (annotation override active), the
-// detected unsupported rules are appended so they remain visible in the status.
-func buildCacheReadyMessage(namespace, name, unsupportedMsg string) string {
-	msg := fmt.Sprintf("Successfully cached rules for %s/%s", namespace, name)
+// buildAcceptReadyMessage constructs the Ready condition message after a
+// successful acceptance. When unsupportedMsg is non-empty (annotation override
+// active), the detected unsupported rules are appended so they remain visible
+// in the status.
+func buildAcceptReadyMessage(namespace, name, unsupportedMsg string) string {
+	msg := fmt.Sprintf("Successfully accepted rules for %s/%s", namespace, name)
 	if unsupportedMsg != "" {
 		msg += "\n[annotation override] " + unsupportedMsg
 	}
 
 	return msg
+}
+
+// -----------------------------------------------------------------------------
+// Engine Helpers
+// -----------------------------------------------------------------------------
+
+// engineMatchesLabels reports whether the Engine's derived workload selector
+// matches the given labels.
+func engineMatchesLabels(engine *wafv1alpha1.Engine, podLabels map[string]string) bool {
+	ws := targetLabelSelector(engine)
+	if ws == nil {
+		return false
+	}
+
+	selector, err := metav1.LabelSelectorAsSelector(ws)
+	if err != nil {
+		return false
+	}
+
+	return selector.Matches(labels.Set(podLabels))
 }

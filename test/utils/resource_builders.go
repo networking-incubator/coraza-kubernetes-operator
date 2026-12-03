@@ -22,7 +22,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
-	"github.com/networking-incubator/coraza-kubernetes-operator/internal/defaults"
+)
+
+// Test WASM binary reference used when an Engine option does not override it.
+const (
+	DefaultTestWasmURL    = "https://assets.example.com/wasm/plugin.wasm"
+	DefaultTestWasmSHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 // -----------------------------------------------------------------------------
@@ -105,14 +110,13 @@ func NewTestRuleSet(opts RuleSetOptions) *wafv1alpha1.RuleSet {
 
 // EngineOptions provides options for creating test Engine resources
 type EngineOptions struct {
-	Name                string
-	Namespace           string
-	RuleSetName         string
-	WasmImage           string
-	ImagePullSecret     string
-	PollIntervalSeconds int32
-	GatewayName         string
-	FailurePolicy       wafv1alpha1.FailurePolicy
+	Name          string
+	Namespace     string
+	RuleSetName   string
+	WasmURL       string
+	WasmSHA256    string
+	GatewayName   string
+	FailurePolicy wafv1alpha1.FailurePolicy
 }
 
 // NewTestEngine creates a test Engine resource with sensible defaults
@@ -126,17 +130,17 @@ func NewTestEngine(opts EngineOptions) *wafv1alpha1.Engine {
 	if opts.RuleSetName == "" {
 		opts.RuleSetName = "test-ruleset"
 	}
-	if opts.WasmImage == "" {
-		opts.WasmImage = defaults.DefaultCorazaWasmOCIReference
-	}
-	if opts.PollIntervalSeconds == 0 {
-		opts.PollIntervalSeconds = 5
-	}
 	if opts.GatewayName == "" {
 		opts.GatewayName = "test-gw"
 	}
 	if opts.FailurePolicy == "" {
 		opts.FailurePolicy = wafv1alpha1.FailurePolicyFail
+	}
+
+	// Omitting both url and sha256 selects the bundled module.
+	wasm := &wafv1alpha1.WasmDriverConfig{
+		URL:    opts.WasmURL,
+		SHA256: opts.WasmSHA256,
 	}
 
 	engine := &wafv1alpha1.Engine{
@@ -153,21 +157,12 @@ func NewTestEngine(opts EngineOptions) *wafv1alpha1.Engine {
 				Name:     opts.GatewayName,
 				Provider: wafv1alpha1.EngineTargetProviderIstio,
 			},
-			RuleSetCacheServer: &wafv1alpha1.RuleSetCacheServerConfig{
-				PollIntervalSeconds: opts.PollIntervalSeconds,
-			},
 			Driver: wafv1alpha1.DriverConfig{
 				Type: wafv1alpha1.DriverTypeWasm,
-				Wasm: &wafv1alpha1.WasmDriverConfig{
-					Image: opts.WasmImage,
-				},
+				Wasm: wasm,
 			},
 			FailurePolicy: opts.FailurePolicy,
 		},
-	}
-
-	if opts.ImagePullSecret != "" {
-		engine.Spec.Driver.Wasm.ImagePullSecret = opts.ImagePullSecret
 	}
 
 	return engine
