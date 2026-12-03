@@ -176,7 +176,11 @@ rulePolicy:
   # directive envoy-coraza does not support fails startup.
   deniedDirectives: []
   # Highest SecRequestBodyLimit accepted, in bytes: at most 16777216, the
-  # envoy-coraza ceiling.
+  # envoy-coraza ceiling. Below 16777216, new or changed rule text must also
+  # set a SecRequestBodyLimit within it or turn request body access off
+  # (SecRequestBodyAccess Off): envoy-coraza sets request body access on and the
+  # limit to 16777216 before it reads a policy, so without either it would
+  # inspect bodies up to 16777216 bytes.
   maxRequestBodyLimit: 16777216
   # Allowed or Denied. Denied rejects SecResponseBodyAccess On.
   responseBodyAccess: Allowed

@@ -54,7 +54,7 @@ Operator names and directive names are matched case-insensitively. An operator a
 | `ruleRemoveTargetByTag` | `SecRuleUpdateTargetByTag` |
 | `ruleRemoveTargetByMsg` | `SecRuleUpdateTargetById` or `SecRuleUpdateTargetByTag` |
 
-Denying a directive denies its `ctl` action. `ctl:responseBodyAccess=On` is rejected when response body access is `Denied`, and, when the request body maximum is below 16 MiB, `ctl:requestBodyLimit` above it is rejected. When the request body maximum is below 16 MiB, `ctl:requestBodyAccess=On` needs an explicit `SecRequestBodyLimit` in the tenant rule text, because without one `envoy-coraza` inspects up to 16 MiB.
+Denying a directive denies its `ctl` action. `ctl:responseBodyAccess=On` is rejected when response body access is `Denied`, and, when the request body maximum is below 16 MiB, `ctl:requestBodyLimit` above it is rejected. When the request body maximum is below 16 MiB, rule text also needs a `SecRequestBodyLimit` within it, or request body access off (the last `SecRequestBodyAccess` is `Off` and no `ctl:requestBodyAccess=On` appears), because `envoy-coraza` turns request body access on and sets the limit to 16 MiB before the rule text, so without a limit it inspects up to 16 MiB. This covers rule text that never mentions body access, `SecRequestBodyAccess On`, `ctl:requestBodyAccess=On`, and an empty RuleSet (`emptyRulesPolicy: Allow`); the limit may sit in an included RuleData file, not in `crs/`. As for the rest of the policy, it applies only to new or changed content.
 
 Only the operator should have write access to `rulesets/status`; the policy reads `status.acceptedContent` to tell accepted content from new content.
 

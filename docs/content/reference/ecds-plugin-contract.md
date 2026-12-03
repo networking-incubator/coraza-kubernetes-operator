@@ -83,12 +83,20 @@ Rules for both sides:
   acceptance, not proxy acknowledgement. Check the Gateway
   Envoy logs for NACK/configuration errors and the operator log for
   `ECDS configuration accepted by proxy`.
-- `SecRequestBodyAccess On` needs an explicit `SecRequestBodyLimit` at or below
-  16 MiB: the engine default (128 MiB) exceeds the WASM ceiling and the plugin
-  refuses the configuration. CKO rejects a visible `SecRequestBodyLimit` above the
-  cap, but cannot see directives inside `crs/` includes, so set the limit in your
-  own rule text. If `SecRequestBodyInMemoryLimit` is set, it must be `0` or at
-  least the request limit, or the body would spill to a file.
+- The plugin sets `SecRequestBodyAccess On` and `SecRequestBodyLimit 16777216`
+  (16 MiB, the WASM ceiling) on the parser before it reads the policy's own
+  directives, so a policy without either directive inspects request bodies up
+  to 16 MiB. While request body access is on, the effective `SecRequestBodyLimit`
+  must be above `0` and at most 16 MiB, or the plugin refuses the configuration.
+  With `SecRequestBodyAccess Off` the plugin skips that check, but the core still
+  refuses a limit of `0` or less or above 1 GiB. A non-zero
+  `SecRequestBodyInMemoryLimit` must equal the effective `SecRequestBodyLimit`,
+  with body access on or off: the plugin refuses a lower value, because the body
+  would spill to a file, and the core refuses a higher one. CKO rejects every
+  visible `SecRequestBodyLimit` outside (0, 16 MiB] whatever
+  `SecRequestBodyAccess` says, and a `SecRequestBodyInMemoryLimit` that is
+  neither `0` nor equal to the effective limit. It cannot see directives inside
+  `crs/` includes.
 - An explicitly allowed empty ruleset is an intentional no-op WAF, not a missing
   configuration.
 - Release artifacts: raw `plugin.wasm`, `plugin.wasm.sha256` (standard

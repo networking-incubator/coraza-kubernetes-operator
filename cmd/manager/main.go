@@ -283,7 +283,7 @@ func addRulePolicyFlags(fs *flag.FlagSet, cfg *config) {
 	fs.StringVar(&cfg.ruleDeniedDirectives, "rule-denied-directives", "",
 		"Comma-separated directive names tenants may not use in new or changed rules, and the ctl actions with the same effect, matched case-insensitively")
 	fs.Int64Var(&cfg.ruleMaxRequestBodyLimit, "rule-max-request-body-limit", validation.MaxRequestBodyLimit,
-		"Highest SecRequestBodyLimit accepted in new or changed rules, in bytes; at most the envoy-coraza ceiling of 16777216")
+		"Highest SecRequestBodyLimit accepted in new or changed rules, in bytes; at most the envoy-coraza ceiling of 16777216. Below it, rule text also needs a SecRequestBodyLimit within it or SecRequestBodyAccess Off")
 	fs.StringVar(&cfg.ruleResponseBodyAccess, "rule-response-body-access", validation.ResponseBodyAccessAllowed,
 		"Allowed or Denied; Denied rejects SecResponseBodyAccess On in new or changed rules")
 	fs.IntVar(&cfg.ruleMaxRules, "rule-max-rules", controller.DefaultMaxRules,

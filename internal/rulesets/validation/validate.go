@@ -386,27 +386,69 @@ func checkHostDirective(line string) error {
 	return nil
 }
 
-// ValidateAssembledBodyLimits checks the effective body-inspection directives
-// of an assembled RuleSet, following Include of RuleData files in the order
-// Coraza compiles them. envoy-coraza refuses SecRequestBodyAccess On without an
-// explicit SecRequestBodyLimit at or under its WASM ceiling, and the 128 MiB
-// engine default is refused. Per-source validation cannot see a limit supplied
-// by another RuleSource, so this check runs on the assembled content.
+// inMemoryLimitPattern matches SecRequestBodyInMemoryLimit and its byte count.
+var inMemoryLimitPattern = regexp.MustCompile(`(?i)^secrequestbodyinmemorylimit[ \t]+(\S+)`)
+
+// bodyDirectives holds the values the request-body directives of a policy end
+// with, lower-cased and unquoted.
+type bodyDirectives struct {
+	access, limit, inMemory string
+	// limitSet reports that a SecRequestBodyLimit is visible in the rule text or a RuleData file it includes.
+	limitSet bool
+}
+
+// bodyValue is the last value of one directive and whether anything set it.
+type bodyValue struct {
+	value string
+	set   bool
+}
+
+// bodyEffect is what a text leaves behind for each request-body directive,
+// nested Includes counted.
+type bodyEffect struct{ access, limit, inMemory bodyValue }
+
+// overlay applies the directives o sets on top of e.
+func (e *bodyEffect) overlay(o bodyEffect) {
+	if o.access.set {
+		e.access = o.access
+	}
+	if o.limit.set {
+		e.limit = o.limit
+	}
+	if o.inMemory.set {
+		e.inMemory = o.inMemory
+	}
+}
+
+// effectiveBodyDirectives walks rules and the RuleData files they Include, in
+// the order Coraza compiles them, and returns the request-body directives the
+// plugin ends up with. envoy-coraza sets SecRequestBodyAccess On and
+// SecRequestBodyLimit at its WASM ceiling before the policy's own directives,
+// and the core leaves SecRequestBodyInMemoryLimit at 0, so the walk starts from
+// those values and the last directive wins. crs/ includes stay opaque: the
+// operator cannot see the bundled tree, so a directive defined only there is
+// not credited.
 //
-// crs/ includes stay opaque: the operator cannot see the bundled tree, so a
-// limit defined only there is not credited here.
-func ValidateAssembledBodyLimits(rules string, dataFiles map[string][]byte) error {
-	access, limit := "", ""
-	seen := make(map[string]struct{}, len(dataFiles))
-	var walk func(name, text string)
-	walk = func(name, text string) {
+// Coraza reads a file again every time it is included, so a file's directives
+// apply at every Include of it. Each file is walked once and its effect is
+// reused at each Include site, which keeps the walk linear.
+func effectiveBodyDirectives(rules string, dataFiles map[string][]byte) bodyDirectives {
+	effects := make(map[string]bodyEffect, len(dataFiles))
+	inProgress := make(map[string]struct{})
+	var walk func(name, text string) bodyEffect
+	walk = func(name, text string) bodyEffect {
+		var effect bodyEffect
 		for line := range strings.SplitSeq(joinActiveRuleLines(text), "\n") {
 			if match := requestBodyAccessPattern.FindStringSubmatch(line); match != nil {
-				access = strings.ToLower(strings.Trim(match[1], `"'`))
+				effect.access = bodyValue{strings.ToLower(strings.Trim(match[1], `"'`)), true}
 				continue
 			}
 			if match := requestBodyLimitPattern.FindStringSubmatch(line); match != nil {
-				limit = strings.Trim(match[1], `"'`)
+				effect.limit = bodyValue{strings.Trim(match[1], `"'`), true}
+				continue
+			}
+			if match := inMemoryLimitPattern.FindStringSubmatch(line); match != nil {
+				effect.inMemory = bodyValue{strings.Trim(match[1], `"'`), true}
 				continue
 			}
 			match := includePattern.FindStringSubmatch(line)
@@ -423,28 +465,59 @@ func ValidateAssembledBodyLimits(rules string, dataFiles map[string][]byte) erro
 				continue
 			}
 			child := path.Join(path.Dir(name), target)
-			if _, ok := seen[child]; ok {
-				continue
-			}
 			data, ok := dataFiles[child]
 			if !ok {
 				continue
 			}
-			seen[child] = struct{}{}
-			walk(child, string(data))
+			// Coraza's recursion limit rejects an Include cycle at compile; the
+			// walk only has to end, so a file already being walked adds nothing.
+			if _, cycle := inProgress[child]; cycle {
+				continue
+			}
+			childEffect, done := effects[child]
+			if !done {
+				inProgress[child] = struct{}{}
+				childEffect = walk(child, string(data))
+				delete(inProgress, child)
+				effects[child] = childEffect
+			}
+			effect.overlay(childEffect)
 		}
+		return effect
 	}
-	walk("", rules)
+	effect := walk("", rules)
+	final := bodyEffect{
+		access:   bodyValue{"on", true},
+		limit:    bodyValue{strconv.Itoa(MaxRequestBodyLimit), true},
+		inMemory: bodyValue{"0", true},
+	}
+	final.overlay(effect)
+	return bodyDirectives{access: final.access.value, limit: final.limit.value, inMemory: final.inMemory.value, limitSet: effect.limit.set}
+}
 
-	if access != "on" {
-		return nil
+// ValidateAssembledBodyLimits checks the effective request-body directives of an
+// assembled RuleSet, following Include of RuleData files in the order Coraza
+// compiles them (see effectiveBodyDirectives for the defaults). envoy-coraza
+// refuses a policy that ends with body access on and a SecRequestBodyLimit
+// outside (0, MaxRequestBodyLimit], and, whether or not body access is on, one
+// whose SecRequestBodyInMemoryLimit is not 0 or equal to the effective
+// SecRequestBodyLimit: a lower value would spill the body to a file, and the
+// core refuses a higher one. A policy without these directives is therefore
+// accepted. Per-source validation cannot see a directive supplied by another
+// RuleSource, so this check runs on the assembled content.
+func ValidateAssembledBodyLimits(rules string, dataFiles map[string][]byte) error {
+	state := effectiveBodyDirectives(rules, dataFiles)
+	limit, limitErr := strconv.ParseInt(state.limit, 10, 64)
+	// Defence in depth for direct callers: ValidateIncludes already range-checks every visible SecRequestBodyLimit.
+	if state.access == "on" && (limitErr != nil || limit <= 0 || limit > MaxRequestBodyLimit) {
+		return fmt.Errorf("SecRequestBodyLimit %s is not within the envoy-coraza range of (0, %d] bytes", state.limit, MaxRequestBodyLimit)
 	}
-	if limit == "" {
-		return errors.New("SecRequestBodyAccess On requires an explicit SecRequestBodyLimit at or below 16 MiB: envoy-coraza rejects the 128 MiB engine default")
+	inMemory, err := strconv.ParseInt(state.inMemory, 10, 64)
+	if err != nil || inMemory < 0 {
+		return fmt.Errorf("SecRequestBodyInMemoryLimit %s must be a non-negative integer byte count", state.inMemory)
 	}
-	bytes, err := strconv.ParseInt(limit, 10, 64)
-	if err != nil || bytes <= 0 || bytes > MaxRequestBodyLimit {
-		return fmt.Errorf("SecRequestBodyLimit %s is not within the envoy-coraza range of (0, %d] bytes", limit, MaxRequestBodyLimit)
+	if inMemory != 0 && (limitErr != nil || inMemory != limit) {
+		return fmt.Errorf("SecRequestBodyInMemoryLimit %d must be 0 or equal the effective SecRequestBodyLimit of %s: envoy-coraza refuses any other value", inMemory, state.limit)
 	}
 	return nil
 }
