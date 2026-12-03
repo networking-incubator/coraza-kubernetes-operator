@@ -372,6 +372,11 @@ jobs:
         env:
           SKIP_IMAGE_BUILD: "true"
 
+      - name: run Coraza upstream e2e suite
+        run: make test.e2e TEST_ARGS='-run ^TestE2E_CorazaUpstreamSuite$$'
+        env:
+          KIND_CLUSTER_NAME: coraza-kubernetes-operator-integration
+
       - name: run integration tests
         run: make test.integration
         env:

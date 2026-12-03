@@ -139,6 +139,15 @@ func defaultConformanceEchoImage() string {
 	return fallbackConformanceImage
 }
 
+const fallbackHTTPBinImage = "ghcr.io/mccutchen/go-httpbin:2.26.0@sha256:873b4fdb27fe7cc66fa12cb9362574e1b0bf31df7ca8a71b2502988327a0b8a4"
+
+func defaultHTTPBinImage() string {
+	if image := os.Getenv("HTTPBIN_IMAGE"); image != "" {
+		return image
+	}
+	return fallbackHTTPBinImage
+}
+
 // SimpleBlockRule generates a SecLang rule that denies requests containing
 // the target string with the given rule ID.
 func SimpleBlockRule(id int, target string) string {
@@ -535,6 +544,14 @@ func (s *Scenario) CreateHTTPRoute(namespace, name, gatewayName, backendName str
 // and waits for at least one pod to be Ready. The image is used for FTW tests
 func (s *Scenario) CreateConformanceEcho(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultConformanceEchoImage(), 8080)
+}
+
+// CreateHTTPBinBackend deploys go-httpbin (Deployment + Service) and waits
+// for at least one pod to be Ready. Coraza's upstream e2e suite needs its
+// endpoints (/anything, /response-headers, /sse). HTTPBIN_IMAGE overrides
+// the image.
+func (s *Scenario) CreateHTTPBinBackend(namespace, name string) {
+	s.createEchoBackend(namespace, name, defaultHTTPBinImage(), 8080)
 }
 
 // CreateEchoBackend deploys the Gateway API echo server (Deployment + Service)
