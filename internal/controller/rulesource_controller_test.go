@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -51,6 +52,98 @@ func TestRuleSourceReconciler_Validated(t *testing.T) {
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
 	assert.Equal(t, ruleSourceReadyReasonValidated, ready.Reason)
+}
+
+func TestRuleSourceReconcilerRequeuesWhenOldStatusRacesSpecUpdate(t *testing.T) {
+	ctx := context.Background()
+	namespace := setupTestNamespace(t, ctx)
+	source := utils.NewTestRuleSource("stale-status-source", namespace, testAcceptRuleText)
+	require.NoError(t, k8sClient.Create(ctx, source))
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, source) })
+
+	var old wafv1alpha1.RuleSource
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &old))
+	source.Spec.Rules = testAcceptRuleText + "\nSecRule ARGS \"@contains updated\" \"id:2,phase:1,deny\""
+	require.NoError(t, k8sClient.Update(ctx, source))
+	var current wafv1alpha1.RuleSource
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &current))
+	require.Greater(t, current.Generation, old.Generation)
+
+	// Model an informer that has observed the new spec before a stale status
+	// patch from the old generation arrives at the API server.
+	cached := current.DeepCopy()
+	current.Status.Conditions = []metav1.Condition{{
+		Type:               conditionReady,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: old.Generation,
+		Reason:             ruleSourceReadyReasonValidated,
+		LastTransitionTime: metav1.Now(),
+	}}
+	require.NoError(t, k8sClient.Status().Update(ctx, &current))
+
+	cacheClient := &staleRuleSourceCacheClient{
+		Client:      k8sClient,
+		sourceKey:   client.ObjectKeyFromObject(source),
+		staleSource: cached,
+	}
+	recorder := utils.NewFakeRecorder()
+	reconciler := &RuleSourceReconciler{
+		Client:    cacheClient,
+		APIReader: k8sClient,
+		Recorder:  recorder,
+	}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(source)}
+
+	result, err := reconciler.Reconcile(ctx, request)
+	require.NoError(t, err)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter,
+		"a status-only cache/API skew must retry even though the primary status watch filters that write")
+	require.Empty(t, recorder.Events, "normal informer lag must not emit validation alerts")
+
+	// No update or unrelated event occurs between calls; the delayed retry sees
+	// the now-consistent state and validates the edited generation.
+	result, err = reconciler.Reconcile(ctx, request)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter)
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &current))
+	require.True(t, isConditionCurrent(
+		current.Status.Conditions,
+		conditionReady,
+		ruleSourceReadyReasonValidated,
+		current.Generation,
+	))
+}
+
+func TestRuleSourceReconcilerDoesNotOverwriteStatusAfterConcurrentSpecEdit(t *testing.T) {
+	ctx := context.Background()
+	namespace := setupTestNamespace(t, ctx)
+	source := utils.NewTestRuleSource("concurrent-status-source", namespace, testAcceptRuleText)
+	require.NoError(t, k8sClient.Create(ctx, source))
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, source) })
+
+	raceClient := &ruleSourceStatusRaceClient{
+		Client:    k8sClient,
+		sourceKey: client.ObjectKeyFromObject(source),
+		newRules:  testAcceptRuleText + "\nSecRule ARGS \"@contains newer\" \"id:3,phase:1,deny\"",
+	}
+	reconciler := &RuleSourceReconciler{
+		Client:    raceClient,
+		APIReader: k8sClient,
+		Recorder:  utils.NewTestRecorder(),
+	}
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(source)})
+	require.Error(t, err)
+	require.True(t, apierrors.IsConflict(err), "the old-generation status patch must use optimistic locking")
+	require.True(t, raceClient.mutated)
+
+	var current wafv1alpha1.RuleSource
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &current))
+	require.Greater(t, current.Generation, source.Generation)
+	ready := apimeta.FindStatusCondition(current.Status.Conditions, conditionReady)
+	require.NotNil(t, ready)
+	require.Equal(t, current.Generation, ready.ObservedGeneration)
+	require.Equal(t, "ConcurrentValidation", ready.Reason,
+		"the stale status write must not replace the newer generation's status")
 }
 
 func TestRuleSourceReconciler_InvalidRules(t *testing.T) {
@@ -385,4 +478,57 @@ func TestRuleSourceReconciler_SkipAnnotationRemoved(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, rs))
 	assert.True(t, isConditionCurrent(rs.Status.Conditions, conditionDegraded, ruleSourceDegradedReasonInvalidRules, rs.Generation))
+}
+
+type ruleSourceStatusRaceClient struct {
+	client.Client
+	sourceKey types.NamespacedName
+	newRules  string
+	mutated   bool
+}
+
+func (c *ruleSourceStatusRaceClient) Status() client.StatusWriter {
+	return &ruleSourceStatusRaceWriter{
+		StatusWriter: c.Client.Status(),
+		client:       c,
+	}
+}
+
+type ruleSourceStatusRaceWriter struct {
+	client.StatusWriter
+	client *ruleSourceStatusRaceClient
+}
+
+func (w *ruleSourceStatusRaceWriter) Patch(
+	ctx context.Context,
+	obj client.Object,
+	patch client.Patch,
+	opts ...client.SubResourcePatchOption,
+) error {
+	if !w.client.mutated {
+		var source wafv1alpha1.RuleSource
+		if err := w.client.Client.Get(ctx, w.client.sourceKey, &source); err != nil {
+			return err
+		}
+		source.Spec.Rules = w.client.newRules
+		if err := w.client.Client.Update(ctx, &source); err != nil {
+			return err
+		}
+
+		if err := w.client.Client.Get(ctx, w.client.sourceKey, &source); err != nil {
+			return err
+		}
+		source.Status.Conditions = []metav1.Condition{{
+			Type:               conditionReady,
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: source.Generation,
+			Reason:             "ConcurrentValidation",
+			LastTransitionTime: metav1.Now(),
+		}}
+		if err := w.client.Client.Status().Update(ctx, &source); err != nil {
+			return err
+		}
+		w.client.mutated = true
+	}
+	return w.StatusWriter.Patch(ctx, obj, patch, opts...)
 }

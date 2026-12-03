@@ -18,6 +18,9 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -26,8 +29,10 @@ import (
 
 	"github.com/corazawaf/coraza/v3"
 	"github.com/go-logr/logr"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,50 +43,328 @@ import (
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/validation"
 )
 
-// loadRuleSetInputs resolves a RuleSet's RuleSources and RuleData into
-// assembler inputs, preserving spec order and UID/generation. It performs plain
-// Gets and has no status or requeue semantics.
-func loadRuleSetInputs(ctx context.Context, reader client.Reader, ruleset *wafv1alpha1.RuleSet) (assemble.Inputs, error) {
-	inputs := assemble.Inputs{
-		RuleSetUID:       ruleset.UID,
-		RuleSetName:      ruleset.Name,
-		Namespace:        ruleset.Namespace,
-		EmptyRulesPolicy: assemble.EmptyRulesPolicy(ruleset.Spec.EmptyRulesPolicy),
+var errRuleSetInputsChanged = errors.New("RuleSet inputs changed while being read")
+var errRuleInputContentUnavailable = errors.New("full RuleSource or RuleData content is unavailable")
+
+const (
+	ruleInputConsistencyRetry    = time.Second
+	ruleInputConsistencyMaxRetry = time.Minute
+)
+
+func ruleInputConsistencyRetryAfter(elapsed time.Duration) time.Duration {
+	delay := ruleInputConsistencyRetry
+	for elapsed >= delay && delay < ruleInputConsistencyMaxRetry {
+		elapsed -= delay
+		delay *= 2
+	}
+	if delay > ruleInputConsistencyMaxRetry {
+		return ruleInputConsistencyMaxRetry
+	}
+	return delay
+}
+
+func apiReaderOrClient(reader client.Reader, c client.Client) client.Reader {
+	if reader != nil {
+		return reader
+	}
+	// Nil APIReader is only safe with direct clients; content checks below reject pruned cache objects.
+	return c
+}
+
+func (r *EngineReconciler) apiReader() client.Reader {
+	return apiReaderOrClient(r.APIReader, r.Client)
+}
+
+type inputConditionState struct {
+	Status             metav1.ConditionStatus `json:"status"`
+	Reason             string                 `json:"reason"`
+	ObservedGeneration int64                  `json:"observed_generation"`
+}
+
+type ruleSourceInputState struct {
+	Name           string               `json:"name"`
+	UID            types.UID            `json:"uid"`
+	Generation     int64                `json:"generation"`
+	SkipValidation string               `json:"skip_validation"`
+	Ready          *inputConditionState `json:"ready,omitempty"`
+	Degraded       *inputConditionState `json:"degraded,omitempty"`
+}
+
+// RuleData Ready is self-owned, informational status and does not gate content acceptance.
+type ruleDataInputState struct {
+	Name       string    `json:"name"`
+	UID        types.UID `json:"uid"`
+	Generation int64     `json:"generation"`
+}
+
+type ruleSetInputView struct {
+	inputs  assemble.Inputs
+	sources []ruleSourceInputState
+	data    []ruleDataInputState
+}
+
+func (v ruleSetInputView) inputFingerprint() string {
+	return assemble.Fingerprint(v.inputs)
+}
+
+// stateFingerprint tracks only metadata that changes RuleSet readiness or
+// annotation semantics. It lets Engine and Publication cache hits avoid
+// fetching payloads while still noticing status/annotation-only updates.
+func (v ruleSetInputView) stateFingerprint() string {
+	sources := v.sources
+	if len(sources) == 0 {
+		sources = nil
+	}
+	data := v.data
+	if len(data) == 0 {
+		data = nil
+	}
+	raw, err := json.Marshal(struct {
+		Sources []ruleSourceInputState `json:"sources"`
+		Data    []ruleDataInputState   `json:"data"`
+	}{Sources: sources, Data: data})
+	if err != nil {
+		panic(fmt.Sprintf("controller: marshal RuleSet input state: %v", err))
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (v ruleSetInputView) sameState(other ruleSetInputView) bool {
+	return v.inputFingerprint() == other.inputFingerprint() &&
+		v.stateFingerprint() == other.stateFingerprint()
+}
+
+func ruleSourceInputStateFor(source *wafv1alpha1.RuleSource) ruleSourceInputState {
+	return ruleSourceInputState{
+		Name:           source.Name,
+		UID:            source.UID,
+		Generation:     source.Generation,
+		SkipValidation: source.Annotations[wafv1alpha1.AnnotationSkipValidation],
+		Ready:          statusConditionState(source.Status.Conditions, conditionReady),
+		Degraded:       statusConditionState(source.Status.Conditions, conditionDegraded),
+	}
+}
+
+func ruleDataInputStateFor(data *wafv1alpha1.RuleData) ruleDataInputState {
+	return ruleDataInputState{
+		Name:       data.Name,
+		UID:        data.UID,
+		Generation: data.Generation,
+	}
+}
+
+func requireRuleSourceContent(source *wafv1alpha1.RuleSource) error {
+	if source.Spec.Rules == "" {
+		return fmt.Errorf("%w: RuleSource %s has no rule text; the APIReader must bypass the payload-pruned cache", errRuleInputContentUnavailable, source.Name)
+	}
+	return nil
+}
+
+func requireRuleDataContent(data *wafv1alpha1.RuleData) error {
+	if len(data.Spec.Files) == 0 {
+		return fmt.Errorf("%w: RuleData %s has no data files; the APIReader must bypass the payload-pruned cache", errRuleInputContentUnavailable, data.Name)
+	}
+	return nil
+}
+
+func loadRuleSourceInput(
+	ctx context.Context,
+	reader client.Reader,
+	namespace, name string,
+	includeContent bool,
+) (assemble.SourceInput, ruleSourceInputState, error) {
+	var source wafv1alpha1.RuleSource
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &source); err != nil {
+		return assemble.SourceInput{}, ruleSourceInputState{}, fmt.Errorf("get RuleSource %s: %w", name, err)
+	}
+	if includeContent {
+		if err := requireRuleSourceContent(&source); err != nil {
+			return assemble.SourceInput{}, ruleSourceInputState{}, err
+		}
+	}
+	input := assemble.SourceInput{
+		Name:       source.Name,
+		UID:        source.UID,
+		Generation: source.Generation,
+	}
+	if includeContent {
+		input.Rules = source.Spec.Rules
+	}
+	return input, ruleSourceInputStateFor(&source), nil
+}
+
+func loadRuleDataInput(
+	ctx context.Context,
+	reader client.Reader,
+	namespace, name string,
+	includeContent bool,
+) (assemble.DataInput, ruleDataInputState, error) {
+	var data wafv1alpha1.RuleData
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &data); err != nil {
+		return assemble.DataInput{}, ruleDataInputState{}, fmt.Errorf("get RuleData %s: %w", name, err)
+	}
+	if includeContent {
+		if err := requireRuleDataContent(&data); err != nil {
+			return assemble.DataInput{}, ruleDataInputState{}, err
+		}
+	}
+	input := assemble.DataInput{
+		Name:       data.Name,
+		UID:        data.UID,
+		Generation: data.Generation,
+	}
+	if includeContent {
+		input.Files = data.Spec.Files
+	}
+	return input, ruleDataInputStateFor(&data), nil
+}
+
+func statusConditionState(conditions []metav1.Condition, conditionType string) *inputConditionState {
+	condition := apimeta.FindStatusCondition(conditions, conditionType)
+	if condition == nil {
+		return nil
+	}
+	return &inputConditionState{
+		Status:             condition.Status,
+		Reason:             condition.Reason,
+		ObservedGeneration: condition.ObservedGeneration,
+	}
+}
+
+func sameRuleSourceInputState(a, b *wafv1alpha1.RuleSource) bool {
+	return ruleSourceInputStateFor(a).sameState(ruleSourceInputStateFor(b))
+}
+
+func (s ruleSourceInputState) sameState(other ruleSourceInputState) bool {
+	return s.Name == other.Name &&
+		s.UID == other.UID &&
+		s.Generation == other.Generation &&
+		s.SkipValidation == other.SkipValidation &&
+		apiequality.Semantic.DeepEqual(s.Ready, other.Ready) &&
+		apiequality.Semantic.DeepEqual(s.Degraded, other.Degraded)
+}
+
+func sameRuleDataInputState(a, b *wafv1alpha1.RuleData) bool {
+	return ruleDataInputStateFor(a).sameState(ruleDataInputStateFor(b))
+}
+
+func (s ruleDataInputState) sameState(other ruleDataInputState) bool {
+	return s.Name == other.Name &&
+		s.UID == other.UID &&
+		s.Generation == other.Generation
+}
+
+func loadConsistentRuleSourceFromCache(
+	ctx context.Context,
+	apiReader client.Reader,
+	cached *wafv1alpha1.RuleSource,
+) (wafv1alpha1.RuleSource, error) {
+	name := cached.Name
+	var live wafv1alpha1.RuleSource
+	liveErr := apiReader.Get(ctx, types.NamespacedName{Namespace: cached.Namespace, Name: name}, &live)
+	if liveErr != nil && !apierrors.IsNotFound(liveErr) {
+		return wafv1alpha1.RuleSource{}, fmt.Errorf("get live RuleSource %s: %w", name, liveErr)
+	}
+	if liveErr != nil || !sameRuleSourceInputState(cached, &live) {
+		return wafv1alpha1.RuleSource{}, fmt.Errorf("%w: RuleSource %s cache and API views differ", errRuleSetInputsChanged, name)
+	}
+	if err := requireRuleSourceContent(&live); err != nil {
+		return wafv1alpha1.RuleSource{}, err
+	}
+	return live, nil
+}
+
+func loadConsistentRuleData(
+	ctx context.Context,
+	cacheReader, apiReader client.Reader,
+	namespace, name string,
+) (wafv1alpha1.RuleData, error) {
+	var cached wafv1alpha1.RuleData
+	cacheErr := cacheReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &cached)
+	if cacheErr != nil && !apierrors.IsNotFound(cacheErr) {
+		return wafv1alpha1.RuleData{}, fmt.Errorf("get cached RuleData %s: %w", name, cacheErr)
+	}
+	if apierrors.IsNotFound(cacheErr) {
+		var live wafv1alpha1.RuleData
+		if err := apiReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &live); err != nil {
+			if apierrors.IsNotFound(err) {
+				return wafv1alpha1.RuleData{}, fmt.Errorf("get RuleData %s: %w", name, err)
+			}
+			return wafv1alpha1.RuleData{}, fmt.Errorf("get live RuleData %s: %w", name, err)
+		}
+		return wafv1alpha1.RuleData{}, fmt.Errorf("%w: RuleData %s cache and API views differ", errRuleSetInputsChanged, name)
+	}
+	return loadConsistentRuleDataFromCache(ctx, apiReader, &cached)
+}
+
+func loadConsistentRuleDataFromCache(
+	ctx context.Context,
+	apiReader client.Reader,
+	cached *wafv1alpha1.RuleData,
+) (wafv1alpha1.RuleData, error) {
+	name := cached.Name
+	var live wafv1alpha1.RuleData
+	if err := apiReader.Get(ctx, types.NamespacedName{Namespace: cached.Namespace, Name: name}, &live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return wafv1alpha1.RuleData{}, fmt.Errorf("get RuleData %s: %w", name, err)
+		}
+		return wafv1alpha1.RuleData{}, fmt.Errorf("get live RuleData %s: %w", name, err)
+	}
+	if !sameRuleDataInputState(cached, &live) {
+		return wafv1alpha1.RuleData{}, fmt.Errorf("%w: RuleData %s cache and API views differ", errRuleSetInputsChanged, name)
+	}
+	if err := requireRuleDataContent(&live); err != nil {
+		return wafv1alpha1.RuleData{}, err
+	}
+	return live, nil
+}
+
+// loadRuleSetInputView resolves the ordered input identities and relevant
+// metadata. includeContent is true only on paths that assemble or reconstruct
+// accepted content; metadata-only callers must not retain informer payloads.
+func loadRuleSetInputView(
+	ctx context.Context,
+	reader client.Reader,
+	ruleset *wafv1alpha1.RuleSet,
+	includeContent bool,
+) (ruleSetInputView, error) {
+	view := ruleSetInputView{
+		inputs: assemble.Inputs{
+			RuleSetUID:       ruleset.UID,
+			RuleSetName:      ruleset.Name,
+			Namespace:        ruleset.Namespace,
+			EmptyRulesPolicy: assemble.EmptyRulesPolicy(ruleset.Spec.EmptyRulesPolicy),
+		},
+		sources: make([]ruleSourceInputState, 0, len(ruleset.Spec.Sources)),
+		data:    make([]ruleDataInputState, 0, len(ruleset.Spec.Data)),
 	}
 
 	for _, ref := range ruleset.Spec.Sources {
-		var source wafv1alpha1.RuleSource
-		if err := reader.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ref.Name}, &source); err != nil {
-			return assemble.Inputs{}, fmt.Errorf("get RuleSource %s: %w", ref.Name, err)
+		input, state, err := loadRuleSourceInput(ctx, reader, ruleset.Namespace, ref.Name, includeContent)
+		if err != nil {
+			return ruleSetInputView{}, err
 		}
-		inputs.Sources = append(inputs.Sources, assemble.SourceInput{
-			Name:       source.Name,
-			UID:        source.UID,
-			Generation: source.Generation,
-			Rules:      source.Spec.Rules,
-		})
+		view.inputs.Sources = append(view.inputs.Sources, input)
+		view.sources = append(view.sources, state)
 	}
 
 	for _, ref := range ruleset.Spec.Data {
-		var data wafv1alpha1.RuleData
-		if err := reader.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ref.Name}, &data); err != nil {
-			return assemble.Inputs{}, fmt.Errorf("get RuleData %s: %w", ref.Name, err)
+		input, state, err := loadRuleDataInput(ctx, reader, ruleset.Namespace, ref.Name, includeContent)
+		if err != nil {
+			return ruleSetInputView{}, err
 		}
-		inputs.Data = append(inputs.Data, assemble.DataInput{
-			Name:       data.Name,
-			UID:        data.UID,
-			Generation: data.Generation,
-			Files:      data.Spec.Files,
-		})
+		view.inputs.Data = append(view.inputs.Data, input)
+		view.data = append(view.data, state)
 	}
 
-	return inputs, nil
+	return view, nil
 }
 
 // engineInputsChanged reports whether the Engine, its RuleSet, or any resolved
 // RuleSet input changed after they were read. A changed read must never be
 // accepted as if it were one consistent configuration.
-func (r *EngineReconciler) engineInputsChanged(ctx context.Context, engine *wafv1alpha1.Engine, ruleset *wafv1alpha1.RuleSet, inputs assemble.Inputs) (bool, error) {
+func (r *EngineReconciler) engineInputsChanged(ctx context.Context, engine *wafv1alpha1.Engine, ruleset *wafv1alpha1.RuleSet, inputs ruleSetInputView) (bool, error) {
 	var currentEngine wafv1alpha1.Engine
 	if err := r.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}, &currentEngine); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -100,37 +383,107 @@ func (r *EngineReconciler) engineInputsChanged(ctx context.Context, engine *wafv
 		}
 		return false, err
 	}
-	if currentRuleSet.UID != ruleset.UID || currentRuleSet.Generation != ruleset.Generation {
+	if !sameRuleSetAcceptanceView(ruleset, &currentRuleSet) {
 		return true, nil
 	}
 
-	for _, input := range inputs.Sources {
-		var source wafv1alpha1.RuleSource
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &source); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if source.UID != input.UID || source.Generation != input.Generation {
+	currentInputs, err := loadRuleSetInputView(ctx, r.Client, &currentRuleSet, false)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
+		return false, err
 	}
 
-	for _, input := range inputs.Data {
-		var data wafv1alpha1.RuleData
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &data); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if data.UID != input.UID || data.Generation != input.Generation {
+	return !inputs.sameState(currentInputs), nil
+}
+
+// engineInputsChangedLive rechecks Engine and RuleSet acceptance through the
+// direct API reader after a render-cache miss. Input content was already
+// identity-checked against the live read; the cache-only recheck catches updates
+// observed while rendering without fetching input payloads a second time.
+func (r *EngineReconciler) engineInputsChangedLive(
+	ctx context.Context,
+	engine *wafv1alpha1.Engine,
+	ruleset *wafv1alpha1.RuleSet,
+	inputs ruleSetInputView,
+) (bool, error) {
+	changed, err := r.engineInputsChanged(ctx, engine, ruleset, inputs)
+	if err != nil || changed {
+		return changed, err
+	}
+
+	reader := r.apiReader()
+	var currentEngine wafv1alpha1.Engine
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}, &currentEngine); err != nil {
+		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
+		return false, err
+	}
+	if currentEngine.UID != engine.UID || currentEngine.Generation != engine.Generation {
+		return true, nil
+	}
+
+	var currentRuleSet wafv1alpha1.RuleSet
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &currentRuleSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if !sameRuleSetAcceptanceView(ruleset, &currentRuleSet) {
+		return true, nil
 	}
 
 	return false, nil
+}
+
+func sameRuleSetAcceptanceView(a, b *wafv1alpha1.RuleSet) bool {
+	return a.UID == b.UID &&
+		a.Generation == b.Generation &&
+		a.Annotations[wafv1alpha1.AnnotationSkipUnsupportedRulesCheck] == b.Annotations[wafv1alpha1.AnnotationSkipUnsupportedRulesCheck] &&
+		apiequality.Semantic.DeepEqual(a.Status.AcceptedContent, b.Status.AcceptedContent) &&
+		apiequality.Semantic.DeepEqual(
+			apimeta.FindStatusCondition(a.Status.Conditions, conditionDegraded),
+			apimeta.FindStatusCondition(b.Status.Conditions, conditionDegraded),
+		)
+}
+
+func (r *RuleSetReconciler) ruleSetInputsChanged(
+	ctx context.Context,
+	ruleset *wafv1alpha1.RuleSet,
+	inputs ruleSetInputView,
+) (bool, error) {
+	var cachedRuleSet, liveRuleSet wafv1alpha1.RuleSet
+	if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &cachedRuleSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if err := apiReaderOrClient(r.APIReader, r.Client).Get(
+		ctx,
+		types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name},
+		&liveRuleSet,
+	); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if !sameRuleSetAcceptanceView(ruleset, &cachedRuleSet) || !sameRuleSetAcceptanceView(ruleset, &liveRuleSet) {
+		return true, nil
+	}
+
+	cachedInputs, err := loadRuleSetInputView(ctx, r.Client, &cachedRuleSet, false)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return !inputs.sameState(cachedInputs), nil
 }
 
 // -----------------------------------------------------------------------------
@@ -355,6 +708,91 @@ func findDuplicateNames[T any](items []T, name func(T) string) []string {
 // RuleSetReconciler - Data Loading
 // -----------------------------------------------------------------------------
 
+func (r *RuleSetReconciler) ruleDataLoadFailure(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+	name string,
+	err error,
+) (bool, error) {
+	if errors.Is(err, errRuleSetInputsChanged) {
+		return false, err
+	}
+	if apierrors.IsNotFound(err) {
+		logInfo(log, req, "RuleSet", "Referenced RuleData not found; waiting for it to appear", "ruleDataName", name)
+		r.Metrics.ForgetRuleData(ruleset.Namespace, name)
+		msg := fmt.Sprintf("Referenced RuleData %s does not exist", name)
+		return true, patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataNotFound", msg)
+	}
+
+	logError(log, req, "RuleSet", err, "Failed to get RuleData", "ruleDataName", name)
+	msg := fmt.Sprintf("Failed to access RuleData %s: %v", name, err)
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataAccessError", msg); patchErr != nil {
+		return true, patchErr
+	}
+	return true, err
+}
+
+// reconcilePendingRuleData keeps RuleData status and metrics current without
+// reading its pruned content while a RuleSource is still being validated.
+// A cache miss remains a wait state until the informer catches up.
+func (r *RuleSetReconciler) reconcilePendingRuleData(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+) (bool, error) {
+	apiReader := apiReaderOrClient(r.APIReader, r.Client)
+	for _, ref := range ruleset.Spec.Data {
+		var cached wafv1alpha1.RuleData
+		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ref.Name}, &cached); err != nil {
+			if apierrors.IsNotFound(err) {
+				var live wafv1alpha1.RuleData
+				if liveErr := apiReader.Get(
+					ctx,
+					types.NamespacedName{Namespace: ruleset.Namespace, Name: ref.Name},
+					&live,
+				); liveErr != nil {
+					done, loadErr := r.ruleDataLoadFailure(ctx, log, req, ruleset, ref.Name, liveErr)
+					return done, loadErr
+				}
+				continue
+			}
+			return r.ruleDataLoadFailure(ctx, log, req, ruleset, ref.Name, err)
+		}
+
+		rd := cached
+		if !isConditionCurrent(cached.Status.Conditions, conditionReady, "Loaded", cached.Generation) {
+			var err error
+			rd, err = loadConsistentRuleDataFromCache(ctx, apiReader, &cached)
+			if err != nil {
+				done, loadErr := r.ruleDataLoadFailure(ctx, log, req, ruleset, ref.Name, err)
+				return done, loadErr
+			}
+			rdReq := ctrl.Request{NamespacedName: types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace}}
+			if err := patchReady(
+				ctx,
+				r.Status(),
+				r.Recorder,
+				log,
+				rdReq,
+				"RuleData",
+				&rd,
+				&rd.Status.Conditions,
+				rd.Generation,
+				"Loaded",
+				"Data loaded successfully",
+				client.MergeFromWithOptimisticLock{},
+			); err != nil {
+				return true, err
+			}
+		}
+		r.Metrics.RecordRuleData(&rd)
+	}
+	return false, nil
+}
+
 // loadData fetches all RuleData objects referenced by the RuleSet and returns
 // them in spec order. merge/validation is performed by assemble.Assemble.
 func (r *RuleSetReconciler) loadData(
@@ -362,41 +800,39 @@ func (r *RuleSetReconciler) loadData(
 	log logr.Logger,
 	req ctrl.Request,
 	ruleset *wafv1alpha1.RuleSet,
-) ([]assemble.DataInput, bool, error) {
+) ([]assemble.DataInput, []ruleDataInputState, bool, error) {
 	if len(ruleset.Spec.Data) == 0 {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 
 	logInfo(log, req, "RuleSet", "Loading data", "dataCount", len(ruleset.Spec.Data))
 
 	dataInputs := make([]assemble.DataInput, 0, len(ruleset.Spec.Data))
+	dataStates := make([]ruleDataInputState, 0, len(ruleset.Spec.Data))
 	for _, ref := range ruleset.Spec.Data {
-		var rd wafv1alpha1.RuleData
-		if err := r.Get(ctx, types.NamespacedName{
-			Name:      ref.Name,
-			Namespace: ruleset.Namespace,
-		}, &rd); err != nil {
-			if apierrors.IsNotFound(err) {
-				logInfo(log, req, "RuleSet", "Referenced RuleData not found; waiting for it to appear", "ruleDataName", ref.Name)
-				r.Metrics.ForgetRuleData(ruleset.Namespace, ref.Name)
-				msg := fmt.Sprintf("Referenced RuleData %s does not exist", ref.Name)
-				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataNotFound", msg); patchErr != nil {
-					return nil, true, patchErr
-				}
-				return nil, true, nil
-			}
-			logError(log, req, "RuleSet", err, "Failed to get RuleData", "ruleDataName", ref.Name)
-			msg := fmt.Sprintf("Failed to access RuleData %s: %v", ref.Name, err)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataAccessError", msg); patchErr != nil {
-				return nil, true, patchErr
-			}
-			return nil, true, err
+		rd, err := loadConsistentRuleData(ctx, r.Client, apiReaderOrClient(r.APIReader, r.Client), ruleset.Namespace, ref.Name)
+		if err != nil {
+			done, loadErr := r.ruleDataLoadFailure(ctx, log, req, ruleset, ref.Name, err)
+			return nil, nil, done, loadErr
 		}
 
 		if !isConditionCurrent(rd.Status.Conditions, conditionReady, "Loaded", rd.Generation) {
 			rdReq := ctrl.Request{NamespacedName: types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace}}
-			if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, rdReq, "RuleData", &rd, &rd.Status.Conditions, rd.Generation, "Loaded", "Data loaded successfully"); patchErr != nil {
-				return nil, true, patchErr
+			if patchErr := patchReady(
+				ctx,
+				r.Status(),
+				r.Recorder,
+				log,
+				rdReq,
+				"RuleData",
+				&rd,
+				&rd.Status.Conditions,
+				rd.Generation,
+				"Loaded",
+				"Data loaded successfully",
+				client.MergeFromWithOptimisticLock{},
+			); patchErr != nil {
+				return nil, nil, true, patchErr
 			}
 		}
 		r.Metrics.RecordRuleData(&rd)
@@ -407,64 +843,317 @@ func (r *RuleSetReconciler) loadData(
 			Generation: rd.Generation,
 			Files:      rd.Spec.Files,
 		})
+		dataStates = append(dataStates, ruleDataInputStateFor(&rd))
 	}
 
-	return dataInputs, false, nil
+	return dataInputs, dataStates, false, nil
 }
 
 // -----------------------------------------------------------------------------
 // RuleSetReconciler - Source Loading
 // -----------------------------------------------------------------------------
 
-// loadSources fetches all RuleSource objects referenced by the RuleSet and
-// returns them in spec order. Per-source Coraza validation and RuleSource
-// status are owned by RuleSourceReconciler; this function gates on RuleSource
-// status and returns a requeue interval while sources are not ready.
+func (r *RuleSetReconciler) ruleSourceLoadFailure(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+	name string,
+	err error,
+) (bool, error) {
+	if errors.Is(err, errRuleSetInputsChanged) {
+		return false, err
+	}
+	if apierrors.IsNotFound(err) {
+		logInfo(log, req, "RuleSet", "Referenced RuleSource not found; waiting for it to appear", "ruleSourceName", name)
+		msg := fmt.Sprintf("Referenced RuleSource %s does not exist", name)
+		return true, patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceNotFound", msg)
+	}
+
+	logError(log, req, "RuleSet", err, "Failed to get RuleSource", "ruleSourceName", name)
+	msg := fmt.Sprintf("Failed to access RuleSource %s: %v", name, err)
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceAccessError", msg); patchErr != nil {
+		return true, patchErr
+	}
+	return true, err
+}
+
+func (r *RuleSetReconciler) referencedRuleSourceInvalid(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+	name string,
+) error {
+	msg := fmt.Sprintf("Referenced RuleSource %s has invalid rules (see RuleSource status for details)", name)
+	return patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "ReferencedRuleSourceInvalid", msg)
+}
+
+func (r *RuleSetReconciler) getCachedRuleSource(
+	ctx context.Context,
+	ruleset *wafv1alpha1.RuleSet,
+	name string,
+) (wafv1alpha1.RuleSource, error) {
+	var source wafv1alpha1.RuleSource
+	key := types.NamespacedName{Namespace: ruleset.Namespace, Name: name}
+	if err := r.Get(ctx, key, &source); err == nil {
+		return source, nil
+	} else if !apierrors.IsNotFound(err) {
+		return wafv1alpha1.RuleSource{}, err
+	}
+
+	var live wafv1alpha1.RuleSource
+	if err := apiReaderOrClient(r.APIReader, r.Client).Get(ctx, key, &live); err != nil {
+		return wafv1alpha1.RuleSource{}, err
+	}
+	return wafv1alpha1.RuleSource{}, errRuleSetInputsChanged
+}
+
+// checkCachedRuleSourceStatuses gates payload reads on informer-visible validation
+// status and returns source metadata in RuleSet spec order.
+func (r *RuleSetReconciler) checkCachedRuleSourceStatuses(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+) ([]wafv1alpha1.RuleSource, []string, bool, error) {
+	cachedSources := make([]wafv1alpha1.RuleSource, 0, len(ruleset.Spec.Sources))
+	var pendingSources []string
+
+	for _, ref := range ruleset.Spec.Sources {
+		source, err := r.getCachedRuleSource(ctx, ruleset, ref.Name)
+		if err != nil {
+			done, loadErr := r.ruleSourceLoadFailure(ctx, log, req, ruleset, ref.Name, err)
+			return nil, nil, done, loadErr
+		}
+
+		if ruleSourceInvalidForGeneration(source.Status.Conditions, source.Generation) {
+			if err := r.referencedRuleSourceInvalid(ctx, log, req, ruleset, source.Name); err != nil {
+				return nil, nil, true, err
+			}
+			return nil, nil, true, nil
+		}
+
+		skipFragmentValidation := source.Annotations[wafv1alpha1.AnnotationSkipValidation] == "false"
+		if !ruleSourceValidatedForGeneration(source.Status.Conditions, source.Generation, skipFragmentValidation) {
+			pendingSources = append(pendingSources, ref.Name)
+		}
+		cachedSources = append(cachedSources, source)
+	}
+	return cachedSources, pendingSources, false, nil
+}
+
+func (r *RuleSetReconciler) cachedAcceptedRuleSetInputView(
+	ctx context.Context,
+	ruleset *wafv1alpha1.RuleSet,
+	cachedSources []wafv1alpha1.RuleSource,
+) (ruleSetInputView, []wafv1alpha1.RuleData, bool) {
+	// This skips payload GETs only. prepareRuleSetInputs still assembles content
+	// and runs the current delivery and gateway-parity guards.
+	accepted := ruleset.Status.AcceptedContent
+	if r.inputCache == nil ||
+		accepted == nil ||
+		accepted.ObservedGeneration != ruleset.Generation ||
+		accepted.ContentHash == "" ||
+		!isConditionCurrent(ruleset.Status.Conditions, conditionReady, ruleSetReadyReasonRulesAccepted, ruleset.Generation) {
+		return ruleSetInputView{}, nil, false
+	}
+
+	return r.cachedRuleSetInputView(ctx, ruleset, cachedSources, true)
+}
+
+func (r *RuleSetReconciler) cachedRuleSetInputView(
+	ctx context.Context,
+	ruleset *wafv1alpha1.RuleSet,
+	cachedSources []wafv1alpha1.RuleSource,
+	requireRuleDataLoaded bool,
+) (ruleSetInputView, []wafv1alpha1.RuleData, bool) {
+	view := ruleSetInputView{
+		inputs: assemble.Inputs{
+			RuleSetUID:       ruleset.UID,
+			RuleSetName:      ruleset.Name,
+			Namespace:        ruleset.Namespace,
+			EmptyRulesPolicy: assemble.EmptyRulesPolicy(ruleset.Spec.EmptyRulesPolicy),
+			Sources:          make([]assemble.SourceInput, 0, len(cachedSources)),
+			Data:             make([]assemble.DataInput, 0, len(ruleset.Spec.Data)),
+		},
+		sources: make([]ruleSourceInputState, 0, len(cachedSources)),
+		data:    make([]ruleDataInputState, 0, len(ruleset.Spec.Data)),
+	}
+	for i := range cachedSources {
+		source := &cachedSources[i]
+		view.inputs.Sources = append(view.inputs.Sources, assemble.SourceInput{
+			Name:       source.Name,
+			UID:        source.UID,
+			Generation: source.Generation,
+		})
+		view.sources = append(view.sources, ruleSourceInputStateFor(source))
+	}
+
+	data := make([]wafv1alpha1.RuleData, 0, len(ruleset.Spec.Data))
+	for _, ref := range ruleset.Spec.Data {
+		var rd wafv1alpha1.RuleData
+		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ref.Name}, &rd); err != nil {
+			return ruleSetInputView{}, nil, false
+		}
+		if requireRuleDataLoaded && !isConditionCurrent(rd.Status.Conditions, conditionReady, "Loaded", rd.Generation) {
+			return ruleSetInputView{}, nil, false
+		}
+		view.inputs.Data = append(view.inputs.Data, assemble.DataInput{
+			Name:       rd.Name,
+			UID:        rd.UID,
+			Generation: rd.Generation,
+		})
+		view.data = append(view.data, ruleDataInputStateFor(&rd))
+		data = append(data, rd)
+	}
+	return view, data, true
+}
+
+func (r *RuleSetReconciler) loadFullRuleSetInputView(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+	cachedSources []wafv1alpha1.RuleSource,
+) (*ruleSetInputView, ctrl.Result, error) {
+	sourceInputs, sourceStates, done, err := r.loadSources(ctx, log, req, ruleset, cachedSources)
+	if errors.Is(err, errRuleSetInputsChanged) {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+	}
+	if err != nil {
+		return nil, ctrl.Result{}, err
+	}
+	if done {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{}, nil
+	}
+
+	logDebug(log, req, "RuleSet", "Loading RuleData objects")
+	dataInputs, dataStates, done, err := r.loadData(ctx, log, req, ruleset)
+	if errors.Is(err, errRuleSetInputsChanged) {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+	}
+	if done {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{}, err
+	}
+	if err != nil {
+		return nil, ctrl.Result{}, err
+	}
+
+	return &ruleSetInputView{
+		inputs: assemble.Inputs{
+			RuleSetUID:       ruleset.UID,
+			RuleSetName:      ruleset.Name,
+			Namespace:        ruleset.Namespace,
+			EmptyRulesPolicy: assemble.EmptyRulesPolicy(ruleset.Spec.EmptyRulesPolicy),
+			Sources:          sourceInputs,
+			Data:             dataInputs,
+		},
+		sources: sourceStates,
+		data:    dataStates,
+	}, ctrl.Result{}, nil
+}
+
+func (r *RuleSetReconciler) resolveRuleSetInputView(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	ruleset *wafv1alpha1.RuleSet,
+) (*ruleSetInputView, ctrl.Result, error) {
+	cachedSources, pendingSources, done, err := r.checkCachedRuleSourceStatuses(ctx, log, req, ruleset)
+	if errors.Is(err, errRuleSetInputsChanged) {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+	}
+	if err != nil {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{}, err
+	}
+	if done {
+		r.inputCache.invalidate(req.NamespacedName)
+		return nil, ctrl.Result{}, nil
+	}
+	if len(pendingSources) > 0 {
+		dataDone, dataErr := r.reconcilePendingRuleData(ctx, log, req, ruleset)
+		if errors.Is(dataErr, errRuleSetInputsChanged) {
+			r.inputCache.invalidate(req.NamespacedName)
+			return nil, ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+		}
+		if dataDone || dataErr != nil {
+			r.inputCache.invalidate(req.NamespacedName)
+			return nil, ctrl.Result{}, dataErr
+		}
+		if r.inputCache != nil {
+			if view, _, ok := r.cachedRuleSetInputView(ctx, ruleset, cachedSources, false); ok {
+				r.inputCache.invalidateStaleInputs(ruleset, view)
+			}
+		}
+		msg := fmt.Sprintf("Waiting for RuleSource validation: %s", strings.Join(pendingSources, ", "))
+		if err := r.patchRuleSetAwaitingRuleSources(ctx, log, req, ruleset, msg); err != nil {
+			return nil, ctrl.Result{}, err
+		}
+		return nil, ctrl.Result{RequeueAfter: ruleSourceValidationRequeue}, nil
+	}
+
+	r.inputCache.clearPendingState(req.NamespacedName)
+	if metadataView, data, ok := r.cachedAcceptedRuleSetInputView(ctx, ruleset, cachedSources); ok {
+		if view, hit := r.inputCache.get(ruleset, metadataView, ruleset.Status.AcceptedContent.ContentHash); hit {
+			for i := range data {
+				r.Metrics.RecordRuleData(&data[i])
+			}
+			return &view, ctrl.Result{}, nil
+		}
+	}
+
+	return r.loadFullRuleSetInputView(ctx, log, req, ruleset, cachedSources)
+}
+
+func (r *RuleSetReconciler) rememberAcceptedRuleSetInputs(
+	ctx context.Context,
+	ruleset *wafv1alpha1.RuleSet,
+	view ruleSetInputView,
+	contentHash string,
+) {
+	if r.inputCache == nil ||
+		!isConditionCurrent(ruleset.Status.Conditions, conditionReady, ruleSetReadyReasonRulesAccepted, ruleset.Generation) ||
+		!isRuleSetContentAccepted(ruleset, contentHash) {
+		return
+	}
+	r.inputCache.remember(ctx, ruleset, view, contentHash)
+}
+
+// loadSources fetches full RuleSource content for inputs already passed through
+// checkCachedRuleSourceStatuses and returns it in spec order.
 func (r *RuleSetReconciler) loadSources(
 	ctx context.Context,
 	log logr.Logger,
 	req ctrl.Request,
 	ruleset *wafv1alpha1.RuleSet,
-) (sources []assemble.SourceInput, done bool, requeueAfter time.Duration, err error) {
+	cachedSources []wafv1alpha1.RuleSource,
+) (sources []assemble.SourceInput, states []ruleSourceInputState, done bool, err error) {
 	logInfo(log, req, "RuleSet", "Loading sources", "sourceCount", len(ruleset.Spec.Sources))
 
-	sources = make([]assemble.SourceInput, 0, len(ruleset.Spec.Sources))
-	var pendingSources []string
-
-	for _, src := range ruleset.Spec.Sources {
-		var rs wafv1alpha1.RuleSource
-		if err := r.Get(ctx, types.NamespacedName{
-			Name:      src.Name,
-			Namespace: ruleset.Namespace,
-		}, &rs); err != nil {
-			if apierrors.IsNotFound(err) {
-				logInfo(log, req, "RuleSet", "Referenced RuleSource not found; waiting for it to appear", "ruleSourceName", src.Name)
-				msg := fmt.Sprintf("Referenced RuleSource %s does not exist", src.Name)
-				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceNotFound", msg); patchErr != nil {
-					return nil, true, 0, patchErr
-				}
-				return nil, true, 0, nil
-			}
-			logError(log, req, "RuleSet", err, "Failed to get RuleSource", "ruleSourceName", src.Name)
-			msg := fmt.Sprintf("Failed to access RuleSource %s: %v", src.Name, err)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceAccessError", msg); patchErr != nil {
-				return nil, true, 0, patchErr
-			}
-			return nil, true, 0, err
+	sources = make([]assemble.SourceInput, 0, len(cachedSources))
+	states = make([]ruleSourceInputState, 0, len(cachedSources))
+	apiReader := apiReaderOrClient(r.APIReader, r.Client)
+	for _, cached := range cachedSources {
+		rs, err := loadConsistentRuleSourceFromCache(ctx, apiReader, &cached)
+		if err != nil {
+			done, loadErr := r.ruleSourceLoadFailure(ctx, log, req, ruleset, cached.Name, err)
+			return nil, nil, done, loadErr
 		}
 
-		skipFragmentValidation := rs.Annotations[wafv1alpha1.AnnotationSkipValidation] == "false"
-
+		// The live read must preserve the preflight's gating decision; the
+		// consistency helper compares status and annotation state as well as identity.
 		if ruleSourceInvalidForGeneration(rs.Status.Conditions, rs.Generation) {
-			msg := fmt.Sprintf("Referenced RuleSource %s has invalid rules (see RuleSource status for details)", rs.Name)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "ReferencedRuleSourceInvalid", msg); patchErr != nil {
-				return nil, true, 0, patchErr
+			if err := r.referencedRuleSourceInvalid(ctx, log, req, ruleset, rs.Name); err != nil {
+				return nil, nil, true, err
 			}
-			return nil, true, 0, nil
-		}
-
-		if !ruleSourceValidatedForGeneration(rs.Status.Conditions, rs.Generation, skipFragmentValidation) {
-			pendingSources = append(pendingSources, src.Name)
+			return nil, nil, true, nil
 		}
 
 		sources = append(sources, assemble.SourceInput{
@@ -473,15 +1162,8 @@ func (r *RuleSetReconciler) loadSources(
 			Generation: rs.Generation,
 			Rules:      rs.Spec.Rules,
 		})
+		states = append(states, ruleSourceInputStateFor(&rs))
 	}
 
-	if len(pendingSources) > 0 {
-		msg := fmt.Sprintf("Waiting for RuleSource validation: %s", strings.Join(pendingSources, ", "))
-		if patchErr := r.patchRuleSetAwaitingRuleSources(ctx, log, req, ruleset, msg); patchErr != nil {
-			return nil, true, 0, patchErr
-		}
-		return nil, true, ruleSourceValidationRequeue, nil
-	}
-
-	return sources, false, 0, nil
+	return sources, states, false, nil
 }

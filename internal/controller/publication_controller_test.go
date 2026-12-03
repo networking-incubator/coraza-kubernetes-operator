@@ -52,6 +52,43 @@ import (
 
 const publicationRules = "SecRuleEngine On\nSecRule REQUEST_URI \"@contains attack\" \"id:1001,phase:1,deny,status:403\""
 
+func TestRuleInputConsistencyRetryAfterBacksOffAndCaps(t *testing.T) {
+	for _, test := range []struct {
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{elapsed: 0, want: time.Second},
+		{elapsed: time.Second, want: 2 * time.Second},
+		{elapsed: 3 * time.Second, want: 4 * time.Second},
+		{elapsed: 7 * time.Second, want: 8 * time.Second},
+		{elapsed: time.Hour, want: time.Minute},
+	} {
+		require.Equal(t, test.want, ruleInputConsistencyRetryAfter(test.elapsed))
+	}
+}
+
+func TestPublicationInputSkewRetryUsesJitterWithoutChangingLagAge(t *testing.T) {
+	reconciler := newPublicationReconciler(t)
+	key := types.NamespacedName{Namespace: "shop", Name: "checkout"}
+	mismatchSince := time.Unix(1, 0)
+	inputSkewSince := time.Unix(2, 0)
+	reconciler.states = map[types.NamespacedName]*publicationState{
+		key: {mismatchSince: mismatchSince, inputSkewSince: inputSkewSince},
+	}
+	reconciler.inputRetryJitter = func(delay time.Duration) time.Duration {
+		require.Equal(t, ruleInputConsistencyMaxRetry, delay)
+		return -delay / inputConsistencyRetryJitterFraction
+	}
+
+	retryAfter := reconciler.mismatchRetryAfter(key)
+	require.Equal(t, 54*time.Second, retryAfter)
+	require.NotEqual(t, ruleSourceValidationRequeue, retryAfter)
+	require.LessOrEqual(t, retryAfter, ruleInputConsistencyMaxRetry)
+	state := reconciler.states[key]
+	require.Equal(t, mismatchSince, state.mismatchSince, "retry jitter must not reset the publication-lag metric age")
+	require.Equal(t, inputSkewSince, state.inputSkewSince, "retry jitter must not reset the input-skew backoff age")
+}
+
 func newPublicationReconciler(t *testing.T) *PublicationReconciler {
 	t.Helper()
 	reconciler, _ := newPublicationReconcilerWithMetrics(t, nil)
@@ -161,7 +198,7 @@ func createPublicationRuleSource(t *testing.T, ctx context.Context, namespace, n
 	return source
 }
 
-func createPublicationEngine(t *testing.T, ctx context.Context, namespace, name, ruleSetName, gatewayName string) *wafv1alpha1.Engine {
+func createPublicationEngine(t testing.TB, ctx context.Context, namespace, name, ruleSetName, gatewayName string) *wafv1alpha1.Engine {
 	t.Helper()
 	engine := &wafv1alpha1.Engine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
@@ -186,7 +223,7 @@ func createPublicationEngine(t *testing.T, ctx context.Context, namespace, name,
 // acceptedConfigurationFor renders the currently resolvable inputs and returns
 // the accepted record a leader would have written. mutate may adjust the
 // rendering inputs before rendering.
-func acceptedConfigurationFor(t *testing.T, engine *wafv1alpha1.Engine, ruleSet *wafv1alpha1.RuleSet, content assemble.Content, mutate func(*render.EngineInput)) *wafv1alpha1.EngineAcceptedConfiguration {
+func acceptedConfigurationFor(t testing.TB, engine *wafv1alpha1.Engine, ruleSet *wafv1alpha1.RuleSet, content assemble.Content, mutate func(*render.EngineInput)) *wafv1alpha1.EngineAcceptedConfiguration {
 	t.Helper()
 
 	contentHash, err := render.RuleSetContentHash(content)
@@ -228,7 +265,7 @@ func acceptedConfigurationFor(t *testing.T, engine *wafv1alpha1.Engine, ruleSet 
 	}
 }
 
-func writeAcceptedConfiguration(t *testing.T, ctx context.Context, engine *wafv1alpha1.Engine, accepted *wafv1alpha1.EngineAcceptedConfiguration) {
+func writeAcceptedConfiguration(t testing.TB, ctx context.Context, engine *wafv1alpha1.Engine, accepted *wafv1alpha1.EngineAcceptedConfiguration) {
 	t.Helper()
 	engine.Status = &wafv1alpha1.EngineStatus{
 		Conditions: []metav1.Condition{{
@@ -400,6 +437,257 @@ func TestPublicationReconcilerMismatchKeepsPreviousSnapshot(t *testing.T) {
 	require.Equal(t, first.Version, after.Version, "a mismatch must keep the previous snapshot")
 }
 
+func TestPublicationReconcilerUsesOnlyTheFinalLiveRuleSetCheck(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	publication := newPublicationReconciler(t)
+	publication.inputCache = newRuleSetInputCache()
+	counts := &apiReaderOperationCounts{}
+	publication.APIReader = &countedAPIReader{Reader: k8sClient, counts: counts}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+
+	_, err := publication.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	ruleSetGets, engineGets := counts.acceptanceGets()
+	require.EqualValues(t, 1, ruleSetGets, "the accepted RuleSet needs one authoritative live check before Store.Replace")
+	require.EqualValues(t, 1, engineGets, "the Engine acceptance check remains before Store.Replace")
+}
+
+func TestPublicationReconcilerFinalRuleSetStatusCheckKeepsPreviousSnapshot(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	publication, request, before := publishFixtureSnapshot(t, fixture)
+	reader := &afterRuleSourceGetAPIReader{
+		Reader:    k8sClient,
+		sourceKey: client.ObjectKeyFromObject(fixture.source),
+		afterRead: func(ctx context.Context) error {
+			var ruleSet wafv1alpha1.RuleSet
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(fixture.ruleSet), &ruleSet); err != nil {
+				return err
+			}
+			ruleSet.Status.Conditions = []metav1.Condition{
+				{
+					Type:               conditionReady,
+					Status:             metav1.ConditionFalse,
+					ObservedGeneration: ruleSet.Generation,
+					Reason:             ruleSetDegradedReasonInvalidRuleSet,
+					LastTransitionTime: metav1.Now(),
+				},
+				{
+					Type:               conditionDegraded,
+					Status:             metav1.ConditionTrue,
+					ObservedGeneration: ruleSet.Generation,
+					Reason:             ruleSetDegradedReasonInvalidRuleSet,
+					LastTransitionTime: metav1.Now(),
+				},
+			}
+			return k8sClient.Status().Update(ctx, &ruleSet)
+		},
+	}
+	publication.APIReader = reader
+
+	result, err := publication.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter)
+	require.True(t, reader.mutated)
+	requireSnapshotUnchanged(t, publication, request, before)
+}
+
+func TestPublicationReconcilerFinalEngineAcceptanceCheckKeepsPreviousSnapshot(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	publication, request, before := publishFixtureSnapshot(t, fixture)
+	reader := &afterRuleSourceGetAPIReader{
+		Reader:    k8sClient,
+		sourceKey: client.ObjectKeyFromObject(fixture.source),
+		afterRead: func(ctx context.Context) error {
+			var engine wafv1alpha1.Engine
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(fixture.engine), &engine); err != nil {
+				return err
+			}
+			engine.Status.AcceptedConfiguration.RuleSetContentHash = "sha256:" + strings.Repeat("f", 64)
+			return k8sClient.Status().Update(ctx, &engine)
+		},
+	}
+	publication.APIReader = reader
+
+	result, err := publication.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter)
+	require.True(t, reader.mutated)
+	requireSnapshotUnchanged(t, publication, request, before)
+}
+
+func TestPublicationReconcilerFinalInputIdentityCheckKeepsPreviousSnapshot(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	publication, request, before := publishFixtureSnapshot(t, fixture)
+	reader := &afterRuleSourceGetAPIReader{
+		Reader:    k8sClient,
+		sourceKey: client.ObjectKeyFromObject(fixture.source),
+		afterRead: func(ctx context.Context) error {
+			var source wafv1alpha1.RuleSource
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(fixture.source), &source); err != nil {
+				return err
+			}
+			source.Spec.Rules += "\nSecRule ARGS \"@contains changed-during-publication\" \"id:1999,phase:2,deny\""
+			return k8sClient.Update(ctx, &source)
+		},
+	}
+	publication.APIReader = reader
+
+	result, err := publication.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter)
+	require.True(t, reader.mutated)
+	requireSnapshotUnchanged(t, publication, request, before)
+}
+
+func TestPublicationReconcilerFinalRuleSetUIDCheckRejectsDeleteAndRecreate(t *testing.T) {
+	fixture := newEngineNoopFixture(t, false)
+	publication, request, before := publishFixtureSnapshot(t, fixture)
+	originalUID := fixture.ruleSet.UID
+	reader := &afterRuleSourceGetAPIReader{
+		Reader:    k8sClient,
+		sourceKey: client.ObjectKeyFromObject(fixture.source),
+		afterRead: func(ctx context.Context) error {
+			var old wafv1alpha1.RuleSet
+			key := client.ObjectKeyFromObject(fixture.ruleSet)
+			if err := k8sClient.Get(ctx, key, &old); err != nil {
+				return err
+			}
+			spec := old.Spec
+			if err := k8sClient.Delete(ctx, &old); err != nil {
+				return err
+			}
+			require.Eventually(t, func() bool {
+				var current wafv1alpha1.RuleSet
+				return apierrors.IsNotFound(k8sClient.Get(ctx, key, &current))
+			}, 5*time.Second, 50*time.Millisecond)
+
+			replacement := &wafv1alpha1.RuleSet{
+				ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+				Spec:       spec,
+			}
+			if err := k8sClient.Create(ctx, replacement); err != nil {
+				return err
+			}
+			require.NotEqual(t, originalUID, replacement.UID)
+			return nil
+		},
+	}
+	publication.APIReader = reader
+
+	result, err := publication.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter)
+	require.True(t, reader.mutated)
+	requireSnapshotUnchanged(t, publication, request, before)
+}
+
+func TestPublicationReconcilerFinalEngineUIDCheckRejectsDeleteAndRecreate(t *testing.T) {
+	ctx := context.Background()
+	namespace := setupTestNamespace(t, ctx)
+	createTestGateway(t, ctx, k8sClient, "publication-engine-recreate-gateway", namespace)
+	ruleSet := createPublicationRuleSet(t, ctx, namespace, "publication-engine-recreate-rules")
+	source := createPublicationRuleSource(t, ctx, namespace, ruleSet.Name+"-source", publicationRules)
+	engine := createPublicationEngine(t, ctx, namespace, "publication-engine-recreate", ruleSet.Name, "publication-engine-recreate-gateway")
+	inputs, err := loadRuleSetInputs(ctx, k8sClient, ruleSet)
+	require.NoError(t, err)
+	content, err := assemble.Assemble(inputs)
+	require.NoError(t, err)
+	writeAcceptedConfiguration(t, ctx, engine, acceptedConfigurationFor(t, engine, ruleSet, content, nil))
+	publication := newPublicationReconciler(t)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(engine)}
+	_, err = publication.Reconcile(ctx, request)
+	require.NoError(t, err)
+	before, found := publication.Store.Get(request.NamespacedName.String())
+	require.True(t, found)
+	publication.clearState(request.NamespacedName)
+
+	originalUID := engine.UID
+	engineSpec := engine.Spec
+	reader := &afterRuleSourceGetAPIReader{
+		Reader:    k8sClient,
+		sourceKey: client.ObjectKeyFromObject(source),
+		afterRead: func(ctx context.Context) error {
+			var old wafv1alpha1.Engine
+			if err := k8sClient.Get(ctx, request.NamespacedName, &old); err != nil {
+				return err
+			}
+			if err := k8sClient.Delete(ctx, &old); err != nil {
+				return err
+			}
+			require.Eventually(t, func() bool {
+				var current wafv1alpha1.Engine
+				return apierrors.IsNotFound(k8sClient.Get(ctx, request.NamespacedName, &current))
+			}, 5*time.Second, 50*time.Millisecond)
+
+			replacement := &wafv1alpha1.Engine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: request.Namespace, Name: request.Name},
+				Spec:       engineSpec,
+			}
+			if err := k8sClient.Create(ctx, replacement); err != nil {
+				return err
+			}
+			require.NotEqual(t, originalUID, replacement.UID)
+			return nil
+		},
+	}
+	publication.APIReader = reader
+
+	result, err := publication.Reconcile(ctx, request)
+	require.NoError(t, err)
+	requireInputConsistencyRetryWithin(t, result.RequeueAfter)
+	require.True(t, reader.mutated)
+	requireSnapshotUnchanged(t, publication, request, before)
+}
+
+func publishFixtureSnapshot(
+	t *testing.T,
+	fixture *engineNoopFixture,
+) (*PublicationReconciler, ctrl.Request, *xds.Snapshot) {
+	t.Helper()
+	publication := newPublicationReconciler(t)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+	_, err := publication.Reconcile(fixture.ctx, request)
+	require.NoError(t, err)
+	before, found := publication.Store.Get(request.NamespacedName.String())
+	require.True(t, found)
+	publication.clearState(request.NamespacedName)
+	return publication, request, before
+}
+
+func requireSnapshotUnchanged(
+	t *testing.T,
+	publication *PublicationReconciler,
+	request ctrl.Request,
+	before *xds.Snapshot,
+) {
+	t.Helper()
+	after, found := publication.Store.Get(request.NamespacedName.String())
+	require.True(t, found)
+	require.Equal(t, before.Version, after.Version)
+	require.Equal(t, before.EngineUID, after.EngineUID)
+	require.Equal(t, before.RuleSetHash, after.RuleSetHash)
+}
+
+type afterRuleSourceGetAPIReader struct {
+	client.Reader
+	sourceKey types.NamespacedName
+	afterRead func(context.Context) error
+	mutated   bool
+}
+
+func (r *afterRuleSourceGetAPIReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if key == r.sourceKey && !r.mutated {
+		if err := r.afterRead(ctx); err != nil {
+			return err
+		}
+		r.mutated = true
+	}
+	return nil
+}
+
 func TestPublicationReconciler_NoOpCoalescesWithoutAssembly(t *testing.T) {
 	fixture := newEngineNoopFixture(t, false)
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
@@ -414,11 +702,16 @@ func TestPublicationReconciler_NoOpCoalescesWithoutAssembly(t *testing.T) {
 		stripRuleSourceSpec: true,
 		stripRuleDataSpec:   true,
 	}
+	apiCounts := &apiReaderOperationCounts{}
 	publication.Client = contentless
+	publication.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
 	_, err = publication.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, 1, contentless.sourceGets)
 	require.Equal(t, 1, contentless.dataGets)
+	apiSourceGets, apiDataGets := apiCounts.inputGets()
+	require.Zero(t, apiSourceGets, "a no-op must not fetch RuleSource payloads from the API")
+	require.Zero(t, apiDataGets, "a no-op must not fetch RuleData payloads from the API")
 
 	state := publication.states[request.NamespacedName]
 	require.NotNil(t, state)
@@ -456,11 +749,16 @@ func TestPublicationReconciler_RuleSourceMetadataChangeKeepsSnapshot(t *testing.
 		stripRuleSourceSpec: true,
 		stripRuleDataSpec:   true,
 	}
+	apiCounts := &apiReaderOperationCounts{}
 	publication.Client = counted
+	publication.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
 	_, err = publication.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
-	require.Equal(t, 1, counted.sourceGets, "metadata-only changes must coalesce without assembling content")
+	require.Equal(t, 1, counted.sourceGets, "metadata-only changes preserve the accepted input identity")
 	require.Equal(t, 1, counted.dataGets)
+	apiSourceGets, apiDataGets := apiCounts.inputGets()
+	require.Zero(t, apiSourceGets)
+	require.Zero(t, apiDataGets)
 
 	state := publication.states[request.NamespacedName]
 	require.NotNil(t, state)
@@ -477,11 +775,15 @@ func TestPublicationReconciler_RuleSourceMetadataChangeKeepsSnapshot(t *testing.
 		stripRuleSourceSpec: true,
 		stripRuleDataSpec:   true,
 	}
+	apiCounts.reset()
 	publication.Client = counted
 	_, err = publication.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, 1, counted.sourceGets)
 	require.Equal(t, 1, counted.dataGets)
+	apiSourceGets, apiDataGets = apiCounts.inputGets()
+	require.Zero(t, apiSourceGets)
+	require.Zero(t, apiDataGets)
 	after, found = publication.Store.Get(request.NamespacedName.String())
 	require.True(t, found)
 	require.Equal(t, before.Version, after.Version)
@@ -505,11 +807,16 @@ func TestPublicationReconcilerContentGenerationChangeReadsFullContent(t *testing
 	require.Greater(t, source.Generation, oldGeneration)
 
 	counted := &ruleSetInputTestClient{Client: k8sClient}
+	apiCounts := &apiReaderOperationCounts{}
 	publication.Client = counted
+	publication.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
 	_, err = publication.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, 1, counted.sourceGets, "an input generation change must use the already-read input")
 	require.Equal(t, 1, counted.dataGets)
+	apiSourceGets, apiDataGets := apiCounts.inputGets()
+	require.EqualValues(t, 1, apiSourceGets)
+	require.EqualValues(t, 1, apiDataGets)
 
 	after, found := publication.Store.Get(request.NamespacedName.String())
 	require.True(t, found)
@@ -533,8 +840,8 @@ func TestPublicationReconciler_RebuildsWhenLocalSnapshotIsMissing(t *testing.T) 
 	publication.Client = counted
 	_, err = publication.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
-	require.Equal(t, 1, counted.sourceGets, "a missing local snapshot must use one full-input read")
-	require.Equal(t, 1, counted.dataGets)
+	require.Equal(t, 2, counted.sourceGets, "a cold snapshot rebuild reads content and rechecks cached identity")
+	require.Equal(t, 2, counted.dataGets)
 
 	after, found := publication.Store.Get(request.NamespacedName.String())
 	require.True(t, found, "a replica with a missing local snapshot must reconstruct it")
@@ -557,8 +864,8 @@ func TestPublicationReconcilerEachReplicaReconstructsItsOwnSnapshot(t *testing.T
 	second.Client = counted
 	_, err = second.Reconcile(fixture.ctx, request)
 	require.NoError(t, err)
-	require.Equal(t, 1, counted.sourceGets, "a new replica has no local coalescing state")
-	require.Equal(t, 1, counted.dataGets)
+	require.Equal(t, 2, counted.sourceGets, "a new replica reads content and rechecks cached identity")
+	require.Equal(t, 2, counted.dataGets)
 
 	secondSnapshot, found := second.Store.Get(request.NamespacedName.String())
 	require.True(t, found)
@@ -616,20 +923,30 @@ func TestPublicationReconcilerDoesNotCoalesceAcrossInputUIDOrGenerationChanges(t
 			contentless := &ruleSetInputTestClient{Client: k8sClient}
 			test.strip(contentless)
 			publication.Client = contentless
-			_, err = publication.Reconcile(fixture.ctx, request)
-			require.NoError(t, err, "unavailable input content is a retained-snapshot wait state")
-			require.Equal(t, 1, contentless.sourceGets)
-			require.Equal(t, 1, contentless.dataGets)
+			apiCounts := &apiReaderOperationCounts{}
+			publication.APIReader = &countedAPIReader{Reader: k8sClient, counts: apiCounts}
+			result, err := publication.Reconcile(fixture.ctx, request)
+			require.NoError(t, err, "a cache identity miss must load full content from the API reader")
+			require.Zero(t, result.RequeueAfter)
+			require.Equal(t, 2, contentless.sourceGets)
+			require.Equal(t, 2, contentless.dataGets)
+			apiSourceGets, apiDataGets := apiCounts.inputGets()
+			require.EqualValues(t, 1, apiSourceGets)
+			require.EqualValues(t, 1, apiDataGets)
 			state := publication.states[request.NamespacedName]
 			require.NotNil(t, state)
-			require.False(t, state.mismatchSince.IsZero(), "changed input identity must not take the no-op path")
+			require.True(t, state.mismatchSince.IsZero(), "same accepted content must remain publishable")
 			after, found := publication.Store.Get(request.NamespacedName.String())
 			require.True(t, found)
 			require.Equal(t, before.Version, after.Version, "an unverified input must not replace the accepted snapshot")
 
+			apiCounts.reset()
 			publication.Client = k8sClient
 			_, err = publication.Reconcile(fixture.ctx, request)
 			require.NoError(t, err)
+			apiSourceGets, apiDataGets = apiCounts.inputGets()
+			require.Zero(t, apiSourceGets)
+			require.Zero(t, apiDataGets)
 			state = publication.states[request.NamespacedName]
 			require.True(t, state.mismatchSince.IsZero(), "publication must recover once full content is available")
 			after, found = publication.Store.Get(request.NamespacedName.String())
@@ -690,8 +1007,9 @@ func TestPublicationReconcilerMissingInputRetainsPublishedSnapshot(t *testing.T)
 	require.NoError(t, k8sClient.Delete(fixture.ctx, fixture.source))
 	counted := &ruleSetInputTestClient{Client: k8sClient}
 	publication.Client = counted
-	_, err = publication.Reconcile(fixture.ctx, request)
+	result, err := publication.Reconcile(fixture.ctx, request)
 	require.NoError(t, err, "a missing input is a retained-snapshot wait state, not a transient API error")
+	require.Equal(t, ctrl.Result{}, result, "a stable NotFound waits for watch events rather than polling")
 	require.Equal(t, 1, counted.sourceGets)
 	require.Zero(t, counted.dataGets, "RuleData reads must stop after the missing RuleSource")
 
@@ -806,6 +1124,7 @@ func TestPublicationReconcilerConcurrentNoOpReconciles(t *testing.T) {
 	state := publication.states[request.NamespacedName]
 	require.NotNil(t, state)
 	require.True(t, state.mismatchSince.IsZero())
+	require.True(t, state.inputSkewSince.IsZero())
 }
 
 func TestPublicationReconcilerConcurrentInputEditKeepsPreviousSnapshot(t *testing.T) {
