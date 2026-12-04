@@ -61,7 +61,29 @@ for metric in \
   coraza:engines_not_ready:count \
   coraza_rulesource_validations_total \
   coraza_ruleset_validations_total \
-  rest_client_requests_total; do
+  rest_client_requests_total \
+  coraza_xds_streams_admitted \
+  coraza_xds_streams_active \
+  coraza_xds_max_streams \
+  coraza_xds_responses_total \
+  coraza_xds_acks_total \
+  coraza_xds_nacks_total \
+  coraza_xds_refusals_total \
+  coraza_xds_stream_limit_rejections_total \
+  coraza_xds_stream_closes_total \
+  coraza_xds_auth_failures_total \
+  coraza_xds_auth_successes_total \
+  coraza_xds_auth_throttled_total \
+  coraza_xds_stream_reconnects_total \
+  coraza_xds_token_review_duration_seconds_bucket \
+  coraza_xds_publication_lag_seconds \
+  coraza_xds_hash_mismatch_total \
+  coraza_xds_cold_reconstruction_failures_total \
+  coraza_wasm_asset_requests_total \
+  coraza_bundled_manifest_verified \
+  coraza_xds_serving_cert_not_after_seconds \
+  coraza_xds_ca_not_after_seconds \
+  coraza_xds_serving_cert_verified; do
   check_metric_in_exprs "${OVERVIEW}" "${metric}" "overview"
 done
 

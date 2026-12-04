@@ -25,6 +25,7 @@ func BuildOverview() (dashboard.Dashboard, error) {
 	addValidation(builder)
 	addKubernetesAPI(builder)
 	addResourceCounts(builder)
+	addECDSServing(builder)
 	return builder.Build()
 }
 
@@ -359,6 +360,150 @@ func addResourceCounts(builder *dashboard.DashboardBuilder) {
 			},
 		}))
 	}
+}
+
+func addECDSServing(builder *dashboard.DashboardBuilder) {
+	const y uint32 = 77
+	builder.WithRow(dashboard.NewRowBuilder("ECDS serving").
+		Id(41).
+		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: y}),
+	)
+
+	responses := "sum by (pod) (rate(coraza_xds_responses_total[5m]))"
+	series := []panels.TimeseriesPanelConfig{
+		{
+			Title:       "ECDS streams",
+			Description: "Per replica: streams admitted against --xds-max-streams (including authenticated streams not yet subscribed), registered active streams, and the limit.",
+			Queries: []prom.QuerySpec{
+				{Expr: "sum by (pod) (coraza_xds_streams_admitted)", Legend: "{{pod}} admitted"},
+				{Expr: "sum by (pod) (coraza_xds_streams_active)", Legend: "{{pod}} active"},
+				{Expr: "sum by (pod) (coraza_xds_max_streams)", Legend: "{{pod}} max"},
+			},
+		},
+		{
+			Title:       "ECDS responses, ACKs and NACKs",
+			Description: "Discovery responses sent, and client acknowledgements and rejections. NACK reason=ignored is a stale or repeated rejection.",
+			Unit:        "ops",
+			Queries: []prom.QuerySpec{
+				{Expr: responses, Legend: "{{pod}} responses"},
+				{Expr: "sum by (pod) (rate(coraza_xds_acks_total[5m]))", Legend: "{{pod}} ACK"},
+				{Expr: "sum by (pod, reason) (rate(coraza_xds_nacks_total[5m]))", Legend: "{{pod}} NACK {{reason}}"},
+			},
+		},
+		{
+			Title:       "ECDS NACK ratio",
+			Description: "Rejected NACKs per response sent. Brief rejections are normal while a new Gateway pod caches the WASM module; a sustained ratio is not.",
+			Unit:        "percentunit",
+			Queries: []prom.QuerySpec{{
+				Expr:   `sum by (pod) (rate(coraza_xds_nacks_total{reason="rejected"}[5m])) / ` + responses + " and " + responses + " > 0",
+				Legend: "{{pod}}",
+			}},
+		},
+		{
+			Title:       "Refusals and stream-limit rejections",
+			Description: "Requests and streams the listener refused or reset, by reason, and streams refused by a concurrency limit (global, per pod, per ServiceAccount or per namespace).",
+			Unit:        "ops",
+			Queries: []prom.QuerySpec{
+				{Expr: "sum by (pod, reason) (rate(coraza_xds_refusals_total[5m]))", Legend: "{{pod}} {{reason}}"},
+				{Expr: "sum by (pod) (rate(coraza_xds_stream_limit_rejections_total[5m]))", Legend: "{{pod}} stream limit"},
+			},
+		},
+		{
+			Title:       "Stream opens and closes by cause",
+			Description: "Registered streams opened, including reconnects, and registered streams that ended, by cause.",
+			Unit:        "ops",
+			Queries: []prom.QuerySpec{
+				{Expr: "sum by (pod) (rate(coraza_xds_stream_reconnects_total[5m]))", Legend: "{{pod}} opened"},
+				{Expr: "sum by (pod, cause) (rate(coraza_xds_stream_closes_total[5m]))", Legend: "{{pod}} closed {{cause}}"},
+			},
+		},
+		{
+			Title:       "Authentication",
+			Description: "Streams authenticated, authentication and authorization failures by result, and attempts refused by the per-peer failure limit.",
+			Unit:        "ops",
+			Queries: []prom.QuerySpec{
+				{Expr: "sum by (pod) (rate(coraza_xds_auth_successes_total[5m]))", Legend: "{{pod}} success"},
+				{Expr: "sum by (pod, result) (rate(coraza_xds_auth_failures_total[5m]))", Legend: "{{pod}} failure {{result}}"},
+				{Expr: "sum by (pod) (rate(coraza_xds_auth_throttled_total[5m]))", Legend: "{{pod}} throttled"},
+			},
+		},
+		{
+			Title:       "TokenReview latency",
+			Description: "Duration of each TokenReview attempt. The top bucket is 5s, the fixed TokenReview timeout, so timed-out attempts land only in +Inf and a quantile that reaches them reads 5s.",
+			Unit:        "s",
+			Queries: []prom.QuerySpec{
+				{
+					Expr:   "histogram_quantile(0.99, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
+					Legend: "{{result}} p99",
+				},
+				{
+					Expr:   "histogram_quantile(0.50, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
+					Legend: "{{result}} p50",
+				},
+			},
+		},
+		{
+			Title:       "Publication lag",
+			Description: "Age of the oldest accepted configuration each replica has not reproduced. It also grows, on every replica, while an edit waits for or was refused acceptance; serving stays correct then.",
+			Unit:        "s",
+			Queries: []prom.QuerySpec{{
+				Expr:   "max by (pod) (coraza_xds_publication_lag_seconds)",
+				Legend: "{{pod}}",
+			}},
+		},
+		{
+			Title:       "Reconstruction failures",
+			Description: "Hash mismatches: the locally rendered artifact did not match the accepted record (content, rendering schema, binary, failure policy), as while an edit awaits acceptance or replicas run different versions. Cold: accepted configurations a restarted or new replica could not rebuild within its readiness deadline (5m increase).",
+			Queries: []prom.QuerySpec{
+				{Expr: "sum by (pod) (increase(coraza_xds_hash_mismatch_total[5m]))", Legend: "{{pod}} hash mismatch"},
+				{Expr: "sum by (pod) (increase(coraza_xds_cold_reconstruction_failures_total[5m]))", Legend: "{{pod}} cold reconstruction"},
+			},
+		},
+		{
+			Title:       "WASM asset requests",
+			Description: "WASM module downloads served by the xDS listener, by HTTP status code.",
+			Unit:        "reqps",
+			Queries: []prom.QuerySpec{{
+				Expr:   "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))",
+				Legend: "{{code}}",
+			}},
+		},
+		{
+			Title:       "xDS certificate days to expiry",
+			Description: "Days until the loaded serving certificate and the CA chain that verifies it expire, per replica.",
+			Unit:        "d",
+			Queries: []prom.QuerySpec{
+				{Expr: "(min by (pod) (coraza_xds_serving_cert_not_after_seconds > 0) - time()) / 86400", Legend: "{{pod}} serving certificate"},
+				{Expr: "(min by (pod) (coraza_xds_ca_not_after_seconds > 0) - time()) / 86400", Legend: "{{pod}} CA"},
+			},
+		},
+	}
+
+	for i, cfg := range series {
+		cfg.ID = uint32(42 + i)
+		cfg.GridPos = dashboard.GridPos{H: 8, W: 12, X: uint32((i % 2) * 12), Y: y + 1 + uint32(i/2)*8}
+		builder.WithPanel(panels.TimeseriesPanel(cfg))
+	}
+
+	verified := []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "green"}}
+	builder.WithPanel(panels.StatPanel(panels.StatPanelConfig{
+		ID:          53,
+		Title:       "Bundled WASM manifest verified",
+		Description: "1 when every replica verified its bundled WASM module against the manifest digest. A replica that did not is not Ready.",
+		Expr:        "min(coraza_bundled_manifest_verified)",
+		Unit:        "none",
+		Steps:       verified,
+		GridPos:     dashboard.GridPos{H: 8, W: 6, X: 12, Y: y + 41},
+	}))
+	builder.WithPanel(panels.StatPanel(panels.StatPanelConfig{
+		ID:          54,
+		Title:       "Serving certificate verified",
+		Description: "1 when the CA bundle every replica cached verifies its serving certificate. No data until the certificate and CA are loaded.",
+		Expr:        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds > 0)",
+		Unit:        "none",
+		Steps:       verified,
+		GridPos:     dashboard.GridPos{H: 8, W: 6, X: 18, Y: y + 41},
+	}))
 }
 
 func floatPtr(v float64) *float64 {
