@@ -99,6 +99,25 @@ func TestParseRulePolicy(t *testing.T) {
 			wantErr:        "rule-max-request-body-limit 16777217 must be within (0, 16777216] bytes",
 		},
 		{
+			// Below the ceiling, rule text must set one of the two directives.
+			name:           "lowered body limit with both body directives denied",
+			directives:     "secrequestbodylimit,SecRequestBodyAccess",
+			maxRequestBody: 1024,
+			wantErr:        "rule-max-request-body-limit 1024 needs SecRequestBodyLimit or SecRequestBodyAccess, but rule-denied-directives denies both, so no rule text could be accepted",
+		},
+		{
+			name:           "lowered body limit with only SecRequestBodyLimit denied",
+			directives:     "SecRequestBodyLimit",
+			maxRequestBody: 1024,
+			want:           RulePolicy{DeniedDirectives: []string{"SecRequestBodyLimit"}, MaxRequestBodyLimit: 1024},
+		},
+		{
+			name:           "both body directives denied at the ceiling",
+			directives:     "SecRequestBodyLimit,SecRequestBodyAccess",
+			maxRequestBody: MaxRequestBodyLimit,
+			want:           RulePolicy{DeniedDirectives: []string{"SecRequestBodyLimit", "SecRequestBodyAccess"}},
+		},
+		{
 			name:               "unknown response body access",
 			maxRequestBody:     MaxRequestBodyLimit,
 			responseBodyAccess: "denied",
