@@ -48,7 +48,7 @@ Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 
 | Section | What to look for |
 |---------|------------------|
-| Health summary | Recording-rule counts for not-ready Engines and RuleSets, degraded RuleSources, and the reconcile error ratio. |
+| Health summary | First row: recording-rule counts for not-ready Engines and RuleSets, degraded RuleSources, and the reconcile error ratio. Second row: ECDS serving health (Gateway streams, stream saturation, NACK ratio, certificate days to expiry, WASM manifest and serving certificate verified), colored at the thresholds of the matching alerts. |
 | Validation | `coraza_*_validations_total` rates and latency — spikes on bad rule edits |
 | Kubernetes API & workqueue | `rest_client_*` pressure and controller queue retries |
 | ECDS serving | `coraza_xds_*` streams against the limit, ACK/NACK, refusals, authentication, publication lag, WASM downloads and certificates; see [ECDS serving plane]({{< relref "monitoring-prometheus#ecds-serving-plane" >}}) |
