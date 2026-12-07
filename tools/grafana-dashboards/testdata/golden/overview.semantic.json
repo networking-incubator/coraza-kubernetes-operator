@@ -87,6 +87,90 @@
       ]
     },
     {
+      "id": 53,
+      "type": "stat",
+      "title": "Gateway streams",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 8
+      },
+      "exprs": [
+        "sum(coraza_xds_streams_active)"
+      ]
+    },
+    {
+      "id": 54,
+      "type": "stat",
+      "title": "Stream saturation",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 8
+      },
+      "exprs": [
+        "max(max by (namespace, pod) (coraza_xds_streams_admitted) / max by (namespace, pod) (coraza_xds_max_streams \u003e 0))"
+      ]
+    },
+    {
+      "id": 55,
+      "type": "stat",
+      "title": "NACK ratio",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 8
+      },
+      "exprs": [
+        "sum(rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) / sum(rate(coraza_xds_responses_total[10m])) and sum(rate(coraza_xds_responses_total[10m])) \u003e 0"
+      ]
+    },
+    {
+      "id": 56,
+      "type": "stat",
+      "title": "Certificate days to expiry",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 8
+      },
+      "exprs": [
+        "(min({__name__=~\"coraza_xds_serving_cert_not_after_seconds|coraza_xds_ca_not_after_seconds\"} \u003e 0) - time()) / 86400"
+      ]
+    },
+    {
+      "id": 57,
+      "type": "stat",
+      "title": "WASM manifest verified",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 8
+      },
+      "exprs": [
+        "min(coraza_bundled_manifest_verified)"
+      ]
+    },
+    {
+      "id": 58,
+      "type": "stat",
+      "title": "Serving certificate verified",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 8
+      },
+      "exprs": [
+        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds \u003e 0)"
+      ]
+    },
+    {
       "id": 9,
       "type": "row",
       "title": "Reconciliation",
@@ -94,7 +178,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 8
+        "y": 12
       }
     },
     {
@@ -105,7 +189,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 13
       },
       "exprs": [
         "sum by (controller, result) (rate(controller_runtime_reconcile_total{controller=~\"ruleset|engine|rulesource\"}[5m]))"
@@ -119,7 +203,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 9
+        "y": 13
       },
       "exprs": [
         "sum by (controller) (rate(controller_runtime_reconcile_errors_total{controller=~\"ruleset|engine|rulesource\"}[5m]))"
@@ -133,7 +217,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 17
+        "y": 21
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, controller) (rate(controller_runtime_reconcile_time_seconds_bucket{controller=~\"ruleset|engine|rulesource\"}[5m])))",
@@ -148,7 +232,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 17
+        "y": 21
       },
       "exprs": [
         "workqueue_depth{name=~\"ruleset|engine|rulesource\"}"
@@ -162,7 +246,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 24
+        "y": 29
       }
     },
     {
@@ -173,7 +257,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 30
       },
       "exprs": [
         "sum by (outcome) (rate(coraza_rulesource_validations_total[5m]))"
@@ -187,7 +271,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 30
       },
       "exprs": [
         "sum by (outcome) (rate(coraza_ruleset_validations_total[5m]))"
@@ -201,7 +285,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 38
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_rulesource_validation_duration_seconds_bucket[5m])))",
@@ -216,7 +300,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 38
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_ruleset_validation_duration_seconds_bucket[5m])))",
@@ -231,7 +315,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 40
+        "y": 46
       }
     },
     {
@@ -242,7 +326,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 41
+        "y": 47
       },
       "exprs": [
         "sum by (verb, resource) (rate(rest_client_requests_total[5m]))"
@@ -256,7 +340,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 41
+        "y": 47
       },
       "exprs": [
         "sum by (code) (rate(rest_client_requests_total{code!~\"2..\"}[5m]))"
@@ -270,7 +354,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 49
+        "y": 55
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, verb) (rate(rest_client_request_duration_seconds_bucket[5m])))",
@@ -285,7 +369,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 49
+        "y": 55
       },
       "exprs": [
         "sum by (name) (rate(workqueue_retries_total{name=~\"ruleset|engine|rulesource\"}[5m]))"
@@ -299,7 +383,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 57
+        "y": 63
       },
       "exprs": [
         "workqueue_longest_running_processor_seconds{name=~\"ruleset|engine|rulesource\"}"
@@ -313,10 +397,186 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 57
+        "y": 63
       },
       "exprs": [
         "workqueue_unfinished_work_seconds{name=~\"ruleset|engine|rulesource\"}"
+      ]
+    },
+    {
+      "id": 41,
+      "type": "row",
+      "title": "ECDS serving",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 71
+      }
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "ECDS streams",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "exprs": [
+        "sum by (pod) (coraza_xds_max_streams)",
+        "sum by (pod) (coraza_xds_streams_active)",
+        "sum by (pod) (coraza_xds_streams_admitted)"
+      ]
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "ECDS responses, ACKs and NACKs",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_acks_total[5m]))",
+        "sum by (pod) (rate(coraza_xds_responses_total[5m]))",
+        "sum by (pod, reason) (rate(coraza_xds_nacks_total[5m]))"
+      ]
+    },
+    {
+      "id": 44,
+      "type": "timeseries",
+      "title": "ECDS NACK ratio",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 80
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[5m])) / sum by (pod) (rate(coraza_xds_responses_total[5m])) and sum by (pod) (rate(coraza_xds_responses_total[5m])) \u003e 0"
+      ]
+    },
+    {
+      "id": 45,
+      "type": "timeseries",
+      "title": "Refusals and stream-limit rejections",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 80
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_stream_limit_rejections_total[5m]))",
+        "sum by (pod, reason) (rate(coraza_xds_refusals_total[5m]))"
+      ]
+    },
+    {
+      "id": 46,
+      "type": "timeseries",
+      "title": "Stream opens and closes by cause",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 88
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_stream_reconnects_total[5m]))",
+        "sum by (pod, cause) (rate(coraza_xds_stream_closes_total[5m]))"
+      ]
+    },
+    {
+      "id": 47,
+      "type": "timeseries",
+      "title": "Authentication",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 88
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_auth_successes_total[5m]))",
+        "sum by (pod) (rate(coraza_xds_auth_throttled_total[5m]))",
+        "sum by (pod, result) (rate(coraza_xds_auth_failures_total[5m]))"
+      ]
+    },
+    {
+      "id": 48,
+      "type": "timeseries",
+      "title": "TokenReview latency",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 96
+      },
+      "exprs": [
+        "histogram_quantile(0.50, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
+        "histogram_quantile(0.99, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))"
+      ]
+    },
+    {
+      "id": 49,
+      "type": "timeseries",
+      "title": "Publication lag",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 96
+      },
+      "exprs": [
+        "max by (pod) (coraza_xds_publication_lag_seconds)"
+      ]
+    },
+    {
+      "id": 50,
+      "type": "timeseries",
+      "title": "Reconstruction failures",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 104
+      },
+      "exprs": [
+        "sum by (pod) (increase(coraza_xds_cold_reconstruction_failures_total[5m]))",
+        "sum by (pod) (increase(coraza_xds_hash_mismatch_total[5m]))"
+      ]
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "WASM asset requests",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 104
+      },
+      "exprs": [
+        "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))"
+      ]
+    },
+    {
+      "id": 52,
+      "type": "timeseries",
+      "title": "xDS certificate days to expiry",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 112
+      },
+      "exprs": [
+        "(min by (pod) (coraza_xds_ca_not_after_seconds \u003e 0) - time()) / 86400",
+        "(min by (pod) (coraza_xds_serving_cert_not_after_seconds \u003e 0) - time()) / 86400"
       ]
     },
     {
@@ -327,7 +587,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 64
+        "y": 120
       }
     },
     {
@@ -338,7 +598,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 65
+        "y": 121
       },
       "exprs": [
         "coraza_engines"
@@ -355,7 +615,7 @@
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 65
+        "y": 121
       },
       "exprs": [
         "coraza_rulesets"
@@ -372,7 +632,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 71
+        "y": 127
       },
       "exprs": [
         "coraza_rulesources"
@@ -389,217 +649,13 @@
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 71
+        "y": 127
       },
       "exprs": [
         "coraza_ruledatas"
       ],
       "transformationIds": [
         "organize"
-      ]
-    },
-    {
-      "id": 41,
-      "type": "row",
-      "title": "ECDS serving",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 77
-      }
-    },
-    {
-      "id": 42,
-      "type": "timeseries",
-      "title": "ECDS streams",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 78
-      },
-      "exprs": [
-        "sum by (pod) (coraza_xds_max_streams)",
-        "sum by (pod) (coraza_xds_streams_active)",
-        "sum by (pod) (coraza_xds_streams_admitted)"
-      ]
-    },
-    {
-      "id": 43,
-      "type": "timeseries",
-      "title": "ECDS responses, ACKs and NACKs",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 78
-      },
-      "exprs": [
-        "sum by (pod) (rate(coraza_xds_acks_total[5m]))",
-        "sum by (pod) (rate(coraza_xds_responses_total[5m]))",
-        "sum by (pod, reason) (rate(coraza_xds_nacks_total[5m]))"
-      ]
-    },
-    {
-      "id": 44,
-      "type": "timeseries",
-      "title": "ECDS NACK ratio",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 86
-      },
-      "exprs": [
-        "sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[5m])) / sum by (pod) (rate(coraza_xds_responses_total[5m])) and sum by (pod) (rate(coraza_xds_responses_total[5m])) \u003e 0"
-      ]
-    },
-    {
-      "id": 45,
-      "type": "timeseries",
-      "title": "Refusals and stream-limit rejections",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 86
-      },
-      "exprs": [
-        "sum by (pod) (rate(coraza_xds_stream_limit_rejections_total[5m]))",
-        "sum by (pod, reason) (rate(coraza_xds_refusals_total[5m]))"
-      ]
-    },
-    {
-      "id": 46,
-      "type": "timeseries",
-      "title": "Stream opens and closes by cause",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 94
-      },
-      "exprs": [
-        "sum by (pod) (rate(coraza_xds_stream_reconnects_total[5m]))",
-        "sum by (pod, cause) (rate(coraza_xds_stream_closes_total[5m]))"
-      ]
-    },
-    {
-      "id": 47,
-      "type": "timeseries",
-      "title": "Authentication",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 94
-      },
-      "exprs": [
-        "sum by (pod) (rate(coraza_xds_auth_successes_total[5m]))",
-        "sum by (pod) (rate(coraza_xds_auth_throttled_total[5m]))",
-        "sum by (pod, result) (rate(coraza_xds_auth_failures_total[5m]))"
-      ]
-    },
-    {
-      "id": 48,
-      "type": "timeseries",
-      "title": "TokenReview latency",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 102
-      },
-      "exprs": [
-        "histogram_quantile(0.50, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
-        "histogram_quantile(0.99, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))"
-      ]
-    },
-    {
-      "id": 49,
-      "type": "timeseries",
-      "title": "Publication lag",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 102
-      },
-      "exprs": [
-        "max by (pod) (coraza_xds_publication_lag_seconds)"
-      ]
-    },
-    {
-      "id": 50,
-      "type": "timeseries",
-      "title": "Reconstruction failures",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 110
-      },
-      "exprs": [
-        "sum by (pod) (increase(coraza_xds_cold_reconstruction_failures_total[5m]))",
-        "sum by (pod) (increase(coraza_xds_hash_mismatch_total[5m]))"
-      ]
-    },
-    {
-      "id": 51,
-      "type": "timeseries",
-      "title": "WASM asset requests",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 110
-      },
-      "exprs": [
-        "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))"
-      ]
-    },
-    {
-      "id": 52,
-      "type": "timeseries",
-      "title": "xDS certificate days to expiry",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 118
-      },
-      "exprs": [
-        "(min by (pod) (coraza_xds_ca_not_after_seconds \u003e 0) - time()) / 86400",
-        "(min by (pod) (coraza_xds_serving_cert_not_after_seconds \u003e 0) - time()) / 86400"
-      ]
-    },
-    {
-      "id": 53,
-      "type": "stat",
-      "title": "Bundled WASM manifest verified",
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 12,
-        "y": 118
-      },
-      "exprs": [
-        "min(coraza_bundled_manifest_verified)"
-      ]
-    },
-    {
-      "id": 54,
-      "type": "stat",
-      "title": "Serving certificate verified",
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 18,
-        "y": 118
-      },
-      "exprs": [
-        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds \u003e 0)"
       ]
     }
   ],

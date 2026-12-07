@@ -24,8 +24,8 @@ func BuildOverview() (dashboard.Dashboard, error) {
 	addReconciliation(builder)
 	addValidation(builder)
 	addKubernetesAPI(builder)
-	addResourceCounts(builder)
 	addECDSServing(builder)
+	addResourceCounts(builder)
 	return builder.Build()
 }
 
@@ -93,27 +93,93 @@ func addHealthSummary(builder *dashboard.DashboardBuilder) {
 		},
 	}
 
-	const healthRowY uint32 = 4
-	for i, stat := range health {
+	addStatRow(builder, health, 3, 4)
+	addStatRow(builder, ecdsHealth(), 53, 8)
+}
+
+// ecdsHealth is the serving-plane stat row. Thresholds match the alerts.
+func ecdsHealth() []healthStat {
+	verified := []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "green"}}
+	return []healthStat{
+		{
+			title:       "Gateway streams",
+			expr:        "sum(coraza_xds_streams_active)",
+			description: "Registered ECDS streams across all replicas. 0 means no Gateway proxy is subscribed to WAF configuration.",
+			unit:        "none",
+			steps:       []panels.ThresholdStep{{Color: "blue"}},
+		},
+		{
+			title: "Stream saturation",
+			expr: "max(max by (namespace, pod) (coraza_xds_streams_admitted) / " +
+				"max by (namespace, pod) (coraza_xds_max_streams > 0))",
+			description: "Highest share of --xds-max-streams admitted on any replica. CorazaXDSStreamSaturation fires above 80% for 10m.",
+			unit:        "percentunit",
+			steps: []panels.ThresholdStep{
+				{Color: "green"},
+				{Value: floatPtr(0.8), Color: "yellow"},
+				{Value: floatPtr(0.95), Color: "red"},
+			},
+		},
+		{
+			title: "NACK ratio",
+			expr: `sum(rate(coraza_xds_nacks_total{reason="rejected"}[10m])) / ` +
+				"sum(rate(coraza_xds_responses_total[10m])) " +
+				"and sum(rate(coraza_xds_responses_total[10m])) > 0",
+			description: "Rejected NACKs per ECDS response over 10m, all replicas. No data when nothing was sent. CorazaXDSConfigurationRejected fires above 50% on a replica.",
+			unit:        "percentunit",
+			steps: []panels.ThresholdStep{
+				{Color: "green"},
+				{Value: floatPtr(0.1), Color: "yellow"},
+				{Value: floatPtr(0.5), Color: "red"},
+			},
+		},
+		{
+			title: "Certificate days to expiry",
+			expr: "(min({__name__=~\"coraza_xds_serving_cert_not_after_seconds|coraza_xds_ca_not_after_seconds\"} > 0) " +
+				"- time()) / 86400",
+			description: "Days until the first xDS serving certificate or CA on any replica expires. CorazaXDSCertificateExpiringSoon fires below 30.",
+			unit:        "d",
+			steps: []panels.ThresholdStep{
+				{Color: "red"},
+				{Value: floatPtr(7), Color: "yellow"},
+				{Value: floatPtr(30), Color: "green"},
+			},
+		},
+		{
+			title:       "WASM manifest verified",
+			expr:        "min(coraza_bundled_manifest_verified)",
+			description: "1 when every replica verified its bundled WASM module against the manifest digest. A replica that did not is not Ready.",
+			unit:        "none",
+			steps:       verified,
+		},
+		{
+			title:       "Serving certificate verified",
+			expr:        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds > 0)",
+			description: "1 when the CA bundle every replica cached verifies its serving certificate. Replicas that have not loaded both yet are left out, so no data until one has.",
+			unit:        "none",
+			steps:       verified,
+		},
+	}
+}
+
+// addStatRow lays stats out side by side across the full width at row y.
+func addStatRow(builder *dashboard.DashboardBuilder, stats []healthStat, firstID, y uint32) {
+	w := uint32(24 / len(stats))
+	for i, stat := range stats {
 		builder.WithPanel(panels.StatPanel(panels.StatPanelConfig{
-			ID:          uint32(3 + i),
+			ID:          firstID + uint32(i),
 			Title:       stat.title,
 			Description: stat.description,
 			Expr:        stat.expr,
 			Unit:        stat.unit,
 			Steps:       stat.steps,
-			GridPos: dashboard.GridPos{
-				H: 4,
-				W: 6,
-				X: uint32(i * 6),
-				Y: healthRowY,
-			},
+			GridPos:     dashboard.GridPos{H: 4, W: w, X: uint32(i) * w, Y: y},
 		}))
 	}
 }
 
 func addReconciliation(builder *dashboard.DashboardBuilder) {
-	const y uint32 = 8
+	const y uint32 = 12
 	builder.WithRow(dashboard.NewRowBuilder("Reconciliation").
 		Id(9).
 		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: y}),
@@ -173,7 +239,7 @@ func addReconciliation(builder *dashboard.DashboardBuilder) {
 }
 
 func addValidation(builder *dashboard.DashboardBuilder) {
-	const y uint32 = 24
+	const y uint32 = 29
 	builder.WithRow(dashboard.NewRowBuilder("Validation").
 		Id(14).
 		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: y}),
@@ -241,7 +307,7 @@ func addValidation(builder *dashboard.DashboardBuilder) {
 }
 
 func addKubernetesAPI(builder *dashboard.DashboardBuilder) {
-	const y uint32 = 40
+	const y uint32 = 46
 	builder.WithRow(dashboard.NewRowBuilder("Kubernetes API & workqueue").
 		Id(29).
 		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: y}),
@@ -329,7 +395,7 @@ func addKubernetesAPI(builder *dashboard.DashboardBuilder) {
 }
 
 func addResourceCounts(builder *dashboard.DashboardBuilder) {
-	const y uint32 = 64
+	const y uint32 = 120
 	builder.WithRow(dashboard.NewRowBuilder("Resource counts by namespace").
 		Id(36).
 		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: y}),
@@ -363,7 +429,7 @@ func addResourceCounts(builder *dashboard.DashboardBuilder) {
 }
 
 func addECDSServing(builder *dashboard.DashboardBuilder) {
-	const y uint32 = 77
+	const y uint32 = 71
 	builder.WithRow(dashboard.NewRowBuilder("ECDS serving").
 		Id(41).
 		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: y}),
@@ -482,28 +548,11 @@ func addECDSServing(builder *dashboard.DashboardBuilder) {
 	for i, cfg := range series {
 		cfg.ID = uint32(42 + i)
 		cfg.GridPos = dashboard.GridPos{H: 8, W: 12, X: uint32((i % 2) * 12), Y: y + 1 + uint32(i/2)*8}
+		if i == len(series)-1 && i%2 == 0 {
+			cfg.GridPos.W = 24
+		}
 		builder.WithPanel(panels.TimeseriesPanel(cfg))
 	}
-
-	verified := []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "green"}}
-	builder.WithPanel(panels.StatPanel(panels.StatPanelConfig{
-		ID:          53,
-		Title:       "Bundled WASM manifest verified",
-		Description: "1 when every replica verified its bundled WASM module against the manifest digest. A replica that did not is not Ready.",
-		Expr:        "min(coraza_bundled_manifest_verified)",
-		Unit:        "none",
-		Steps:       verified,
-		GridPos:     dashboard.GridPos{H: 8, W: 6, X: 12, Y: y + 41},
-	}))
-	builder.WithPanel(panels.StatPanel(panels.StatPanelConfig{
-		ID:          54,
-		Title:       "Serving certificate verified",
-		Description: "1 when the CA bundle every replica cached verifies its serving certificate. Replicas that have not loaded both yet are left out, so no data until one has.",
-		Expr:        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds > 0)",
-		Unit:        "none",
-		Steps:       verified,
-		GridPos:     dashboard.GridPos{H: 8, W: 6, X: 18, Y: y + 41},
-	}))
 }
 
 func floatPtr(v float64) *float64 {

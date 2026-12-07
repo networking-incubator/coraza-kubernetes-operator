@@ -108,7 +108,7 @@ With `metrics.prometheusRule.enabled=true`, the chart alerts on the sooner of th
 
 ### ECDS serving plane
 
-Every operator replica serves ECDS streams and the WASM module to the Gateway proxies connected to it, so every series below is per replica: read it by the `pod` label your scrape adds. Labels and series counts are in the [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}). The **ECDS serving** row of the Overview dashboard graphs them.
+Every operator replica serves ECDS streams and the WASM module to the Gateway proxies connected to it, so every series below is per replica: read it by the `pod` label your scrape adds. Labels and series counts are in the [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}). The **ECDS serving** row of the Overview dashboard graphs them, and the second **Health summary** row shows their headline values.
 
 #### Streams and saturation
 

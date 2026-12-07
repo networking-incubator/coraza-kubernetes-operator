@@ -10,7 +10,7 @@ func TestBuildOverview(t *testing.T) {
 	if dash.Uid == nil || *dash.Uid != "coraza-operator-overview" {
 		t.Fatalf("unexpected uid: %v", dash.Uid)
 	}
-	if len(dash.Panels) != 42 {
-		t.Fatalf("expected 42 panels (full overview), got %d", len(dash.Panels))
+	if len(dash.Panels) != 46 {
+		t.Fatalf("expected 46 panels (full overview), got %d", len(dash.Panels))
 	}
 }
