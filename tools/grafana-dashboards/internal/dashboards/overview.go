@@ -208,11 +208,12 @@ func okOrFailed() []dashboard.ValueMapping {
 
 // nackRatio is rejected NACKs per response over window minutes. by is a
 // "by (...)" clause, or empty for all replicas. The stat and the graph share
-// it so they cannot disagree.
+// it so they cannot disagree. The rejected series exists only after a first
+// rejection, so the numerator defaults to 0 wherever responses were sent.
 func nackRatio(by string, window int) string {
 	w := "[" + strconv.Itoa(window) + "m]"
 	responses := "sum " + by + "(rate(coraza_xds_responses_total" + w + "))"
-	return "sum " + by + `(rate(coraza_xds_nacks_total{reason="rejected"}` + w + ")) / " +
+	return "(sum " + by + `(rate(coraza_xds_nacks_total{reason="rejected"}` + w + ")) or " + responses + " * 0) / " +
 		responses + " and " + responses + " > 0"
 }
 

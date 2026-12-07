@@ -59,8 +59,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "coraza:engines_not_ready:count",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
@@ -141,8 +141,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "coraza:rulesets_not_ready:count",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
@@ -223,8 +223,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "coraza:rulesources_degraded:count",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
@@ -513,7 +513,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) / sum (rate(coraza_xds_responses_total[10m])) and sum (rate(coraza_xds_responses_total[10m])) \u003e 0",
+          "expr": "(sum (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum (rate(coraza_xds_responses_total[10m])) * 0) / sum (rate(coraza_xds_responses_total[10m])) and sum (rate(coraza_xds_responses_total[10m])) \u003e 0",
           "instant": false,
           "range": true,
           "refId": "A"
@@ -585,8 +585,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "(min({__name__=~\"coraza_xds_serving_cert_not_after_seconds|coraza_xds_ca_not_after_seconds\"} \u003e 0) - time()) / 86400",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
@@ -656,8 +656,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "min(coraza_bundled_manifest_verified)",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
@@ -738,8 +738,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds \u003e 0)",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
@@ -1059,7 +1059,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) / sum by (pod) (rate(coraza_xds_responses_total[10m])) and sum by (pod) (rate(coraza_xds_responses_total[10m])) \u003e 0",
+          "expr": "(sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum by (pod) (rate(coraza_xds_responses_total[10m])) * 0) / sum by (pod) (rate(coraza_xds_responses_total[10m])) and sum by (pod) (rate(coraza_xds_responses_total[10m])) \u003e 0",
           "instant": false,
           "legendFormat": "{{pod}}",
           "range": true,
