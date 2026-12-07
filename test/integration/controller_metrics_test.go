@@ -110,6 +110,7 @@ func TestCorazaControllerMetrics(t *testing.T) {
 
 		assert.Equal(collect, http.StatusOK, resp.StatusCode,
 			"expected 200 for authenticated metrics request, got %d", resp.StatusCode)
+		assert.NotEmpty(collect, body, "empty metrics response")
 		return string(body)
 	}
 
