@@ -15,7 +15,10 @@
 #
 # Set CURL_IN_CONTAINER=1 or 0 to force the choice.
 
-__original_curl="$(command -v curl)"
+# type -P, not command -v: once this file has been sourced, `curl` is a shell
+# function, and command -v would answer with that function instead of the
+# binary. Host mode would then call the wrapper from inside itself.
+__original_curl="$(type -P curl)"
 
 if [ -n "${CURL_IN_CONTAINER:-}" ]; then
   __curl_in_container="${CURL_IN_CONTAINER}"
