@@ -999,7 +999,7 @@
         }
       ],
       "title": "RuleSources",
-      "description": "",
+      "description": "Ready and Degraded condition values per RuleSource (namespace/name).",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -1236,7 +1236,8 @@
         "defaults": {
           "unit": "ops",
           "color": {
-            "mode": "palette-classic"
+            "mode": "shades",
+            "fixedColor": "blue"
           },
           "custom": {
             "drawStyle": "line",
@@ -1247,7 +1248,23 @@
             "spanNulls": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       }
     }
   ],

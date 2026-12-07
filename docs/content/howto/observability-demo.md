@@ -46,12 +46,17 @@ Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 
 ### Overview dashboard sections
 
-| Section | What to look for |
-|---------|------------------|
-| Health summary | First row: recording-rule counts for not-ready Engines and RuleSets, degraded RuleSources, and the reconcile error ratio. Second row: ECDS serving health (Gateway streams, stream saturation, NACK ratio, certificate days to expiry, WASM manifest and serving certificate verified), colored at the thresholds of the matching alerts. |
-| Validation | `coraza_*_validations_total` rates and latency — spikes on bad rule edits |
-| Kubernetes API & workqueue | `rest_client_*` pressure and controller queue retries |
-| ECDS serving | `coraza_xds_*` streams against the limit, ACK/NACK, refusals, authentication, publication lag, WASM downloads and certificates; see [ECDS serving plane]({{< relref "monitoring-prometheus#ecds-serving-plane" >}}) |
+The dashboard reads top to bottom: health stats, then the questions most readers ask first, then collapsed rows with detail. A stat tile takes a color only when it needs attention; red and orange lines are problems, blue lines are activity, and dashed lines mark alert thresholds and limits.
+
+| Section | Starts | What to look for |
+|---------|--------|------------------|
+| Health summary | Open | First row: recording-rule counts for not-ready Engines and RuleSets, degraded RuleSources (click a tile for **Resource drill-down**), and the reconcile error ratio. Second row: ECDS serving health (Gateway streams, stream saturation, NACK ratio, certificate days to expiry, WASM manifest and serving certificate verified), colored at the thresholds of the matching alerts. |
+| ECDS delivery | Open | Whether WAF configuration reaches Gateways: streams against the limit, responses and ACK/NACK, the 10m NACK ratio, publication lag, stream churn and WASM downloads; see [ECDS serving plane]({{< relref "monitoring-prometheus#ecds-serving-plane" >}}) |
+| Reconciliation | Open | Whether controllers converge: reconcile rate and errors, latency, workqueue depth |
+| ECDS security & internals | Collapsed | Refusals and stream-limit rejections, authentication, TokenReview latency, reconstruction failures, certificate expiry per replica |
+| Validation | Collapsed | `coraza_*_validations_total` rates and latency — spikes on bad rule edits |
+| Kubernetes API & workqueue | Collapsed | `rest_client_*` pressure and controller queue retries |
+| Resource counts by namespace | Collapsed | Engines, RuleSets, RuleSources and RuleData per namespace |
 
 ## What `make observability.demo` does
 

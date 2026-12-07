@@ -1,6 +1,7 @@
 package panels
 
 import (
+	cog "github.com/grafana/grafana-foundation-sdk/go/cog"
 	"github.com/grafana/grafana-foundation-sdk/go/common"
 	"github.com/grafana/grafana-foundation-sdk/go/dashboard"
 	"github.com/grafana/grafana-foundation-sdk/go/stat"
@@ -17,11 +18,22 @@ type StatPanelConfig struct {
 	Unit        string
 	GridPos     dashboard.GridPos
 	Steps       []ThresholdStep
+	// GraphMode adds a sparkline of the value's history; empty means none.
+	GraphMode common.BigValueGraphMode
+	// Mappings replace values with text, so a state does not rely on color alone.
+	Mappings []dashboard.ValueMapping
+	// Links open from the panel, for example a drill-down dashboard.
+	Links []cog.Builder[dashboard.DashboardLink]
 }
 
-// StatPanel builds a stat panel matching the Python generator defaults.
+// StatPanel builds a stat panel. Its background takes the threshold color, so a
+// healthy step should be "transparent" to keep healthy tiles calm.
 func StatPanel(cfg StatPanelConfig) *stat.PanelBuilder {
-	return stat.NewPanelBuilder().
+	graphMode := cfg.GraphMode
+	if graphMode == "" {
+		graphMode = common.BigValueGraphModeNone
+	}
+	b := stat.NewPanelBuilder().
 		Id(cfg.ID).
 		Title(cfg.Title).
 		Description(cfg.Description).
@@ -31,7 +43,14 @@ func StatPanel(cfg StatPanelConfig) *stat.PanelBuilder {
 		ColorScheme(dashboard.NewFieldColorBuilder().Mode(dashboard.FieldColorModeIdThresholds)).
 		Thresholds(AbsoluteThresholds(cfg.Steps)).
 		ColorMode(common.BigValueColorModeBackground).
-		GraphMode(common.BigValueGraphModeNone).
+		GraphMode(graphMode).
 		ReduceOptions(common.NewReduceDataOptionsBuilder().Calcs([]string{"lastNotNull"})).
 		WithTarget(prom.Query(cfg.Expr))
+	if len(cfg.Mappings) > 0 {
+		b = b.Mappings(cfg.Mappings)
+	}
+	if len(cfg.Links) > 0 {
+		b = b.Links(cfg.Links)
+	}
+	return b
 }
