@@ -700,7 +700,7 @@ helm.validate: ## Validate Helm templates render correctly for key flag combinat
 .PHONY: test.metrics
 test.metrics: ## Run metrics integration tests (requires KIND cluster)
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
+	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
 
 # -------------------------------------------------------------------------------
 # Observability demo (KIND + kube-prometheus-stack + Grafana dashboards)
