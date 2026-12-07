@@ -187,11 +187,15 @@ references before an Engine accepts the configuration:
   `Include` guard, the body-limit checks and these checks run on every reconcile,
   also for content the RuleSet already accepted; the Coraza compile runs when the
   merged content, the generation or readiness changes. Accepted content that fails
-  these checks or the `SecRequestBodyInMemoryLimit` check reports `InvalidRuleSet`
+  these checks or the in-memory limit mismatch check reports `InvalidRuleSet`
   and keeps its accepted record, so the Engine keeps its accepted configuration.
-  Content that fails the directive and `Include` guard or the `SecRequestBodyLimit`
-  check reports `RejectedContent` instead, and the Engine clears its accepted
-  configuration.
+  That covers a `SecRequestBodyInMemoryLimit` in range that differs from the
+  effective `SecRequestBodyLimit`; an out-of-range value, such as an explicit
+  `0`, a non-integer, or one above 16 MiB, is rejected earlier, by the guard's
+  per-line range check, before parity checking. Content that fails the directive
+  and `Include` guard (including that range check) or the assembled
+  `SecRequestBodyLimit` check reports `RejectedContent` instead, and the Engine
+  clears its accepted configuration.
 - The previous Go plugin's `@owasp_crs` aliases are gone. A CRS-enabled build
   exposes the tree under coraza-rs's native `crs/` namespace (pinned CRS release,
   recorded in the manifest); the release bundle does not. Rules that used
