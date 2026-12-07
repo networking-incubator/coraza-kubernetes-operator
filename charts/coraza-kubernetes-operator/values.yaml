@@ -114,6 +114,10 @@ logging:
   # Valid values: epoch, millis, nano, iso8601, rfc3339, rfc3339nano
   timeEncoding: rfc3339nano
 
+# Interval between API discovery checks while waiting for required CRDs
+# (Coraza, Gateway API, and Istio) before starting controllers.
+crdCheckInterval: 10s
+
 istio:
   # When empty, the operator does not set an Istio revision label on managed resources.
   revision: ""

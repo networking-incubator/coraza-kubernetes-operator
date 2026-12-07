@@ -16,6 +16,7 @@ The operator manager binary accepts the following command-line flags. When deplo
 | `--metrics-bind-address` | `0` | Address for the metrics endpoint. Use `:8443` for HTTPS or `0` to disable. |
 | `--health-probe-bind-address` | `:8081` | Address for the health and readiness probe endpoint. |
 | `--leader-elect` | `false` | Enable leader election for controller manager. Required for running multiple replicas. |
+| `--crd-check-interval` | `10s` | Wait time after each API discovery pass while waiting for required CRDs at startup (`>= 1s`). |
 | `--operator-name` | (none) | Helm release name. Used as a fallback for the default xDS advertise address when `--operator-service-name` is unset. |
 
 ### TLS Certificates
