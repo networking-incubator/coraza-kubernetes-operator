@@ -101,8 +101,12 @@ func TestCorazaControllerMetrics(t *testing.T) {
 		// Always drain then close the body so the keep-alive connection is reused
 		// across EventuallyWithT iterations. Without draining, each iteration opens
 		// a new TCP connection and the port-forward connection backlog can be exhausted.
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
+		// A truncated body must fail the tick, or callers skip their assertions.
+		if !assert.NoError(collect, err) {
+			return ""
+		}
 
 		assert.Equal(collect, http.StatusOK, resp.StatusCode,
 			"expected 200 for authenticated metrics request, got %d", resp.StatusCode)

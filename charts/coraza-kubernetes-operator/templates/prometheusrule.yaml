@@ -197,7 +197,9 @@ spec:
         # has cached the WASM module, and the operator resends it after a
         # back-off, so brief NACKs are normal; "for" leaves them out. The
         # second clause keeps a window without responses from dividing to
-        # NaN or +Inf.
+        # NaN or +Inf. The third clears the alert once rejections stop: an
+        # accepted retry sends no further response, so the 10m ratio alone
+        # stays high for 10m after a burst. 2m spans the 30s retry cap.
         - alert: CorazaXDSConfigurationRejected
           expr: >-
             (
@@ -208,6 +210,8 @@ spec:
             )
             and
             sum by (namespace, pod) (rate(coraza_xds_responses_total[10m])) > 0
+            and
+            sum by (namespace, pod) (increase(coraza_xds_nacks_total{reason="rejected"}[2m])) > 0
           for: 15m
           labels:
             severity: warning

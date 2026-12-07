@@ -252,6 +252,30 @@ tests:
               summary: 'Gateways reject most Coraza ECDS configuration'
               description: 'Gateways connected to pod op-0 rejected 100% of the ECDS responses sent over the last 10 minutes. A rejecting proxy keeps its last accepted WAF configuration, and a new Gateway pod has none. The operator logs "resubscribing proxy after rejected configuration" with the resource and proxy, and the Gateway proxy logs why it rejected it. Check WASM module fetches (coraza_wasm_asset_requests_total by code) and the xDS certificate alerts.'
 
+  - name: configuration rejections stop after an accepted retry
+    interval: 1m
+    input_series:
+      # Rejections for 10 minutes, then one accepted response and no more:
+      # the 10m ratio stays above 0.5 until about 18m, past "for".
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-0"}'
+        values: '0+2x10 21x20'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-0",reason="rejected"}'
+        values: '0+2x10 20x20'
+    promql_expr_test:
+      # The resolved burst still holds the ratio up.
+      - expr: >-
+          sum by (pod) (rate(coraza_xds_nacks_total{reason="rejected"}[10m]))
+          / sum by (pod) (rate(coraza_xds_responses_total[10m])) > bool 0.5
+        eval_time: 17m
+        exp_samples:
+          - labels: '{pod="op-0"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: CorazaXDSConfigurationRejected
+      - eval_time: 18m
+        alertname: CorazaXDSConfigurationRejected
+
   - name: sustained configuration rejections
     interval: 1m
     input_series:
