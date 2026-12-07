@@ -498,7 +498,7 @@ func addECDSServing(builder *dashboard.DashboardBuilder) {
 	builder.WithPanel(panels.StatPanel(panels.StatPanelConfig{
 		ID:          54,
 		Title:       "Serving certificate verified",
-		Description: "1 when the CA bundle every replica cached verifies its serving certificate. No data until the certificate and CA are loaded.",
+		Description: "1 when the CA bundle every replica cached verifies its serving certificate. Replicas that have not loaded both yet are left out, so no data until one has.",
 		Expr:        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds > 0)",
 		Unit:        "none",
 		Steps:       verified,

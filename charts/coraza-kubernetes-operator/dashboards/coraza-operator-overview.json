@@ -2434,7 +2434,7 @@
         }
       ],
       "title": "Serving certificate verified",
-      "description": "1 when the CA bundle every replica cached verifies its serving certificate. No data until the certificate and CA are loaded.",
+      "description": "1 when the CA bundle every replica cached verifies its serving certificate. Replicas that have not loaded both yet are left out, so no data until one has.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
