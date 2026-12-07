@@ -341,6 +341,19 @@ helm search repo coraza-kubernetes-operator/coraza-kubernetes-operator --version
 Merging the post-release PR to `main` also triggers Pages; no extra dispatch is
 needed if that run has already published the updated index.
 
+**Publish the Helm chart to OCI** — publishing the release automatically runs
+the [`oci-chart.yml`] workflow, which pushes the approved chart `.tgz` from the
+release assets to `ghcr.io/networking-incubator/charts`. No manual step is
+needed, except the first time a chart is pushed: GitHub Container Registry
+creates new packages as **private by default**, so an org admin must change the
+package's visibility to public (package page → "Package settings" → "Change
+visibility") before anonymous users can follow the documented OCI install.
+Verify with an unauthenticated pull (use `--version` for prereleases):
+
+```console
+helm pull oci://ghcr.io/networking-incubator/charts/coraza-kubernetes-operator --version <x.y.z>
+```
+
 Make sure the latest release announcement is pinned, and older release
 announcements get unpinned.
 
@@ -444,5 +457,6 @@ planned behavior is to skip prereleases.
    feedback until it merges.
 
 [`operatorhub.yml`]:https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/.github/workflows/operatorhub.yml
+[`oci-chart.yml`]:https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/.github/workflows/oci-chart.yml
 [`k8s-operatorhub/community-operators`]:https://github.com/k8s-operatorhub/community-operators
 [`networking-incubator`]:https://github.com/networking-incubator/community-operators
