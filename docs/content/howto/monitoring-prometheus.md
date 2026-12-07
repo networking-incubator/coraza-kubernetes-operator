@@ -134,8 +134,8 @@ What each `coraza_xds_stream_closes_total` cause means:
 | `cause` | Meaning |
 |---------|---------|
 | `lifetime_expired` | The stream reached `--xds-stream-max-lifetime` (default 10m) and was closed so the proxy reconnects with a fresh token. A steady rate is normal. |
-| `revoked` | No Engine or Gateway authorizes the stream's identity for its resource any more, or its token now belongs to another pod, for example after an Engine was deleted or retargeted. |
-| `revalidate_failed` | The stream's token was rejected on two revalidation passes in a row (every `--xds-token-review-revalidate`, default 2m). A TokenReview outage does not close streams. |
+| `revoked` | No Engine or Gateway authorizes the stream's identity for its resource any more, or its token's ServiceAccount was recreated with a new UID, for example after an Engine was deleted or retargeted. |
+| `revalidate_failed` | The stream's token was rejected on two revalidation passes with no successful review in between (every `--xds-token-review-revalidate`, default 2m). A TokenReview outage does not close streams. |
 | `resubscribe` | The operator reset the stream so the proxy subscribes again after it rejected a configuration. It follows `coraza_xds_nacks_total{reason="rejected"}`. |
 | `other` | The proxy closed the stream, or the server ended it, including on a refusal counted in `coraza_xds_refusals_total` and on operator shutdown. |
 
@@ -163,7 +163,7 @@ sum by (pod) (rate(coraza_xds_responses_total[10m]))
 |--------|------|-------------|
 | `coraza_xds_refusals_total` | Counter | Requests and streams the listener refused or reset, by `reason`; the reasons are listed in the [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}). |
 | `coraza_xds_auth_successes_total` | Counter | Streams authenticated and admitted. |
-| `coraza_xds_auth_failures_total` | Counter | Authentication and authorization failures, by `result`: `error` for a missing, malformed or rejected token or a failed TokenReview, `unauthorized` for an identity no Engine authorizes for the resource it asked for. |
+| `coraza_xds_auth_failures_total` | Counter | Authentication and authorization failures, by `result`: `error` for a missing, malformed or rejected token or a failed TokenReview, `unauthorized` for an identity no Engine authorizes for the resource it asked for, or, on revalidation, a token whose ServiceAccount was recreated with a new UID (the stream then closes as `revoked`). |
 | `coraza_xds_auth_throttled_total` | Counter | Authentication attempts refused by the per-peer-IP failure budget (`xds.authFailureRate`, `xds.authFailureBurst`). |
 | `coraza_xds_token_review_duration_seconds` | Histogram | Each TokenReview API attempt, retries included, at admission and on revalidation, by `result`: `success` when the API server answered, whether or not it authenticated the token, `error` when the attempt failed or timed out. |
 
