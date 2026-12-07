@@ -1233,7 +1233,7 @@ func TestRejectedRetryResetsOnlyAnOpenStream(t *testing.T) {
 	require.Eventually(t, func() bool { return context.Cause(session.Context()) == ErrResubscribe }, 5*time.Second, 5*time.Millisecond)
 
 	closed, session := open(43)
-	fixture.server.onStreamClosed(closed.streamID, nil)
+	fixture.server.onStreamClosed(context.Background(), closed.streamID, nil)
 	fixture.server.runRejectedRetry(closed)
 	require.NoError(t, session.Context().Err(), "a closed stream must not be reset")
 }
