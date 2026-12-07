@@ -1,0 +1,42 @@
+name: oci-chart
+
+permissions:
+  contents: read
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  push-chart:
+    name: push Helm chart to OCI registry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io
+      CHART_REGISTRY: oci://ghcr.io/networking-incubator/charts
+    steps:
+      - name: set up helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: "v4.2.0"
+
+      # Push the exact .tgz the maintainer validated on the release (built by
+      # release.yml) so OCI consumers can only reach approved versions. The
+      # matching image is already public: build-push-image ran on the tag push.
+      - name: download approved chart from release assets
+        run: gh release download "${TAG}" --pattern 'coraza-kubernetes-operator-*.tgz' --dir dist/
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+
+      - name: log in to ghcr
+        run: helm registry login "${REGISTRY}" --username "${GITHUB_ACTOR}" --password-stdin <<< "${GITHUB_TOKEN}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: push Helm chart
+        run: helm push dist/coraza-kubernetes-operator-*.tgz "${CHART_REGISTRY}"
