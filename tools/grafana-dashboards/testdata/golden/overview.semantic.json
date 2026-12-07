@@ -125,7 +125,7 @@
         "y": 8
       },
       "exprs": [
-        "sum (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) / sum (rate(coraza_xds_responses_total[10m])) and sum (rate(coraza_xds_responses_total[10m])) \u003e 0"
+        "(sum (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum (rate(coraza_xds_responses_total[10m])) * 0) / sum (rate(coraza_xds_responses_total[10m])) and sum (rate(coraza_xds_responses_total[10m])) \u003e 0"
       ]
     },
     {
@@ -224,7 +224,7 @@
         "y": 21
       },
       "exprs": [
-        "sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) / sum by (pod) (rate(coraza_xds_responses_total[10m])) and sum by (pod) (rate(coraza_xds_responses_total[10m])) \u003e 0"
+        "(sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum by (pod) (rate(coraza_xds_responses_total[10m])) * 0) / sum by (pod) (rate(coraza_xds_responses_total[10m])) and sum by (pod) (rate(coraza_xds_responses_total[10m])) \u003e 0"
       ]
     },
     {
