@@ -117,6 +117,7 @@ func addNamespaceInventory(builder *dashboard.DashboardBuilder) {
 	builder.WithPanel(panels.ResourceConditionTable(panels.ConditionTableConfig{
 		ID:             11,
 		Title:          "RuleSources",
+		Description:    "Ready and Degraded condition values per RuleSource (namespace/name).",
 		Metric:         "coraza_rulesource_condition",
 		Conditions:     []string{"Ready", "Degraded"},
 		GridPos:        dashboard.GridPos{H: 8, W: 24, X: 0, Y: rulesourcesRowY + 1},
