@@ -31,6 +31,7 @@ The Coraza Kubernetes Operator Helm chart is located at `charts/coraza-kubernete
 | `logging.level` | string | `info` | Minimum log level (`debug`, `info`, `error`). Only used when `development` is false. |
 | `logging.stacktraceLevel` | string | `error` | Minimum level for stack traces (`info`, `error`, `panic`). Only used when `development` is false. |
 | `logging.timeEncoding` | string | `rfc3339nano` | Timestamp format (`epoch`, `millis`, `nano`, `iso8601`, `rfc3339`, `rfc3339nano`). Only used when `development` is false. |
+| `crdCheckInterval` | string | `10s` | Interval between API discovery checks while waiting for required CRDs before starting controllers. |
 | `istio.revision` | string | `""` | Istio control plane revision label. When empty, no revision label is set on managed resources. |
 | `xds.authFailureRate` | number | `10` | Failed ECDS authentication attempts allowed per second per peer IP. Successful authentication does not consume the bucket. |
 | `xds.authFailureBurst` | int | `1024` | Burst of failed ECDS authentication attempts per peer IP before the rate applies. It also bounds how many new streams from one peer IP can be in token review at once. The budget is per source address, so Gateways that share an address (host-network pods on one node, or pods behind NAT) share it, and a client on that address that sends many invalid tokens can delay those Gateways' reconnects until the budget refills; Gateways whose tokens are already cached are not affected. |

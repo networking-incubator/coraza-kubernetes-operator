@@ -451,6 +451,24 @@ grep -qxE -- " *- --xds-max-connections-per-source=0" <<<"$out" && pass "default
 out=$(render --set xds.maxConnectionsPerSource=4096)
 grep -qxE -- " *- --xds-max-connections-per-source=4096" <<<"$out" && pass "per-source connection cap override passed" || fail "--xds-max-connections-per-source override missing"
 
+# ── Test 30: CRD startup check interval ──────────────────────────────────────
+section "CRD startup check interval"
+out=$(render)
+grep -qxE -- ' *- "--crd-check-interval=10s"' <<<"$out" && pass "default CRD check interval passed" || fail "default --crd-check-interval missing"
+out=$(render --set crdCheckInterval=25s)
+grep -qxE -- ' *- "--crd-check-interval=25s"' <<<"$out" && pass "CRD check interval override passed" || fail "--crd-check-interval override missing"
+for valid in "+5s" "1.5s" "1500ms" "1000000μs"; do
+  out=$(render --set "crdCheckInterval=$valid")
+  grep -qxF -- "            - \"--crd-check-interval=$valid\"" <<<"$out" && pass "CRD check interval $valid accepted" || fail "CRD check interval $valid rejected"
+done
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=0
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=0s
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=500ms
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=.5s
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=-5s
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set-string crdCheckInterval=10
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set 'crdCheckInterval=10s: broken'
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo
 echo "Results: $PASS passed, $FAIL failed"

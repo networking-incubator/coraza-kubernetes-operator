@@ -10,7 +10,7 @@ This guide covers installing the Coraza Kubernetes Operator using Helm on a stan
 ## Prerequisites
 
 - Kubernetes cluster running **v1.32 or later**
-- [Istio](https://istio.io/latest/docs/setup/) installed with [Gateway API CRDs](https://gateway-api.sigs.k8s.io/)
+- [Istio](https://istio.io/latest/docs/setup/) installed with [Gateway API CRDs](https://gateway-api.sigs.k8s.io/) (if the operator is installed first, it stays alive with `/readyz` unready and logs `Waiting for required CRDs` until the CRDs are available)
 - [Helm 3](https://helm.sh/docs/intro/install/) installed
 
 ## Install from the Helm Repository

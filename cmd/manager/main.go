@@ -27,6 +27,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -37,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -102,7 +104,33 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	if err := cfg.validateStartup(podNamespace); err != nil {
+		setupLog.Error(err, "Invalid startup configuration")
+		os.Exit(1)
+	}
+
+	ctx := ctrl.SetupSignalHandler()
+	restConfig := ctrl.GetConfigOrDie()
+
+	kubeClient, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "unable to create kubernetes clientset")
+		os.Exit(1)
+	}
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "unable to create discovery client")
+		os.Exit(1)
+	}
+	if err := waitForRequiredCRDs(ctx, discoveryClient, cfg.probeAddr, cfg.crdCheckInterval, setupLog); err != nil {
+		setupLog.Error(err, "unable to wait for required CRDs")
+		os.Exit(1)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                buildMetricsServerOptions(cfg, tlsOpts),
 		HealthProbeBindAddress: cfg.probeAddr,
@@ -112,12 +140,6 @@ func main() {
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
-		os.Exit(1)
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(mgr.GetConfig())
-	if err != nil {
-		setupLog.Error(err, "unable to create kubernetes clientset")
 		os.Exit(1)
 	}
 
@@ -173,7 +195,7 @@ func main() {
 	setupHealthChecks(mgr, xdsDeps)
 
 	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
@@ -187,6 +209,7 @@ type config struct {
 	metricsAddr       string
 	probeAddr         string
 	enableLeaderElect bool
+	crdCheckInterval  time.Duration
 	metricsCertPath   string
 	metricsCertName   string
 	metricsCertKey    string
@@ -264,6 +287,7 @@ func parseFlags() config {
 		"The name of the xDS serving key file")
 	cfg.xdsLimits = xds.DefaultLimits()
 	cfg.xdsLimits.AddFlags(flag.CommandLine)
+	addStartupFlags(flag.CommandLine, &cfg)
 	addRulePolicyFlags(flag.CommandLine, &cfg)
 
 	opts := zap.Options{Development: false}
@@ -274,6 +298,24 @@ func parseFlags() config {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
 	return cfg
+}
+
+func addStartupFlags(fs *flag.FlagSet, cfg *config) {
+	fs.DurationVar(&cfg.crdCheckInterval, "crd-check-interval", defaultCRDCheckInterval,
+		"Wait time after each API discovery pass while waiting for required CRDs at startup")
+}
+
+func (cfg config) validateStartup(podNamespace string) error {
+	if cfg.crdCheckInterval < minCRDCheckInterval {
+		return fmt.Errorf("crd-check-interval %s must be at least %s", cfg.crdCheckInterval, minCRDCheckInterval)
+	}
+	if err := cfg.xdsLimits.WithDefaults().Validate(); err != nil {
+		return err
+	}
+	if _, _, err := resolveAdvertiseEndpoints(cfg, podNamespace); err != nil {
+		return err
+	}
+	return nil
 }
 
 // addRulePolicyFlags registers the cluster rule policy flags.
@@ -299,11 +341,7 @@ func (cfg config) rulePolicy() (validation.RulePolicy, error) {
 		cfg.ruleMaxRequestBodyLimit, cfg.ruleResponseBodyAccess)
 }
 
-// buildECDSConfig derives the ECDS endpoint and asset base URL from the flags,
-// and loads the CA bundle. A missing CA is not fatal: Engine reconciliation
-// reports TLSNotConfigured instead of rendering an unverified chain. A missing
-// advertise address is fatal: every Engine would fail to render its EnvoyFilter.
-func buildECDSConfig(cfg config, podNamespace string, ca *xds.CASource) (controller.ECDSConfig, string, error) {
+func resolveAdvertiseEndpoints(cfg config, podNamespace string) (string, string, error) {
 	advertise := cfg.xdsAdvertiseAddress
 	if advertise == "" {
 		serviceName := cfg.operatorServiceName
@@ -317,20 +355,30 @@ func buildECDSConfig(cfg config, podNamespace string, ca *xds.CASource) (control
 		}
 	}
 	if advertise == "" {
-		return controller.ECDSConfig{}, "", fmt.Errorf("the xDS advertise address is not configured: set --xds-advertise-address, --operator-service-name, or --operator-name")
+		return "", "", fmt.Errorf("the xDS advertise address is not configured: set --xds-advertise-address, --operator-service-name, or --operator-name")
 	}
-	if advertise != "" {
-		if _, _, err := net.SplitHostPort(advertise); err != nil {
-			// A bracketed IPv6 literal is already a complete host; JoinHostPort
-			// would wrap it a second time.
-			host := strings.TrimSuffix(strings.TrimPrefix(advertise, "["), "]")
-			advertise = net.JoinHostPort(host, strconv.Itoa(cfg.xdsPort))
-		}
+	if _, _, err := net.SplitHostPort(advertise); err != nil {
+		// A bracketed IPv6 literal is already a complete host; JoinHostPort
+		// would wrap it a second time.
+		host := strings.TrimSuffix(strings.TrimPrefix(advertise, "["), "]")
+		advertise = net.JoinHostPort(host, strconv.Itoa(cfg.xdsPort))
 	}
 
 	assetBaseURL := cfg.assetBaseURL
-	if assetBaseURL == "" && advertise != "" {
+	if assetBaseURL == "" {
 		assetBaseURL = "https://" + advertise
+	}
+	return advertise, assetBaseURL, nil
+}
+
+// buildECDSConfig derives the ECDS endpoint and asset base URL from the flags,
+// and loads the CA bundle. A missing CA is not fatal: Engine reconciliation
+// reports TLSNotConfigured instead of rendering an unverified chain. A missing
+// advertise address is fatal: every Engine would fail to render its EnvoyFilter.
+func buildECDSConfig(cfg config, podNamespace string, ca *xds.CASource) (controller.ECDSConfig, string, error) {
+	advertise, assetBaseURL, err := resolveAdvertiseEndpoints(cfg, podNamespace)
+	if err != nil {
+		return controller.ECDSConfig{}, "", err
 	}
 
 	// The listener and the Engine reconciler share one source, so a CA mounted
