@@ -554,7 +554,7 @@ func (s *Server) onStreamOpen(ctx context.Context, streamID int64, _ string) err
 	return nil
 }
 
-func (s *Server) onStreamRequest(streamID int64, req *discoveryv3.DiscoveryRequest) error {
+func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discoveryv3.DiscoveryRequest) error {
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
 		return status.Error(codes.Unauthenticated, "authentication failed")
@@ -1044,7 +1044,7 @@ func (entry *serverStream) answered(req *discoveryv3.DiscoveryRequest) string {
 	return ""
 }
 
-func (s *Server) onStreamClosed(streamID int64, _ *corev3.Node) {
+func (s *Server) onStreamClosed(_ context.Context, streamID int64, _ *corev3.Node) {
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
 		// A refused open also triggers the closed callback; it stored no
