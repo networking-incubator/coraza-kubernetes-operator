@@ -59,11 +59,14 @@ type PublicationReconciler struct {
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 
-	Store     *xds.SnapshotStore
-	Authz     *xds.AuthzIndex
-	Readiness *xds.PublicationReadiness
-	Metrics   *xds.Metrics
-	Limits    xds.Limits
+	Store      *xds.SnapshotStore
+	Authz      *xds.AuthzIndex
+	Readiness  *xds.PublicationReadiness
+	Metrics    *xds.Metrics
+	Limits     xds.Limits
+	inputCache *ruleSetInputCache
+	// inputRetryJitter is the deterministic test seam; nil uses bounded random jitter.
+	inputRetryJitter func(time.Duration) time.Duration
 
 	mu     sync.Mutex
 	states map[types.NamespacedName]*publicationState
@@ -74,6 +77,7 @@ type publicationState struct {
 	acceptedVersion string
 	engineUID       types.UID
 	mismatchSince   time.Time
+	inputSkewSince  time.Time
 }
 
 // SetupWithManager registers the publication controller on every replica.
@@ -176,7 +180,10 @@ func (r *PublicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		r.Readiness.RecordFailure(engine.Namespace, engine.Name, err)
 		log.V(1).Info("Publication: configuration does not match the accepted record", "reason", err.Error())
-		r.recordMismatch(req.NamespacedName)
+		r.recordMismatch(req.NamespacedName, errors.Is(err, errRuleSetInputsChanged))
+		if errors.Is(err, errRuleSetInputsChanged) && refreshErr == nil {
+			return ctrl.Result{RequeueAfter: r.mismatchRetryAfter(req.NamespacedName)}, nil
+		}
 		return ctrl.Result{}, refreshErr
 	}
 
@@ -199,14 +206,33 @@ func (r *PublicationReconciler) reconstruct(ctx context.Context, key types.Names
 		return fmt.Errorf("RuleSet UID does not match the accepted record")
 	}
 
-	inputs, err := loadRuleSetInputs(ctx, r.Client, &ruleset)
+	cachedView, err := loadRuleSetInputView(ctx, r.Client, &ruleset, false)
 	if err != nil {
 		return publicationInputReadError(err)
 	}
-	fingerprint := assemble.Fingerprint(inputs)
-	if state, ok := r.coalescedState(key, accepted.Version, engine.UID); ok && state.fingerprint == fingerprint {
+	fingerprint := cachedView.inputFingerprint()
+	if state, ok := r.coalescedState(key, accepted.Version, engine.UID); ok &&
+		state.fingerprint == fingerprint {
 		return nil
 	}
+	apiReader := apiReaderOrClient(r.APIReader, r.Client)
+	// The authoritative live Engine and RuleSet acceptance check stays immediately
+	// before Store.Replace; an earlier RuleSet GET duplicates it for every Engine.
+	liveView, _, err := loadConsistentRuleSetInputView(
+		ctx,
+		apiReader,
+		&ruleset,
+		cachedView,
+		accepted.RuleSetContentHash,
+		r.inputCache,
+	)
+	if errors.Is(err, errRuleSetInputsChanged) {
+		return err
+	}
+	if err != nil {
+		return publicationInputReadError(err)
+	}
+	inputs := liveView.inputs
 	if err := checkInputsSize(inputs); err != nil {
 		return err
 	}
@@ -262,6 +288,9 @@ func (r *PublicationReconciler) reconstruct(ctx context.Context, key types.Names
 	if err := validateRenderedPayload(artifact, limits); err != nil {
 		return err
 	}
+	if err := r.publicationInputsChanged(ctx, key, engine, accepted, &ruleset, liveView); err != nil {
+		return err
+	}
 
 	if err := r.Store.Replace(&xds.Snapshot{
 		ResourceName: artifact.ResourceName,
@@ -282,6 +311,54 @@ func (r *PublicationReconciler) reconstruct(ctx context.Context, key types.Names
 	)
 	r.Metrics.SetSnapshotVersion(engine.Namespace, engine.Name)
 	r.remember(key, fingerprint, accepted.Version, engine.UID)
+	return nil
+}
+
+func (r *PublicationReconciler) publicationInputsChanged(
+	ctx context.Context,
+	key types.NamespacedName,
+	engine *wafv1alpha1.Engine,
+	accepted *wafv1alpha1.EngineAcceptedConfiguration,
+	ruleset *wafv1alpha1.RuleSet,
+	inputs ruleSetInputView,
+) error {
+	reader := apiReaderOrClient(r.APIReader, r.Client)
+	var currentEngine wafv1alpha1.Engine
+	if err := reader.Get(ctx, key, &currentEngine); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("engine is not available")
+		}
+		return &transientError{err: err}
+	}
+	if currentEngine.UID != engine.UID || currentEngine.Generation != engine.Generation ||
+		!apiequality.Semantic.DeepEqual(acceptedConfiguration(&currentEngine), accepted) {
+		return fmt.Errorf("%w: Engine acceptance changed during reconstruction", errRuleSetInputsChanged)
+	}
+
+	var cachedRuleSet, liveRuleSet wafv1alpha1.RuleSet
+	if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &cachedRuleSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("referenced RuleSet is not available")
+		}
+		return &transientError{err: err}
+	}
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &liveRuleSet); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("referenced RuleSet is not available")
+		}
+		return &transientError{err: err}
+	}
+	if !sameRuleSetAcceptanceView(ruleset, &cachedRuleSet) || !sameRuleSetAcceptanceView(ruleset, &liveRuleSet) {
+		return fmt.Errorf("%w: RuleSet changed during reconstruction", errRuleSetInputsChanged)
+	}
+
+	cachedInputs, err := loadRuleSetInputView(ctx, r.Client, &cachedRuleSet, false)
+	if err != nil {
+		return publicationInputReadError(err)
+	}
+	if !inputs.sameState(cachedInputs) {
+		return fmt.Errorf("%w: RuleSet inputs changed during reconstruction", errRuleSetInputsChanged)
+	}
 	return nil
 }
 
@@ -354,7 +431,11 @@ func (r *PublicationReconciler) remember(
 	if r.states == nil {
 		r.states = make(map[types.NamespacedName]*publicationState)
 	}
-	r.states[key] = &publicationState{fingerprint: fingerprint, acceptedVersion: acceptedVersion, engineUID: engineUID}
+	r.states[key] = &publicationState{
+		fingerprint:     fingerprint,
+		acceptedVersion: acceptedVersion,
+		engineUID:       engineUID,
+	}
 }
 
 // clearMismatch keeps the coalescing fingerprint after a successful publish,
@@ -365,6 +446,7 @@ func (r *PublicationReconciler) clearMismatch(key types.NamespacedName) {
 	defer r.mu.Unlock()
 	if state, ok := r.states[key]; ok {
 		state.mismatchSince = time.Time{}
+		state.inputSkewSince = time.Time{}
 	}
 }
 
@@ -374,7 +456,7 @@ func (r *PublicationReconciler) clearState(key types.NamespacedName) {
 	delete(r.states, key)
 }
 
-func (r *PublicationReconciler) recordMismatch(key types.NamespacedName) {
+func (r *PublicationReconciler) recordMismatch(key types.NamespacedName, inputSkew bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.states == nil {
@@ -385,9 +467,29 @@ func (r *PublicationReconciler) recordMismatch(key types.NamespacedName) {
 		state = &publicationState{}
 		r.states[key] = state
 	}
+	now := time.Now()
 	if state.mismatchSince.IsZero() {
-		state.mismatchSince = time.Now()
+		state.mismatchSince = now
 	}
+	if inputSkew {
+		if state.inputSkewSince.IsZero() {
+			state.inputSkewSince = now
+		}
+	} else {
+		state.inputSkewSince = time.Time{}
+	}
+}
+
+func (r *PublicationReconciler) mismatchRetryAfter(key types.NamespacedName) time.Duration {
+	r.mu.Lock()
+	state := r.states[key]
+	delay := ruleInputConsistencyRetry
+	if state != nil && !state.inputSkewSince.IsZero() {
+		delay = ruleInputConsistencyRetryAfter(time.Since(state.inputSkewSince))
+	}
+	r.mu.Unlock()
+
+	return ruleInputConsistencyRetryDelay(delay, r.inputRetryJitter)
 }
 
 // oldestMismatchSeconds reports the age of the oldest accepted configuration

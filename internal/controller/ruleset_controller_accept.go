@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,7 +38,7 @@ import (
 // acceptRules records the content hash of the assembled RuleSet and marks it
 // Ready in one status patch. The inputs are re-read first: if the RuleSet, any
 // RuleSource, or any RuleData changed since they were loaded, nothing is
-// accepted and the RuleSet is requeued.
+// accepted and the caller retries after a consistency delay.
 func (r *RuleSetReconciler) acceptRules(
 	ctx context.Context,
 	log logr.Logger,
@@ -48,27 +47,27 @@ func (r *RuleSetReconciler) acceptRules(
 	content assemble.Content,
 	inputs assemble.Inputs,
 	unsupportedMsg string,
-) (ctrl.Result, error) {
+) (bool, error) {
 	hash, err := render.RuleSetContentHash(content)
 	if err != nil {
-		return ctrl.Result{}, err
+		return false, err
 	}
 
 	changed, err := r.inputsChanged(ctx, ruleset, inputs)
 	if err != nil {
-		return ctrl.Result{}, err
+		return false, err
 	}
 	if changed {
-		logInfo(log, req, "RuleSet", "Inputs changed before acceptance; requeueing")
-		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
+		logInfo(log, req, "RuleSet", "Inputs changed before acceptance; retrying for a consistent view")
+		return false, nil
 	}
 
 	statusMsg := buildAcceptReadyMessage(ruleset.Namespace, ruleset.Name, unsupportedMsg)
 	if err := patchRuleSetAccepted(ctx, r.Status(), r.Recorder, log, req, ruleset, hash, statusMsg); err != nil {
-		return ctrl.Result{}, err
+		return false, err
 	}
 	logInfo(log, req, "RuleSet", "Accepted rules", "contentHash", hash)
-	return ctrl.Result{}, nil
+	return true, nil
 }
 
 // inputsChanged reports whether the RuleSet or any of its resolved inputs

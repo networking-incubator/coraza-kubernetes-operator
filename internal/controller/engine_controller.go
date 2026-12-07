@@ -71,6 +71,7 @@ type EngineReconciler struct {
 	Metrics  *CorazaMetrics
 
 	client.Client
+	APIReader     client.Reader
 	istioRevision string
 	// xdsConfig carries the ECDS endpoint and CA material injected into the
 	// EnvoyFilter.
@@ -80,6 +81,8 @@ type EngineReconciler struct {
 	assetBaseURL      string
 	operatorNamespace string
 	renderCache       engineRenderCache
+	inputCache        *ruleSetInputCache
+	inputRetries      inputConsistencyRetries
 	// Limits bounds the configuration an Engine may accept. Acceptance must
 	// reject content the ECDS serving plane could not deliver.
 	Limits xds.Limits
@@ -208,6 +211,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			if cleanupErr := r.cleanupNetworkPolicy(ctx, log, req); cleanupErr != nil {
 				return ctrl.Result{}, cleanupErr
 			}
+			r.inputRetries.clear(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 
@@ -230,6 +234,9 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// the finalizer so the Engine can be garbage-collected.
 	if deleting, err := r.handleNetworkPolicyDeletion(ctx, log, req, &engine); deleting || err != nil {
 		r.renderCache.delete(req.NamespacedName)
+		if err == nil {
+			r.inputRetries.clear(req.NamespacedName)
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -238,6 +245,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if added, err := r.ensureNetworkPolicyFinalizer(ctx, log, req, &engine); err != nil {
 		return ctrl.Result{}, err
 	} else if added {
+		r.inputRetries.clear(req.NamespacedName)
 		// The finalizer patch updated the Engine on the API server. Because
 		// the Engine watch uses GenerationChangedPredicate (metadata-only
 		// changes don't bump generation), we must explicitly requeue rather
@@ -268,6 +276,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if err := r.rejectTarget(ctx, log, req, &engine, "TargetNotFound", msg); err != nil {
 			return ctrl.Result{}, err
 		}
+		r.inputRetries.clear(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 
@@ -279,6 +288,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if err := r.rejectTarget(ctx, log, req, &engine, "TargetConflict", msg); err != nil {
 			return ctrl.Result{}, err
 		}
+		r.inputRetries.clear(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 
@@ -304,6 +314,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if degraded, err := r.isRuleSetDegraded(ctx, log, req, &engine); err != nil {
 		return ctrl.Result{}, err
 	} else if degraded {
+		r.inputRetries.clear(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 
@@ -328,6 +339,7 @@ func (r *EngineReconciler) handleInvalidDriverConfiguration(ctx context.Context,
 		return fmt.Errorf("validation failed: %w (status patch also failed: %v)", err, patchErr)
 	}
 
+	r.inputRetries.clear(req.NamespacedName)
 	return err
 }
 

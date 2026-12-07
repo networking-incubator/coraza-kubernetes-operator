@@ -269,8 +269,25 @@ func patchDegraded(
 	reason, message string,
 	mutate ...func(),
 ) error {
+	return patchDegradedWithOptions(ctx, statusWriter, recorder, log, req, kind, obj, conditions, generation, reason, message, nil, mutate...)
+}
+
+func patchDegradedWithOptions(
+	ctx context.Context,
+	statusWriter client.StatusWriter,
+	recorder events.EventRecorder,
+	log logr.Logger,
+	req ctrl.Request,
+	kind string,
+	obj client.Object,
+	conditions *[]metav1.Condition,
+	generation int64,
+	reason, message string,
+	patchOptions []client.MergeFromOption,
+	mutate ...func(),
+) error {
 	recorder.Eventf(obj, nil, "Warning", reason, "Reconcile", truncateEventNote(message))
-	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
+	patch := client.MergeFromWithOptions(obj.DeepCopyObject().(client.Object), patchOptions...)
 	before := snapshotConditions(*conditions)
 	for _, m := range mutate {
 		m()
@@ -341,9 +358,10 @@ func patchReady(
 	conditions *[]metav1.Condition,
 	generation int64,
 	reason, message string,
+	patchOptions ...client.MergeFromOption,
 ) error {
 	recorder.Eventf(obj, nil, "Normal", reason, "Reconcile", truncateEventNote(message))
-	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
+	patch := client.MergeFromWithOptions(obj.DeepCopyObject().(client.Object), patchOptions...)
 	before := snapshotConditions(*conditions)
 	applyStatusReady(conditions, generation, reason, message)
 	if err := statusWriter.Patch(ctx, obj, patch); err != nil {

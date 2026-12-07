@@ -225,7 +225,11 @@ func TestInvalidIncludedRuleDataIsDegraded(t *testing.T) {
 					LastTransitionTime: metav1.Now(),
 				})
 			}
-			data := utils.NewTestRuleData("invalid-include-data", testNamespace, tt.files)
+			files := tt.files
+			if len(files) == 0 {
+				files = map[string]string{"unused.data": "placeholder\n"}
+			}
+			data := utils.NewTestRuleData("invalid-include-data", testNamespace, files)
 			ruleset := utils.NewTestRuleSet(utils.RuleSetOptions{
 				Name:      "invalid-include-ruleset",
 				Namespace: testNamespace,

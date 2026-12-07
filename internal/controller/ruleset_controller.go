@@ -27,6 +27,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -69,16 +70,19 @@ const ruleSourceValidationRequeue = 3 * time.Second
 // RuleSetReconciler reconciles a RuleSet object
 type RuleSetReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder events.EventRecorder
-	Metrics  *CorazaMetrics
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Recorder  events.EventRecorder
+	Metrics   *CorazaMetrics
 	// RulePolicy is the cluster rule policy applied to content not accepted yet.
 	RulePolicy validation.RulePolicy
 	// Limits are the delivery limits Engines enforce. The RuleSet refuses
 	// content past them, so an Engine never has to withdraw what it serves.
 	Limits xds.Limits
 	// MaxRules bounds the rules of one RuleSet; zero means DefaultMaxRules.
-	MaxRules int
+	MaxRules     int
+	inputCache   *ruleSetInputCache
+	inputRetries inputConsistencyRetries
 
 	// results holds each RuleSet's contentResults.
 	resultsMu sync.Mutex
@@ -139,7 +143,11 @@ func (r *RuleSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // -----------------------------------------------------------------------------
 
 // Reconcile handles reconciliation of RuleSet resources
-func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
+	defer func() {
+		r.clearInputConsistencyRetryWhenReady(req, result, reconcileErr)
+	}()
+
 	log := logf.FromContext(ctx)
 
 	logDebug(log, req, "RuleSet", "Starting reconciliation")
@@ -147,6 +155,7 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.Get(ctx, req.NamespacedName, &ruleset); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forgetContentResults(req.NamespacedName)
+			r.inputCache.invalidate(req.NamespacedName)
 			r.Metrics.ForgetRuleSet(req.Namespace, req.Name)
 			r.reconcileRuleDataMetrics(ctx, req.Namespace)
 			return ctrl.Result{}, nil
@@ -239,6 +248,15 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				return ctrl.Result{}, nil
 			}
 		}
+		changed, err := r.ruleSetInputsChanged(ctx, &ruleset, prepared.inputView)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if changed {
+			r.inputCache.invalidate(req.NamespacedName)
+			return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+		}
+		r.rememberAcceptedRuleSetInputs(ctx, &ruleset, prepared.inputView, contentHash)
 		return ctrl.Result{}, nil
 	}
 
@@ -266,21 +284,44 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
-	logInfo(log, req, "RuleSet", "Accepting rules")
-	result, err = r.acceptRules(ctx, log, req, &ruleset, content, inputs, unsupportedMsg)
+	changed, err := r.ruleSetInputsChanged(ctx, &ruleset, prepared.inputView)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if result.RequeueAfter == 0 {
-		r.Metrics.IncRuleSetValidation(req.Namespace, "valid")
-		r.Metrics.ObserveRuleSetValidation(req.Namespace, "valid", validationDur)
+	if changed {
+		r.inputCache.invalidate(req.NamespacedName)
+		return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
 	}
-	return result, nil
+
+	logInfo(log, req, "RuleSet", "Accepting rules")
+	accepted, err := r.acceptRules(ctx, log, req, &ruleset, content, inputs, unsupportedMsg)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !accepted {
+		r.inputCache.invalidate(req.NamespacedName)
+		return ctrl.Result{RequeueAfter: r.inputRetries.delay(req.NamespacedName)}, nil
+	}
+	r.rememberAcceptedRuleSetInputs(ctx, &ruleset, prepared.inputView, contentHash)
+	r.Metrics.IncRuleSetValidation(req.Namespace, "valid")
+	r.Metrics.ObserveRuleSetValidation(req.Namespace, "valid", validationDur)
+	return ctrl.Result{}, nil
+}
+
+func (r *RuleSetReconciler) clearInputConsistencyRetryWhenReady(
+	req ctrl.Request,
+	result ctrl.Result,
+	err error,
+) {
+	if err == nil && (result.RequeueAfter == 0 || result.RequeueAfter == ruleSourceValidationRequeue) {
+		r.inputRetries.clear(req.NamespacedName)
+	}
 }
 
 // preparedRuleSet is the assembled content and its validation timing.
 type preparedRuleSet struct {
 	inputs         assemble.Inputs
+	inputView      ruleSetInputView
 	content        assemble.Content
 	contentHash    string
 	assembleDur    time.Duration
@@ -304,29 +345,13 @@ func (r *RuleSetReconciler) prepareRuleSetInputs(ctx context.Context, log logr.L
 		return nil, ctrl.Result{}, nil
 	}
 
-	logDebug(log, req, "RuleSet", "Loading RuleData objects")
-	dataInputs, done, err := r.loadData(ctx, log, req, ruleset)
-	if done || err != nil {
-		return nil, ctrl.Result{}, err
-	}
-
 	logDebug(log, req, "RuleSet", "Loading RuleSource objects")
-	sourceInputs, done, requeueAfter, err := r.loadSources(ctx, log, req, ruleset)
-	if err != nil {
-		return nil, ctrl.Result{}, err
+	inputView, result, err := r.resolveRuleSetInputView(ctx, log, req, ruleset)
+	if inputView == nil {
+		return nil, result, err
 	}
-	if done {
-		return nil, ctrl.Result{RequeueAfter: requeueAfter}, nil
-	}
+	inputs := inputView.inputs
 
-	inputs := assemble.Inputs{
-		RuleSetUID:       ruleset.UID,
-		RuleSetName:      ruleset.Name,
-		Namespace:        ruleset.Namespace,
-		EmptyRulesPolicy: assemble.EmptyRulesPolicy(ruleset.Spec.EmptyRulesPolicy),
-		Sources:          sourceInputs,
-		Data:             dataInputs,
-	}
 	// Content past what one configuration can carry is refused before it is
 	// assembled.
 	if err := checkInputsSize(inputs); err != nil {
@@ -361,6 +386,7 @@ func (r *RuleSetReconciler) prepareRuleSetInputs(ctx context.Context, log logr.L
 
 	return &preparedRuleSet{
 		inputs:         inputs,
+		inputView:      *inputView,
 		content:        content,
 		contentHash:    contentHash,
 		assembleDur:    assembleDur,
@@ -517,16 +543,38 @@ func ruleSourceWatchPredicate() predicate.Predicate {
 	)
 }
 
-// ruleDataWatchPredicate enqueues referencing RuleSets (or refreshes namespace
-// ruledata totals) when RuleData is created, updated, or deleted.
+// ruleDataWatchPredicate enqueues on spec changes and externally changed status;
+// the RuleSet's own Ready=Loaded write is already handled by its reconcile.
 func ruleDataWatchPredicate() predicate.Predicate {
 	return predicate.Or(
 		predicate.GenerationChangedPredicate{},
 		predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return true },
-			DeleteFunc:  func(event.DeleteEvent) bool { return true },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			CreateFunc: func(event.CreateEvent) bool { return true },
+			DeleteFunc: func(event.DeleteEvent) bool { return true },
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				oldData, ok1 := e.ObjectOld.(*wafv1alpha1.RuleData)
+				newData, ok2 := e.ObjectNew.(*wafv1alpha1.RuleData)
+				return ok1 && ok2 &&
+					!apiequality.Semantic.DeepEqual(oldData.Status, newData.Status) &&
+					!ruleDataLoadedStatusTransition(oldData, newData)
+			},
 			GenericFunc: func(event.GenericEvent) bool { return false },
 		},
 	)
+}
+
+// ruleDataLoadedStatusTransition is the Ready update that the RuleSet reconciler
+// just wrote after recording status and metrics for this RuleData.
+func ruleDataLoadedStatusTransition(oldData, newData *wafv1alpha1.RuleData) bool {
+	if oldData.Generation != newData.Generation ||
+		isConditionCurrent(oldData.Status.Conditions, conditionReady, "Loaded", newData.Generation) ||
+		!isConditionCurrent(newData.Status.Conditions, conditionReady, "Loaded", newData.Generation) {
+		return false
+	}
+
+	oldConditions := append([]metav1.Condition(nil), oldData.Status.Conditions...)
+	newConditions := append([]metav1.Condition(nil), newData.Status.Conditions...)
+	apimeta.RemoveStatusCondition(&oldConditions, conditionReady)
+	apimeta.RemoveStatusCondition(&newConditions, conditionReady)
+	return apiequality.Semantic.DeepEqual(oldConditions, newConditions)
 }
