@@ -21,6 +21,8 @@ type PanelSemantics struct {
 	Type            string   `json:"type"`
 	Title           string   `json:"title"`
 	Collapsed       bool     `json:"collapsed,omitempty"`
+	// Row is the ID of the collapsed row holding the panel, 0 at top level.
+	Row             uint32   `json:"row,omitempty"`
 	GridPos         gridPos  `json:"gridPos,omitempty"`
 	Exprs           []string `json:"exprs,omitempty"`
 	TransformationIDs []string `json:"transformationIds,omitempty"`
@@ -141,20 +143,21 @@ func semanticsFromRaw(raw rawDashboard) DashboardSemantics {
 		return sem.Vars[i].Name < sem.Vars[j].Name
 	})
 
-	sem.Panels = panelSemantics(raw.Panels)
+	sem.Panels = panelSemantics(raw.Panels, 0)
 
 	return sem
 }
 
 // panelSemantics lists panels in order, each collapsed row followed by the
-// panels it holds.
-func panelSemantics(raws []rawPanel) []PanelSemantics {
+// panels it holds, tagged with the row's ID.
+func panelSemantics(raws []rawPanel, row uint32) []PanelSemantics {
 	var out []PanelSemantics
 	for _, panel := range raws {
 		ps := PanelSemantics{
 			Type:      panel.Type,
 			Title:     panel.Title,
 			Collapsed: panel.Collapsed,
+			Row:       row,
 		}
 		if panel.ID != nil {
 			ps.ID = *panel.ID
@@ -172,7 +175,7 @@ func panelSemantics(raws []rawPanel) []PanelSemantics {
 			ps.TransformationIDs = append(ps.TransformationIDs, tr.ID)
 		}
 		out = append(out, ps)
-		out = append(out, panelSemantics(panel.Panels)...)
+		out = append(out, panelSemantics(panel.Panels, ps.ID)...)
 	}
 	return out
 }

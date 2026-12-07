@@ -1252,7 +1252,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {

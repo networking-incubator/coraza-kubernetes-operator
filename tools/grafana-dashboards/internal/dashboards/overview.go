@@ -63,7 +63,7 @@ func addOverviewIntro(builder *dashboard.DashboardBuilder) {
 	)
 }
 
-// Stat thresholds: the healthy step is transparent, so only a tile that needs
+// Stat thresholds: the healthy step is "text", so only a value that needs
 // attention takes a color.
 func addHealthSummary(builder *dashboard.DashboardBuilder) {
 	builder.WithRow(dashboard.NewRowBuilder("Health summary").
@@ -80,7 +80,7 @@ func addHealthSummary(builder *dashboard.DashboardBuilder) {
 			expr:        "coraza:engines_not_ready:count",
 			description: "Recording rule from PrometheusRule. Count of Engines where Ready != True. Open Resource drill-down to find them.",
 			unit:        "none",
-			steps:       []panels.ThresholdStep{{Color: "transparent"}, {Value: floatPtr(1), Color: "red"}},
+			steps:       []panels.ThresholdStep{{Color: "text"}, {Value: floatPtr(1), Color: "red"}},
 			links:       drillDown(),
 		},
 		{
@@ -88,7 +88,7 @@ func addHealthSummary(builder *dashboard.DashboardBuilder) {
 			expr:        "coraza:rulesets_not_ready:count",
 			description: "Recording rule from PrometheusRule. Count of RuleSets where Ready != True. Open Resource drill-down to find them.",
 			unit:        "none",
-			steps:       []panels.ThresholdStep{{Color: "transparent"}, {Value: floatPtr(1), Color: "red"}},
+			steps:       []panels.ThresholdStep{{Color: "text"}, {Value: floatPtr(1), Color: "red"}},
 			links:       drillDown(),
 		},
 		{
@@ -97,7 +97,7 @@ func addHealthSummary(builder *dashboard.DashboardBuilder) {
 			description: "Recording rule from PrometheusRule. RuleSources in Degraded condition. Open Resource drill-down to find them.",
 			unit:        "none",
 			steps: []panels.ThresholdStep{
-				{Color: "transparent"},
+				{Color: "text"},
 				{Value: floatPtr(1), Color: "yellow"},
 				{Value: floatPtr(2), Color: "red"},
 			},
@@ -114,7 +114,7 @@ func addHealthSummary(builder *dashboard.DashboardBuilder) {
 			description: "Ratio of reconcile errors to total reconciles (5m rate).",
 			unit:        "percentunit",
 			steps: []panels.ThresholdStep{
-				{Color: "transparent"},
+				{Color: "text"},
 				{Value: floatPtr(0.01), Color: "yellow"},
 				{Value: floatPtr(0.1), Color: "red"},
 			},
@@ -128,14 +128,14 @@ func addHealthSummary(builder *dashboard.DashboardBuilder) {
 
 // ecdsHealth is the serving-plane stat row. Thresholds match the alerts.
 func ecdsHealth() []healthStat {
-	verified := []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "transparent"}}
+	verified := []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "text"}}
 	return []healthStat{
 		{
 			title:       "Gateway streams",
 			expr:        "sum(coraza_xds_streams_active)",
 			description: "Registered ECDS streams across all replicas. 0 means no Gateway proxy is subscribed to WAF configuration.",
 			unit:        "none",
-			steps:       []panels.ThresholdStep{{Color: "transparent"}},
+			steps:       []panels.ThresholdStep{{Color: "text"}},
 			graph:       common.BigValueGraphModeArea,
 		},
 		{
@@ -145,7 +145,7 @@ func ecdsHealth() []healthStat {
 			description: "Highest share of --xds-max-streams admitted on any replica. CorazaXDSStreamSaturation fires above 80% for 10m.",
 			unit:        "percentunit",
 			steps: []panels.ThresholdStep{
-				{Color: "transparent"},
+				{Color: "text"},
 				{Value: floatPtr(0.8), Color: "yellow"},
 				{Value: floatPtr(0.95), Color: "red"},
 			},
@@ -154,10 +154,10 @@ func ecdsHealth() []healthStat {
 		{
 			title:       "NACK ratio",
 			expr:        nackRatio("", 10),
-			description: "Rejected NACKs per ECDS response over 10m, all replicas: the window the ECDS NACK ratio graph and CorazaXDSConfigurationRejected use. No data when nothing was sent. The alert fires above 50% on a replica.",
+			description: "Rejected NACKs per ECDS response over 10m, all replicas: the window the ECDS NACK ratio graph and CorazaXDSConfigurationRejected use. No data when nothing was sent. The alert fires when a replica stays above 50% for 15m while rejections continue (one in the last 2m), so a high value after rejections stopped does not fire it.",
 			unit:        "percentunit",
 			steps: []panels.ThresholdStep{
-				{Color: "transparent"},
+				{Color: "text"},
 				{Value: floatPtr(0.1), Color: "yellow"},
 				{Value: floatPtr(0.5), Color: "red"},
 			},
@@ -172,7 +172,7 @@ func ecdsHealth() []healthStat {
 			steps: []panels.ThresholdStep{
 				{Color: "red"},
 				{Value: floatPtr(7), Color: "yellow"},
-				{Value: floatPtr(30), Color: "transparent"},
+				{Value: floatPtr(30), Color: "text"},
 			},
 		},
 		{
@@ -312,10 +312,10 @@ func ecdsDelivery() section {
 		series(panels.TimeseriesPanelConfig{
 			ID:          44,
 			Title:       "ECDS NACK ratio (10m)",
-			Description: "Rejected NACKs per response sent over 10m, the window CorazaXDSConfigurationRejected uses; the dashed line is its 50% threshold. Brief rejections are normal while a new Gateway pod caches the WASM module; a sustained ratio is not.",
+			Description: "Rejected NACKs per response sent over 10m. The dashed line is the 50% ratio threshold of CorazaXDSConfigurationRejected, which also needs a rejection in the last 2m and holds for 15m, so a high ratio after rejections stopped does not fire it. The ratio can pass 100% when responses sent before the window are rejected inside it. Brief rejections are normal while a new Gateway pod caches the WASM module; a sustained ratio is not.",
 			Unit:        "percentunit",
 			Hue:         panels.ProblemHue,
-			Max:         floatPtr(1),
+			SoftMax:     floatPtr(1),
 			Thresholds:  []panels.ThresholdStep{{Color: "transparent"}, {Value: floatPtr(0.5), Color: "red"}},
 			Queries:     []prom.QuerySpec{{Expr: nackRatio("by (pod) ", 10), Legend: "{{pod}}"}},
 		}),

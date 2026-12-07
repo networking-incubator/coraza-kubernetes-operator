@@ -23,8 +23,9 @@ type TimeseriesPanelConfig struct {
 	Hue string
 	// Thresholds draw dashed reference lines, for example at an alert value.
 	Thresholds []ThresholdStep
-	// Max fixes the top of the axis, for example 1 for a ratio.
-	Max *float64
+	// SoftMax keeps the axis at least this high, for example 1 for a ratio,
+	// and lets it grow when a value goes past it.
+	SoftMax *float64
 	// LimitSeries matches series drawn as a grey dashed limit line, for example
 	// a configured maximum.
 	LimitSeries string
@@ -34,8 +35,9 @@ type TimeseriesPanelConfig struct {
 const ProblemHue = "red"
 
 // problemSeries matches legends of series that count problems, so they stay
-// warm whatever the panel's hue. Grafana reads /.../i as a substring regex.
-const problemSeries = "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+// warm whatever the panel's hue. Grafana reads /.../i as a substring regex; a
+// word counts only at the start or after a space, so a pod name never matches.
+const problemSeries = "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
 
 // TimeseriesPanel builds a timeseries panel: series in shades of one calm hue,
 // problem series in ProblemHue.
@@ -87,8 +89,8 @@ func TimeseriesPanel(cfg TimeseriesPanelConfig) *timeseries.PanelBuilder {
 		b = b.Thresholds(AbsoluteThresholds(cfg.Thresholds)).
 			ThresholdsStyle(common.NewGraphThresholdsStyleConfigBuilder().Mode(common.GraphThresholdsStyleModeDashed))
 	}
-	if cfg.Max != nil {
-		b = b.Max(*cfg.Max)
+	if cfg.SoftMax != nil {
+		b = b.AxisSoftMax(*cfg.SoftMax)
 	}
 	return b
 }

@@ -26,8 +26,9 @@ type StatPanelConfig struct {
 	Links []cog.Builder[dashboard.DashboardLink]
 }
 
-// StatPanel builds a stat panel. Its background takes the threshold color, so a
-// healthy step should be "transparent" to keep healthy tiles calm.
+// StatPanel builds a stat panel. The value and its sparkline take the threshold
+// color, so a healthy step should be "text" to keep healthy tiles calm and
+// their sparklines visible.
 func StatPanel(cfg StatPanelConfig) *stat.PanelBuilder {
 	// Without a sparkline the stat shows the current value only: an instant
 	// query returns nothing once the series is stale, where a range query
@@ -47,7 +48,7 @@ func StatPanel(cfg StatPanelConfig) *stat.PanelBuilder {
 		Unit(cfg.Unit).
 		ColorScheme(dashboard.NewFieldColorBuilder().Mode(dashboard.FieldColorModeIdThresholds)).
 		Thresholds(AbsoluteThresholds(cfg.Steps)).
-		ColorMode(common.BigValueColorModeBackground).
+		ColorMode(common.BigValueColorModeValue).
 		GraphMode(graphMode).
 		ReduceOptions(common.NewReduceDataOptionsBuilder().Calcs([]string{"lastNotNull"})).
 		WithTarget(query)

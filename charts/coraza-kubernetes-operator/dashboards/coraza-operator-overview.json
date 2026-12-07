@@ -95,7 +95,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -116,7 +116,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               },
               {
                 "value": 1,
@@ -177,7 +177,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -198,7 +198,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               },
               {
                 "value": 1,
@@ -259,7 +259,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -280,7 +280,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               },
               {
                 "value": 1,
@@ -330,7 +330,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "area",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -351,7 +351,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               },
               {
                 "value": 0.01,
@@ -401,7 +401,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "area",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -422,7 +422,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               }
             ]
           },
@@ -464,7 +464,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "area",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -485,7 +485,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               },
               {
                 "value": 0.8,
@@ -520,7 +520,7 @@
         }
       ],
       "title": "NACK ratio",
-      "description": "Rejected NACKs per ECDS response over 10m, all replicas: the window the ECDS NACK ratio graph and CorazaXDSConfigurationRejected use. No data when nothing was sent. The alert fires above 50% on a replica.",
+      "description": "Rejected NACKs per ECDS response over 10m, all replicas: the window the ECDS NACK ratio graph and CorazaXDSConfigurationRejected use. No data when nothing was sent. The alert fires when a replica stays above 50% for 15m while rejections continue (one in the last 2m), so a high value after rejections stopped does not fire it.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -535,7 +535,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "area",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -556,7 +556,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "transparent"
+                "color": "text"
               },
               {
                 "value": 0.1,
@@ -606,7 +606,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -635,7 +635,7 @@
               },
               {
                 "value": 30,
-                "color": "transparent"
+                "color": "text"
               }
             ]
           },
@@ -677,7 +677,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -717,7 +717,7 @@
               },
               {
                 "value": 1,
-                "color": "transparent"
+                "color": "text"
               }
             ]
           },
@@ -759,7 +759,7 @@
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -799,7 +799,7 @@
               },
               {
                 "value": 1,
-                "color": "transparent"
+                "color": "text"
               }
             ]
           },
@@ -907,7 +907,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1035,7 +1035,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1067,7 +1067,7 @@
         }
       ],
       "title": "ECDS NACK ratio (10m)",
-      "description": "Rejected NACKs per response sent over 10m, the window CorazaXDSConfigurationRejected uses; the dashed line is its 50% threshold. Brief rejections are normal while a new Gateway pod caches the WASM module; a sustained ratio is not.",
+      "description": "Rejected NACKs per response sent over 10m. The dashed line is the 50% ratio threshold of CorazaXDSConfigurationRejected, which also needs a rejection in the last 2m and holds for 15m, so a high ratio after rejections stopped does not fire it. The ratio can pass 100% when responses sent before the window are rejected inside it. Brief rejections are normal while a new Gateway pod caches the WASM module; a sustained ratio is not.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -1095,7 +1095,6 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "max": 1,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -1122,6 +1121,7 @@
             "fillOpacity": 10,
             "showPoints": "never",
             "axisSoftMin": 0,
+            "axisSoftMax": 1,
             "spanNulls": true
           }
         },
@@ -1129,7 +1129,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1222,7 +1222,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1310,7 +1310,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1387,7 +1387,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1477,7 +1477,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1554,7 +1554,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1642,7 +1642,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1719,7 +1719,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1819,7 +1819,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -1918,7 +1918,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2022,7 +2022,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2110,7 +2110,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2214,7 +2214,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2305,7 +2305,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2382,7 +2382,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2470,7 +2470,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2558,7 +2558,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2649,7 +2649,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2726,7 +2726,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2814,7 +2814,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2891,7 +2891,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2968,7 +2968,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -3045,7 +3045,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
