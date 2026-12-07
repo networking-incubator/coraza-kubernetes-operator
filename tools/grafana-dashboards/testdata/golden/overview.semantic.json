@@ -354,6 +354,7 @@
       "id": 45,
       "type": "timeseries",
       "title": "Refusals and stream-limit rejections",
+      "row": 59,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -369,6 +370,7 @@
       "id": 47,
       "type": "timeseries",
       "title": "Authentication",
+      "row": 59,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -385,6 +387,7 @@
       "id": 48,
       "type": "timeseries",
       "title": "TokenReview latency",
+      "row": 59,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -400,6 +403,7 @@
       "id": 50,
       "type": "timeseries",
       "title": "Reconstruction failures",
+      "row": 59,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -415,6 +419,7 @@
       "id": 52,
       "type": "timeseries",
       "title": "xDS certificate days to expiry",
+      "row": 59,
       "gridPos": {
         "h": 8,
         "w": 24,
@@ -442,6 +447,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "RuleSource validation rate",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -456,6 +462,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "RuleSet validation rate",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -470,6 +477,7 @@
       "id": 17,
       "type": "timeseries",
       "title": "RuleSource validation duration",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -485,6 +493,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "RuleSet validation duration",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -512,6 +521,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "API request rate",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -526,6 +536,7 @@
       "id": 31,
       "type": "timeseries",
       "title": "API errors (non-2xx)",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -540,6 +551,7 @@
       "id": 32,
       "type": "timeseries",
       "title": "API request latency (p50, p99)",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -555,6 +567,7 @@
       "id": 33,
       "type": "timeseries",
       "title": "Workqueue retries",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -569,6 +582,7 @@
       "id": 34,
       "type": "timeseries",
       "title": "Longest running processor",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -583,6 +597,7 @@
       "id": 35,
       "type": "timeseries",
       "title": "Unfinished work",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -609,6 +624,7 @@
       "id": 37,
       "type": "table",
       "title": "Engines",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
@@ -626,6 +642,7 @@
       "id": 38,
       "type": "table",
       "title": "RuleSets",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
@@ -643,6 +660,7 @@
       "id": 39,
       "type": "table",
       "title": "RuleSources",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
@@ -660,6 +678,7 @@
       "id": 40,
       "type": "table",
       "title": "RuleData",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,

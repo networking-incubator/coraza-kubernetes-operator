@@ -46,7 +46,7 @@ Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 
 ### Overview dashboard sections
 
-The dashboard reads top to bottom: health stats, then the questions most readers ask first, then collapsed rows with detail. A stat tile takes a color only when it needs attention; red and orange lines are problems, blue lines are activity, and dashed lines mark alert thresholds and limits.
+The dashboard reads top to bottom: health stats, then the questions most readers ask first, then collapsed rows with detail. A stat value turns yellow or red only when it needs attention; red and orange lines are problems, blue lines are activity, and dashed lines mark alert thresholds and limits.
 
 | Section | Starts | What to look for |
 |---------|--------|------------------|
