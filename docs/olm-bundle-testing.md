@@ -62,8 +62,10 @@ image from somewhere else, regenerate with an explicit ref:
 make bundle VERSION=vX.Y.Z CONTROLLER_MANAGER_CONTAINER_IMAGE=<registry>/<repo>:<tag>
 ```
 
-Remember to `git restore bundle/` afterwards if you don't intend to commit the
-rewritten references.
+Nothing here needs cleaning up in git: everything under `bundle/` except
+`bundle/base` is gitignored (`.gitignore:90`), so a throwaway version or image
+ref never reaches a commit. To drop the generated files, delete them — see
+[section 5](#5-clean-up).
 
 ## 2. Build and push the bundle image
 
@@ -90,24 +92,43 @@ make bundle.publish VERSION=vX.Y.Z \
 `linux/amd64,linux/arm64`) and pushes them as one manifest list. It needs
 QEMU/binfmt for the foreign architecture; Docker Desktop and colima ship it.
 
-`make bundle.build bundle.push` is the single-arch alternative, and only works
-when your workstation and the cluster share an architecture. `bundle.build`
-builds for the host platform and never pushes, because a multi-platform build
-cannot be kept in docker's local image store — which is why building and
-pushing are fused into `bundle.publish` rather than available as a flag.
+The single-arch alternative only works when your workstation and the cluster
+share an architecture, and it needs the same overrides — without them it builds
+and pushes the default `ghcr.io/networking-incubator` reference, which is not
+the image section 3 installs:
 
-Make sure the resulting repository is **public**, or give the install namespace
-an image pull secret. New Docker Hub repos are public by default; new GHCR
-packages are private by default.
+```bash
+make bundle.build bundle.push VERSION=vX.Y.Z \
+  BUNDLE_IMG_BASE=docker.io/<your-registry-user>/coraza-kubernetes-operator-bundle
+```
+
+`bundle.build` builds for the host platform and never pushes, because a
+multi-platform build cannot be kept in docker's local image store — which is
+why building and pushing are fused into `bundle.publish` rather than available
+as a flag.
+
+Make the resulting repository **public** if you can. New Docker Hub repos are
+public by default; new GHCR packages are private by default.
+
+A private repository needs three things, not just a secret in the namespace:
+
+1. a `kubernetes.io/dockerconfigjson` secret in the install namespace;
+2. that secret listed as an `imagePullSecrets` entry on the service account
+   `run bundle` runs as (`default`, unless you pass `--service-account`);
+3. `--pull-secret-name <secret>` on the `run bundle` command below.
+
+The flag covers the bundle pull only. The manager image named in the CSV is
+pulled by the operator's own deployment and needs its own pull secret.
 
 ## 3. Install it with OLM
 
 ```bash
 export KUBECONFIG=/path/to/your/kubeconfig
-oc new-project coraza-olm-test        # or: kubectl create namespace coraza-olm-test
+kubectl create namespace coraza-olm-test      # on OpenShift: oc new-project coraza-olm-test
 
 bin/operator-sdk run bundle docker.io/<your-registry-user>/coraza-kubernetes-operator-bundle:vX.Y.Z \
   --namespace coraza-olm-test --install-mode AllNamespaces
+# private bundle repository: add --pull-secret-name <secret>
 ```
 
 `run bundle` creates a transient CatalogSource, OperatorGroup and Subscription,
@@ -122,26 +143,26 @@ supported.
 
 ```bash
 NS=coraza-olm-test
-oc -n $NS get csv
+kubectl -n $NS get csv
 ```
 
 Expect `coraza-kubernetes-operator.vX.Y.Z` in phase `Succeeded`. If it is stuck
 in `Pending` or `Installing`:
 
 ```bash
-oc -n $NS get subscription,installplan,catalogsource
-oc -n $NS describe csv coraza-kubernetes-operator.vX.Y.Z | tail -30
-oc -n $NS get pods      # the catalog pod and the bundle unpack job run here too
+kubectl -n $NS get subscription,installplan,catalogsource
+kubectl -n $NS describe csv coraza-kubernetes-operator.vX.Y.Z | tail -30
+kubectl -n $NS get pods      # the catalog pod and the bundle unpack job run here too
 ```
 
 ### 4b. The operator is running
 
 ```bash
-oc get crd | grep waf.k8s.coraza.io          # engines, ruledata, rulesets, rulesources
-oc -n $NS get deploy coraza-kubernetes-operator
-oc -n $NS get deploy coraza-kubernetes-operator \
+kubectl get crd | grep waf.k8s.coraza.io          # engines, ruledata, rulesets, rulesources
+kubectl -n $NS get deploy coraza-kubernetes-operator
+kubectl -n $NS get deploy coraza-kubernetes-operator \
   -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
-oc -n $NS logs deploy/coraza-kubernetes-operator -c manager --tail=80
+kubectl -n $NS logs deploy/coraza-kubernetes-operator -c manager --tail=80
 ```
 
 A healthy start logs leader election, the controllers starting, and the xDS
@@ -152,8 +173,8 @@ listener coming up.
 Rule validation needs no Istio, so this works on any OLM cluster:
 
 ```bash
-oc -n $NS apply -f config/samples/ruleset.yaml
-oc -n $NS get rulesource,ruleset
+kubectl -n $NS apply -f config/samples/ruleset.yaml
+kubectl -n $NS get rulesource,ruleset
 ```
 
 Both kinds print a `Ready` column; all should reach `True`.
@@ -163,7 +184,7 @@ binary really refuses the operators the gateway module does not provide (see
 [AGENTS.md](../AGENTS.md), "Rules that must not be relaxed"):
 
 ```bash
-oc -n $NS apply -f - <<'EOF'
+kubectl -n $NS apply -f - <<'EOF'
 apiVersion: waf.k8s.coraza.io/v1alpha1
 kind: RuleSource
 metadata:
@@ -173,7 +194,7 @@ spec:
     SecRule REMOTE_ADDR "@rbl sbl.spamhaus.org" "id:2001,phase:1,deny,status:403"
 EOF
 
-oc -n $NS get rulesource refused-operator -o jsonpath='{.status.conditions}' | python3 -m json.tool
+kubectl -n $NS get rulesource refused-operator -o jsonpath='{.status.conditions}' | python3 -m json.tool
 ```
 
 Expect `Ready: False` with an `InvalidRules` reason naming the unsupported
@@ -188,10 +209,22 @@ not-Ready, which is correct behavior rather than a failure. See
 ## 5. Clean up
 
 ```bash
-bin/operator-sdk cleanup coraza-kubernetes-operator --namespace coraza-olm-test
-oc delete project coraza-olm-test
-git restore bundle/     # if you regenerated it at a throwaway version or image ref
+bin/operator-sdk cleanup coraza-kubernetes-operator \
+  --namespace coraza-olm-test --delete-all=false
+kubectl delete namespace coraza-olm-test      # on OpenShift: oc delete project coraza-olm-test
+rm -rf bundle/manifests bundle/metadata bundle/tests bundle/bundle.Dockerfile bundle/ci.yaml
 ```
+
+> **`--delete-all=false` is not optional on a shared cluster.** It defaults to
+> **true** in operator-sdk v1.42.0, which turns on `--delete-crds` — and CRDs
+> are cluster-scoped, so `--namespace` does not contain the damage. Deleting a
+> CRD takes every one of its custom resources with it, in every namespace.
+> Add `--delete-crds=true` only when removing the operator from the cluster for
+> good.
+
+The `rm -rf` is the way to undo a bundle generated at a throwaway version or
+image ref: `bundle/*` is gitignored (`.gitignore:90`) apart from `bundle/base`,
+so `git restore bundle/` would leave every generated file exactly where it is.
 
 ## Validating without a cluster
 
@@ -263,17 +296,31 @@ make bundle.publish VERSION=vX.Y.Z
 
 > `bundle.build` + `bundle.push` publishes only the architecture you are
 > building on, so the release would depend on which machine ran it. Keep them
-> for local work, and never aim `bundle.push` at a tag `bundle.publish` already
-> wrote — the same manifest-list clobbering warning as `catalog.push` below.
+> for local work, and give them their own `BUNDLE_IMG_TAG`: both default to the
+> same `BUNDLE_IMG`, so a host-platform push over a released tag replaces its
+> manifest list and leaves the bundle unpullable on every other architecture.
+> The same applies to `catalog.push` below.
 
 **3. Publish the catalog image.** `catalog.publish` runs `opm render` to pull
 each bundle image and embed its full content, then pushes `linux/amd64` and
 `linux/arm64` as one manifest list:
 
 ```bash
-make catalog.publish VERSION=vX.Y.Z
+BUNDLE_IMGS="$(python3 hack/list_bundle_images.py \
+  catalog/coraza-kubernetes-operator/catalog.yaml \
+  ghcr.io/networking-incubator/coraza-kubernetes-operator-bundle)" \
+  make catalog.publish VERSION=vX.Y.Z
 # -> ghcr.io/networking-incubator/coraza-kubernetes-operator-catalog:vX.Y.Z
 ```
+
+**Pass `BUNDLE_IMGS` from the second release onward.** With it unset,
+`catalog.build` sees the `bundle/` directory `make bundle` just produced and
+renders *only* that one bundle. The `alpha` channel names every earlier version
+too, because `catalog.update` added them with `replaces`, and a channel entry
+with no bundle content fails the `opm validate` step inside
+`catalog/Dockerfile`. `list_bundle_images.py` reads the channel entries and
+prints the bundle image for each, which is exactly the set that must be
+rendered.
 
 It builds *and* pushes in one step by design: docker's default image store
 cannot hold a manifest list and `buildx --load` rejects several platforms, so a

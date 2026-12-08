@@ -250,7 +250,10 @@ images alongside the operator image:
    scratch`, so the platforms carry identical files; the list exists because
    OLM unpacks the tag on the cluster while `operator-sdk run bundle` pulls the
    same tag onto a maintainer's workstation. `make bundle.build bundle.push`
-   publishes only the host architecture and is for local work.
+   publishes only the host architecture and is for local work — give it its own
+   `BUNDLE_IMG_TAG`, since both default to `BUNDLE_IMG` and a host-platform
+   push over a released tag replaces its manifest list, leaving the bundle
+   unpullable on every other architecture.
 3. `make catalog.update` — adds the new version to `catalog.yaml` channel entries
    (with `replaces` pointing to the previous version)
 4. `make catalog.publish` — builds and pushes the catalog image for
