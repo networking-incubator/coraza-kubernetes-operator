@@ -308,18 +308,34 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	logInfo(log, req, "Engine", "Selecting driver and provisioning")
 	result, reconcileErr := r.selectDriver(ctx, log, req, &engine)
 	if reconcileErr != nil {
-		var committedEngine wafv1alpha1.Engine
-		if err := r.APIReader.Get(ctx, req.NamespacedName, &committedEngine); err != nil {
-			logError(log, req, "Engine", err, "Skipping optional WAF access-log reconciliation after API read failure")
-		} else {
-			if accessLogErr := r.reconcileWAFAccessLog(ctx, &committedEngine); accessLogErr != nil {
-				logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
-			}
-		}
+		r.reconcileAccessLogAfterDriverFailure(ctx, log, req, &engine)
 		return result, reconcileErr
 	}
 	accessLogErr := reconcileAccessLog()
 	return accessLogRetryResult(result, accessLogErr), nil
+}
+
+// reconcileAccessLogAfterDriverFailure re-reads the committed Engine and
+// reconciles the optional access log best effort, so an in-memory status
+// mutation never leaks into its configuration.
+func (r *EngineReconciler) reconcileAccessLogAfterDriverFailure(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) {
+	var committed wafv1alpha1.Engine
+	if r.APIReader == nil {
+		logDebug(log, req, "Engine", "Skipping optional WAF access-log reconciliation without an API reader")
+		return
+	}
+	if err := r.APIReader.Get(ctx, req.NamespacedName, &committed); err != nil {
+		logError(log, req, "Engine", err, "Skipping optional WAF access-log reconciliation after API read failure")
+		return
+	}
+	if committed.UID != engine.UID || committed.DeletionTimestamp != nil {
+		logDebug(log, req, "Engine", "Skipping optional WAF access-log reconciliation for replaced or deleting Engine")
+		return
+	}
+	*engine = committed
+	if accessLogErr := r.reconcileWAFAccessLog(ctx, engine); accessLogErr != nil {
+		logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+	}
 }
 
 // -----------------------------------------------------------------------------

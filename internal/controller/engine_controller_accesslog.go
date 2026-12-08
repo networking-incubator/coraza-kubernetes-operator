@@ -101,6 +101,12 @@ func parseWAFLogCollectorAddress(address string) wafLogCollectorConfig {
 		cfg.err = fmt.Errorf("invalid namespace %q: %s", parts[1], strings.Join(problems, "; "))
 		return cfg
 	}
+	for _, label := range parts[2:] {
+		if problems := validation.IsDNS1123Label(label); len(problems) > 0 {
+			cfg.err = fmt.Errorf("invalid cluster-domain label %q: %s", label, strings.Join(problems, "; "))
+			return cfg
+		}
+	}
 	for _, r := range portText {
 		if r < '0' || r > '9' {
 			cfg.err = fmt.Errorf("port %q must be numeric", portText)
@@ -155,7 +161,7 @@ func buildWAFAccessLogEnvoyFilter(
 			GrpcService: &corev3.GrpcService{
 				TargetSpecifier: &corev3.GrpcService_EnvoyGrpc_{
 					EnvoyGrpc: &corev3.GrpcService_EnvoyGrpc{
-						// shortcut: referenced-services retention after HTTPRoute updates is unverified with PILOT_FILTER_GATEWAY_CLUSTER_CONFIG=true; switch transport if the KIND spike must support that mode.
+						// shortcut: referenced-services retention was verified on KIND (Istio 1.31.1) but not across Istio upgrades; re-run the design/003 gate scenario after an Istio bump.
 						ClusterName: "outbound|" + collector.port + "||" + collector.host,
 						Authority:   collector.host,
 					},
@@ -372,15 +378,15 @@ func (r *EngineReconciler) failWAFAccessLog(
 	return errors.Join(err, conditionErr)
 }
 
-// conditionPatchBase returns the freshest same-generation copy of engine. The
-// cached object can lag the status write this reconcile just made.
+// conditionPatchBase returns the freshest same-object, same-generation copy of
+// engine. The cached object can lag the status write this reconcile just made.
 func (r *EngineReconciler) conditionPatchBase(ctx context.Context, engine *wafv1alpha1.Engine) *wafv1alpha1.Engine {
 	if r.APIReader == nil {
 		return engine
 	}
 	var latest wafv1alpha1.Engine
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(engine), &latest); err != nil ||
-		latest.Generation != engine.Generation || latest.DeletionTimestamp != nil {
+		latest.UID != engine.UID || latest.Generation != engine.Generation || latest.DeletionTimestamp != nil {
 		return engine
 	}
 	return &latest
