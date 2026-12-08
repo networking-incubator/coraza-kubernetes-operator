@@ -245,7 +245,12 @@ images alongside the operator image:
 **Intended automated flow (currently disabled):**
 
 1. `make bundle` — generates bundle manifests from the Helm chart
-2. `make bundle.build bundle.push` — builds and pushes the bundle image
+2. `make bundle.publish` — builds and pushes the bundle image for
+   `linux/amd64` and `linux/arm64` as one manifest list. The image is `FROM
+   scratch`, so the platforms carry identical files; the list exists because
+   OLM unpacks the tag on the cluster while `operator-sdk run bundle` pulls the
+   same tag onto a maintainer's workstation. `make bundle.build bundle.push`
+   publishes only the host architecture and is for local work.
 3. `make catalog.update` — adds the new version to `catalog.yaml` channel entries
    (with `replaces` pointing to the previous version)
 4. `make catalog.publish` — builds and pushes the catalog image for
