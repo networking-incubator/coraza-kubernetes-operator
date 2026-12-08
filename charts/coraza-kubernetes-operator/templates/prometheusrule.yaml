@@ -156,6 +156,124 @@ spec:
             summary: "Coraza xDS CA no longer verifies the serving certificate"
             description: 'The xDS CA bundle cached by pod {{ "{{" }} $labels.pod {{ "}}" }} no longer verifies its serving certificate, so Gateways that trust that CA reject it. Restart the operator Deployment to reload the CA on all replicas, for example after the certificate was reissued under a new CA.'
 
+        # ECDS serving-plane alerts. Thresholds and windows are starting
+        # values; tune them per fleet. --xds-max-streams is a manager flag,
+        # not a Helm value, so the descriptions lead with scaling out.
+
+        # More than 80% of --xds-max-streams admitted for 10m. Admitted streams
+        # include authenticated streams not yet subscribed. The manager turns
+        # a limit <= 0 into the default, so "> 0" is only a defensive guard
+        # against dividing to NaN or +Inf.
+        - alert: CorazaXDSStreamSaturation
+          expr: >-
+            max by (namespace, pod) (coraza_xds_streams_admitted)
+            /
+            max by (namespace, pod) (coraza_xds_max_streams > 0)
+            > 0.8
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Coraza xDS stream limit is nearly reached"
+            description: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has admitted {{ "{{" }} $value | humanizePercentage {{ "}}" }} of its ECDS stream limit. Past the limit, new Gateway streams are refused and counted in coraza_xds_stream_limit_rejections_total, and a refused Gateway pod gets no new WAF configuration until a retry is admitted. Scale out the operator (Helm value replicas), or raise the manager flag --xds-max-streams, which is not a Helm value.'
+
+        # Streams refused by a concurrency limit (--xds-max-streams, 4 per
+        # Gateway pod, the per-ServiceAccount cap or the per-namespace cap) in
+        # every 5m window for 15m. One refusal keeps a 5m increase above 0 for
+        # about 5m, so a scale-up burst, which Envoy retries, stays pending;
+        # only refusals that recur at least every 5m for 15m fire.
+        - alert: CorazaXDSStreamLimitRejections
+          expr: >-
+            sum by (namespace, pod) (increase(coraza_xds_stream_limit_rejections_total[5m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Coraza xDS keeps refusing ECDS streams over a concurrency limit"
+            description: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has refused ECDS streams over a concurrency limit in every 5-minute window for 15 minutes. A refused Gateway pod retries and gets no new WAF configuration until it is admitted. If coraza_xds_streams_admitted is near coraza_xds_max_streams, scale out the operator (Helm value replicas) or raise the manager flag --xds-max-streams, which is not a Helm value; otherwise a Gateway pod, ServiceAccount or namespace is over its own cap. Gateway pods that are not Running, or not owned by a ReplicaSet or Deployment, do not raise the ServiceAccount and namespace caps.'
+
+        # Most responses rejected: a NACK ratio above 0.5 over 10m, held for
+        # 15m. A new Gateway pod rejects its first configuration until Envoy
+        # has cached the WASM module, and the operator resends it after a
+        # back-off, so brief NACKs are normal; "for" leaves them out. The
+        # second clause keeps a window without responses from dividing to
+        # NaN or +Inf. The third clears the alert once rejections stop: an
+        # accepted retry sends no further response, so the 10m ratio alone
+        # stays high for 10m after a burst. 2m spans the 30s retry cap.
+        - alert: CorazaXDSConfigurationRejected
+          expr: >-
+            (
+              sum by (namespace, pod) (rate(coraza_xds_nacks_total{reason="rejected"}[10m]))
+              /
+              sum by (namespace, pod) (rate(coraza_xds_responses_total[10m]))
+              > 0.5
+            )
+            and
+            sum by (namespace, pod) (rate(coraza_xds_responses_total[10m])) > 0
+            and
+            sum by (namespace, pod) (increase(coraza_xds_nacks_total{reason="rejected"}[2m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Gateways reject most Coraza ECDS configuration"
+            description: 'Gateways connected to pod {{ "{{" }} $labels.pod {{ "}}" }} rejected {{ "{{" }} $value | humanizePercentage {{ "}}" }} of the ECDS responses sent over the last 10 minutes. A rejecting proxy keeps its last accepted WAF configuration, and a new Gateway pod has none. The operator logs "resubscribing proxy after rejected configuration" with the resource and proxy, and the Gateway proxy logs why it rejected it. Check WASM module fetches (coraza_wasm_asset_requests_total by code) and the xDS certificate alerts.'
+
+        # Rejections in every 10m window for 30m, whatever the ratio: one
+        # stuck Gateway among many healthy streams keeps the ratio low. A new
+        # pod's rejections stop once the module is cached, so one burst stays
+        # pending; bursts further apart than about 10m reset "for". A fleet
+        # that starts Gateway pods more often than that also fires it. The
+        # metric is per operator replica, not per Engine (issue #633).
+        - alert: CorazaXDSConfigurationRejectedSustained
+          expr: >-
+            sum by (namespace, pod) (increase(coraza_xds_nacks_total{reason="rejected"}[10m])) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A Gateway keeps rejecting Coraza ECDS configuration"
+            description: 'Gateways connected to pod {{ "{{" }} $labels.pod {{ "}}" }} have rejected ECDS configuration in every 10-minute window for 30 minutes. This is counted per operator replica, not per Engine (per-Engine attribution is tracked in issue #633), so it can also fire in a fleet with constant Gateway pod churn, where every new pod rejects until it has cached the WASM module. The operator logs "resubscribing proxy after rejected configuration" with the resource and proxy; a proxy that appears again and again is stuck, and its logs say why it rejects.'
+
+        # An accepted configuration this pod has not reproduced for over 5m,
+        # held for 5m. A RuleSource or RuleData edit that the RuleSet refused,
+        # or that still waits for acceptance, raises the lag on every replica
+        # while they keep serving the accepted configuration correctly; that
+        # overlaps CorazaRuleSetNotReady.
+        - alert: CorazaXDSPublicationLagging
+          expr: >-
+            max by (namespace, pod) (coraza_xds_publication_lag_seconds) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Coraza xDS publication is lagging"
+            description: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has not reproduced an Engine''s accepted configuration for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. It keeps serving the snapshot it last published, or none after a restart. Check RuleSet Ready first (CorazaRuleSetNotReady): an edited RuleSource or RuleData that the RuleSet refused, or that waits for acceptance, raises this lag on every replica while they keep serving the accepted configuration correctly; fix or revert the edit. Otherwise set logging.level=debug to see the "Publication:" reason, for example replicas on different operator versions during an upgrade.'
+
+        # A restarted or new pod could not rebuild accepted configurations
+        # within the 2m readiness deadline and started serving without them.
+        # The counter moves once per configuration, at the deadline.
+        - alert: CorazaXDSColdReconstructionFailed
+          expr: >-
+            sum by (namespace, pod) (increase(coraza_xds_cold_reconstruction_failures_total[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Coraza xDS could not rebuild accepted configuration at startup"
+            description: 'Restarted or new pod {{ "{{" }} $labels.pod {{ "}}" }} could not reconstruct accepted Engine configuration within 2 minutes of starting and serves none for those Engines, so Gateways connected to it get no WAF rules for them. The operator logs "accepted configuration was not reconstructed within the readiness deadline" with the Engine and reason; check that the RuleSet, RuleSources and RuleData it accepted still exist.'
+
+        # The WASM module bundled in the operator image does not match its
+        # manifest. The xds-assets readiness check fails, so the pod leaves
+        # the Service endpoints and serves neither ECDS nor the module.
+        - alert: CorazaWASMManifestUnverified
+          expr: coraza_bundled_manifest_verified == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Coraza bundled WASM module failed verification"
+            description: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} could not verify its bundled WASM module against the manifest digest, so it is not Ready and serves no WAF configuration. The operator logs "Bundled WASM manifest could not be verified"; deploy an intact operator image.'
+
         {{- with .Values.metrics.prometheusRule.rules }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

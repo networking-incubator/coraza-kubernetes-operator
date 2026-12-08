@@ -287,6 +287,82 @@ func TestRuleSetReconciler_RulePolicyKeepsAcceptedContent(t *testing.T) {
 	assert.Equal(t, accepted.ContentHash, ruleSet.Status.AcceptedContent.ContentHash)
 }
 
+// TestRuleSetReconciler_LoweredRequestBodyLimitKeepsAcceptedContent covers a
+// request body cap lowered below 16 MiB across an operator restart. Rule text
+// without a SecRequestBodyLimit leaves envoy-coraza's default of body access on
+// at 16 MiB, so the policy refuses it in new or changed content, empty content
+// included, while content accepted before stays Ready and accepted.
+func TestRuleSetReconciler_LoweredRequestBodyLimitKeepsAcceptedContent(t *testing.T) {
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
+
+	rules := `SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`
+	source := utils.NewTestRuleSource("body-cap-src", ns, rules)
+	require.NoError(t, k8sClient.Create(ctx, source))
+	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
+		Name:      "body-cap-ruleset",
+		Namespace: ns,
+		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
+	})
+	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+
+	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, &RuleSetReconciler{
+		Client:   k8sClient,
+		Scheme:   scheme,
+		Recorder: utils.NewFakeRecorder(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+	require.NotNil(t, ruleSet.Status.AcceptedContent)
+	accepted := *ruleSet.Status.AcceptedContent
+
+	policy := validation.RulePolicy{MaxRequestBodyLimit: 1 << 20}
+	require.Error(t, validation.CheckRulePolicy(rules, nil, policy), "the lowered cap refuses the accepted rule text")
+	restarted := &RuleSetReconciler{
+		Client:     k8sClient,
+		Scheme:     scheme,
+		Recorder:   utils.NewFakeRecorder(),
+		RulePolicy: policy,
+	}
+	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, restarted)
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+	assert.True(t, isConditionCurrent(ruleSet.Status.Conditions, conditionReady, ruleSetReadyReasonRulesAccepted, ruleSet.Generation))
+	assert.Equal(t, accepted, *ruleSet.Status.AcceptedContent)
+
+	// A generation bump that leaves the content unchanged is accepted again.
+	ruleSet.Spec.EmptyRulesPolicy = wafv1alpha1.EmptyRulesPolicyAllow
+	require.NoError(t, k8sClient.Update(ctx, ruleSet))
+	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, restarted)
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
+	assert.True(t, isConditionCurrent(ruleSet.Status.Conditions, conditionReady, ruleSetReadyReasonRulesAccepted, ruleSet.Generation))
+	assert.Equal(t, accepted.ContentHash, ruleSet.Status.AcceptedContent.ContentHash)
+
+	editSource := func(text string) { editRuleSetSource(t, ctx, source, text, ruleSet, restarted) }
+	for _, edit := range []string{
+		`SecRule REQUEST_URI "@contains /private" "id:1,phase:1,deny,status:403"`,
+		// Empty rules are allowed by the RuleSet, but envoy-coraza still buffers bodies up to 16 MiB.
+		"   ",
+	} {
+		editSource(edit)
+		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
+		require.NotNil(t, degraded, edit)
+		assert.Equal(t, ruleSetDegradedReasonInvalidRuleSet, degraded.Reason, edit)
+		assert.Contains(t, degraded.Message, "request body access is on without a SecRequestBodyLimit", edit)
+		require.NotNil(t, ruleSet.Status.AcceptedContent, edit)
+		assert.Equal(t, accepted.ContentHash, ruleSet.Status.AcceptedContent.ContentHash, "the last accepted content is kept: %s", edit)
+	}
+
+	// A limit within the cap, or body access Off, makes the edit acceptable.
+	editSource("SecRequestBodyLimit 1048576\n" + rules)
+	assert.True(t, isConditionCurrent(ruleSet.Status.Conditions, conditionReady, ruleSetReadyReasonRulesAccepted, ruleSet.Generation))
+	assert.NotEqual(t, accepted.ContentHash, ruleSet.Status.AcceptedContent.ContentHash)
+	editSource("SecRequestBodyAccess Off\n" + rules)
+	assert.True(t, isConditionCurrent(ruleSet.Status.Conditions, conditionReady, ruleSetReadyReasonRulesAccepted, ruleSet.Generation))
+}
+
 // TestRuleSetReconciler_RulePolicyRevertToAcceptedContent covers an edit the
 // cluster rule policy denies: the RuleSet is Degraded with the last accepted
 // content kept, reconciling it again writes nothing, and reverting the edit

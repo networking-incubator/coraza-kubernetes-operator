@@ -14,14 +14,18 @@ func overviewBaseBuilder() *dashboard.DashboardBuilder {
 		Refresh("30s").
 		Time("now-1h", "now").
 		Version(1).
-		Link(dashboard.NewDashboardLinkBuilder("Resource drill-down").
-			Type(dashboard.DashboardLinkTypeLink).
-			Url("/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}").
-			Icon("external link"),
-		).
+		Link(resourcesDrillDown()).
 		WithVariable(dashboard.NewDatasourceVariableBuilder("DS_PROMETHEUS").
 			Label("Datasource").
 			Type("prometheus"),
 		).
 		Annotation(builtInAnnotations())
+}
+
+// resourcesDrillDown links to the Resources dashboard, keeping the time range.
+func resourcesDrillDown() *dashboard.DashboardLinkBuilder {
+	return dashboard.NewDashboardLinkBuilder("Resource drill-down").
+		Type(dashboard.DashboardLinkTypeLink).
+		Url("/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}").
+		Icon("external link")
 }

@@ -361,27 +361,37 @@ var requestBodyAccessPattern = regexp.MustCompile(`(?i)^secrequestbodyaccess[ \t
 const MaxRequestBodyLimit = 16 << 20
 
 // checkHostDirective rejects directive values envoy-coraza's WASM host cannot
-// compile: any audit type other than Serial, and a request-body limit outside
-// (0, 16 MiB]. Both are per-line facts, so the check never needs other files.
+// compile: any audit type other than Serial, and a request-body limit or
+// in-memory limit outside (0, 16 MiB]. These are per-line facts, so the check
+// never needs other files.
 func checkHostDirective(line string) error {
 	if match := auditLogTypePattern.FindStringSubmatch(line); match != nil {
 		if len(match) < 2 || !strings.EqualFold(strings.Trim(match[1], `"'`), "serial") {
 			return errors.New("SecAuditLogType is only supported as Serial by envoy-coraza: replace Concurrent, Syslog, or Https with Serial")
 		}
 	}
-	match := requestBodyLimitPattern.FindStringSubmatch(line)
-	if match == nil {
-		return nil
+	if match := requestBodyLimitPattern.FindStringSubmatch(line); match != nil {
+		return checkBodyByteCount("SecRequestBodyLimit", match[1])
 	}
-	limit, err := strconv.ParseInt(strings.Trim(match[1], `"'`), 10, 64)
+	// Coraza rejects an explicit 0, and the plugin refuses any value other than
+	// the effective SecRequestBodyLimit, which is at most 16 MiB.
+	if match := inMemoryLimitPattern.FindStringSubmatch(line); match != nil {
+		return checkBodyByteCount("SecRequestBodyInMemoryLimit", match[1])
+	}
+	return nil
+}
+
+// checkBodyByteCount checks that value is an integer byte count in (0, 16 MiB].
+func checkBodyByteCount(directive, value string) error {
+	limit, err := strconv.ParseInt(strings.Trim(value, `"'`), 10, 64)
 	if err != nil {
-		return errors.New("SecRequestBodyLimit must be an integer byte count")
+		return fmt.Errorf("%s must be an integer byte count", directive)
 	}
 	if limit <= 0 {
-		return errors.New("SecRequestBodyLimit must be positive")
+		return fmt.Errorf("%s must be positive", directive)
 	}
 	if limit > MaxRequestBodyLimit {
-		return fmt.Errorf("SecRequestBodyLimit %d exceeds the envoy-coraza WASM cap of %d bytes", limit, MaxRequestBodyLimit)
+		return fmt.Errorf("%s %d exceeds the envoy-coraza WASM cap of %d bytes", directive, limit, MaxRequestBodyLimit)
 	}
 	return nil
 }
@@ -393,8 +403,9 @@ var inMemoryLimitPattern = regexp.MustCompile(`(?i)^secrequestbodyinmemorylimit[
 // with, lower-cased and unquoted.
 type bodyDirectives struct {
 	access, limit, inMemory string
-	// limitSet reports that a SecRequestBodyLimit is visible in the rule text or a RuleData file it includes.
-	limitSet bool
+	// limitSet and inMemorySet report that a SecRequestBodyLimit or a
+	// SecRequestBodyInMemoryLimit is visible in the rule text or a RuleData file it includes.
+	limitSet, inMemorySet bool
 }
 
 // bodyValue is the last value of one directive and whether anything set it.
@@ -451,17 +462,9 @@ func effectiveBodyDirectives(rules string, dataFiles map[string][]byte) bodyDire
 				effect.inMemory = bodyValue{strings.Trim(match[1], `"'`), true}
 				continue
 			}
-			match := includePattern.FindStringSubmatch(line)
-			if match == nil {
-				continue
-			}
-			target := includeTarget(match[1])
-			if !strings.Contains(target, "*") {
-				// Coraza trims a non-glob Include argument before opening it.
-				target = strings.TrimSpace(target)
-			}
-			target = path.Clean(target)
-			if isRuntimeResolvedPath(target) || strings.HasPrefix(target, "@") {
+			// The same parser as forEachRuleText, so both walks visit the same files.
+			target, ok := ruleDataIncludeName(line)
+			if !ok {
 				continue
 			}
 			child := path.Join(path.Dir(name), target)
@@ -492,17 +495,17 @@ func effectiveBodyDirectives(rules string, dataFiles map[string][]byte) bodyDire
 		inMemory: bodyValue{"0", true},
 	}
 	final.overlay(effect)
-	return bodyDirectives{access: final.access.value, limit: final.limit.value, inMemory: final.inMemory.value, limitSet: effect.limit.set}
+	return bodyDirectives{
+		access: final.access.value, limit: final.limit.value, inMemory: final.inMemory.value,
+		limitSet: effect.limit.set, inMemorySet: effect.inMemory.set,
+	}
 }
 
 // ValidateAssembledBodyLimits checks the effective request-body directives of an
 // assembled RuleSet, following Include of RuleData files in the order Coraza
 // compiles them (see effectiveBodyDirectives for the defaults). envoy-coraza
 // refuses a policy that ends with body access on and a SecRequestBodyLimit
-// outside (0, MaxRequestBodyLimit], and, whether or not body access is on, one
-// whose SecRequestBodyInMemoryLimit is not 0 or equal to the effective
-// SecRequestBodyLimit: a lower value would spill the body to a file, and the
-// core refuses a higher one. A policy without these directives is therefore
+// outside (0, MaxRequestBodyLimit], so a policy without these directives is
 // accepted. Per-source validation cannot see a directive supplied by another
 // RuleSource, so this check runs on the assembled content.
 func ValidateAssembledBodyLimits(rules string, dataFiles map[string][]byte) error {
@@ -512,14 +515,26 @@ func ValidateAssembledBodyLimits(rules string, dataFiles map[string][]byte) erro
 	if state.access == "on" && (limitErr != nil || limit <= 0 || limit > MaxRequestBodyLimit) {
 		return fmt.Errorf("SecRequestBodyLimit %s is not within the envoy-coraza range of (0, %d] bytes", state.limit, MaxRequestBodyLimit)
 	}
-	inMemory, err := strconv.ParseInt(state.inMemory, 10, 64)
-	if err != nil || inMemory < 0 {
-		return fmt.Errorf("SecRequestBodyInMemoryLimit %s must be a non-negative integer byte count", state.inMemory)
-	}
-	if inMemory != 0 && (limitErr != nil || inMemory != limit) {
-		return fmt.Errorf("SecRequestBodyInMemoryLimit %d must be 0 or equal the effective SecRequestBodyLimit of %s: envoy-coraza refuses any other value", inMemory, state.limit)
-	}
 	return nil
+}
+
+// checkInMemoryLimit rejects an assembled RuleSet whose last
+// SecRequestBodyInMemoryLimit differs from the effective SecRequestBodyLimit,
+// whether or not body access is on. Coraza accepts a value at or below the
+// limit, but envoy-coraza refuses a lower one, as the body would spill to a
+// file, and Coraza rejects an explicit 0, so a set value must equal the limit.
+// A RuleSet that never sets it is accepted.
+func checkInMemoryLimit(rules string, dataFiles map[string][]byte) error {
+	state := effectiveBodyDirectives(rules, dataFiles)
+	if !state.inMemorySet {
+		return nil
+	}
+	inMemory, inMemoryErr := strconv.ParseInt(state.inMemory, 10, 64)
+	limit, limitErr := strconv.ParseInt(state.limit, 10, 64)
+	if inMemoryErr == nil && limitErr == nil && inMemory > 0 && inMemory == limit {
+		return nil
+	}
+	return fmt.Errorf("SecRequestBodyInMemoryLimit %s must equal the effective SecRequestBodyLimit of %s: envoy-coraza refuses any other value; set it to %s or remove it", state.inMemory, state.limit, state.limit)
 }
 
 // nonRuleCrsTarget reports whether target names a literal file in the embedded

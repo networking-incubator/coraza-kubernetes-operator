@@ -651,7 +651,7 @@ func respond(t *testing.T, store *SnapshotStore, node string) *discoveryv3.Disco
 	responses := make(chan cachev3.Response, 1)
 	_, err := store.cache.CreateWatch(
 		&cachev3.Request{Node: &corev3.Node{Id: node}, TypeUrl: resource.ExtensionConfigType},
-		stream.NewSotwSubscription(nil, false), responses)
+		stream.NewSotwSubscription(nil, true), responses)
 	require.NoError(t, err)
 	response, err := (<-responses).GetDiscoveryResponse()
 	require.NoError(t, err)

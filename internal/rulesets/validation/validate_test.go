@@ -852,60 +852,82 @@ func TestValidateAssembledBodyLimits(t *testing.T) {
 		rangeError)
 }
 
-// TestValidateAssembledBodyLimitsInMemoryLimit covers SecRequestBodyInMemoryLimit:
-// envoy-coraza refuses a non-zero value below the effective request body limit
-// (the body would spill to a file) and the core refuses one above it, so the
-// value is 0 or equal to the limit, which is 16777216 when no
-// SecRequestBodyLimit is visible. The check does not depend on body access.
-func TestValidateAssembledBodyLimitsInMemoryLimit(t *testing.T) {
-	const (
-		mismatch   = "SecRequestBodyInMemoryLimit 131072 must be 0 or equal the effective SecRequestBodyLimit of "
-		notInteger = "must be a non-negative integer byte count"
-	)
+// TestCheckInMemoryLimit covers SecRequestBodyInMemoryLimit: envoy-coraza
+// refuses a value below the effective request body limit (the body would spill
+// to a file), Coraza refuses one above it and an explicit 0, so a set value
+// equals the limit, which is 16777216 when no SecRequestBodyLimit is visible.
+// The check does not depend on body access.
+func TestCheckInMemoryLimit(t *testing.T) {
+	const mismatch = "SecRequestBodyInMemoryLimit 131072 must equal the effective SecRequestBodyLimit of "
 	dataFiles := map[string][]byte{
 		"memory.conf": []byte("SecRequestBodyInMemoryLimit 131072\n"),
 		"limit.conf":  []byte("SecRequestBodyLimit 131072\n"),
 	}
 
+	// Rule text that never sets it is accepted.
+	require.NoError(t, checkInMemoryLimit("SecRequestBodyAccess On", nil))
+
 	// Without a visible limit the effective limit is the 16 MiB ceiling.
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyAccess On\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"16777216")
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 131072", nil), mismatch+"16777216")
-	require.NoError(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 16777216", nil))
-	require.NoError(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 0", nil))
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyAccess On\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"16777216: envoy-coraza refuses any other value; set it to 16777216 or remove it")
+	require.NoError(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit 16777216", nil))
+
+	// An explicit 0 is not "unset": Coraza rejects it.
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit 0", nil), "SecRequestBodyInMemoryLimit 0 must equal")
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit 131072\nSecRequestBodyInMemoryLimit 0", nil), "SecRequestBodyInMemoryLimit 0 must equal")
 
 	// A lower limit than the ceiling needs a matching value.
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyLimit 13107200\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"13107200")
-	require.NoError(t, ValidateAssembledBodyLimits("SecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072", nil))
-	require.NoError(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 131072\nSecRequestBodyLimit 131072", nil))
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyLimit 262144\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"262144")
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyLimit 65536\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"65536")
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyLimit 13107200\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"13107200")
+	require.NoError(t, checkInMemoryLimit("SecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072", nil))
+	require.NoError(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit 131072\nSecRequestBodyLimit 131072", nil))
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyLimit 262144\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"262144")
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyLimit 65536\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"65536")
 
-	// The check holds with body access Off, where the range check is skipped.
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyAccess Off\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"16777216")
-	require.NoError(t, ValidateAssembledBodyLimits("SecRequestBodyAccess Off\nSecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072", nil))
+	// The check holds with body access Off.
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyAccess Off\nSecRequestBodyInMemoryLimit 131072", nil), mismatch+"16777216")
+	require.NoError(t, checkInMemoryLimit("SecRequestBodyAccess Off\nSecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072", nil))
 
 	// The last directive wins and Include is followed in order.
-	require.NoError(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 131072\nSecRequestBodyInMemoryLimit 0", nil))
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 0\nSecRequestBodyInMemoryLimit 131072", nil), mismatch)
-	require.ErrorContains(t, ValidateAssembledBodyLimits("Include memory.conf", dataFiles), mismatch+"16777216")
-	require.NoError(t, ValidateAssembledBodyLimits("Include memory.conf\nInclude limit.conf", dataFiles))
-	require.ErrorContains(t, ValidateAssembledBodyLimits("Include limit.conf\nSecRequestBodyLimit 262144\nInclude memory.conf", dataFiles), mismatch+"262144")
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 131072\nInclude crs/crs-setup.conf", nil), mismatch+"16777216")
+	require.ErrorContains(t, checkInMemoryLimit("Include memory.conf", dataFiles), mismatch+"16777216")
+	require.NoError(t, checkInMemoryLimit("Include memory.conf\nInclude limit.conf", dataFiles))
+	require.ErrorContains(t, checkInMemoryLimit("Include limit.conf\nSecRequestBodyLimit 262144\nInclude memory.conf", dataFiles), mismatch+"262144")
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit 131072\nInclude crs/crs-setup.conf", nil), mismatch+"16777216")
 
 	// The value is parsed like the limit: quotes are dropped and the name is case-insensitive.
-	require.NoError(t, ValidateAssembledBodyLimits("secrequestbodylimit 131072\nSecRequestBodyInMemoryLimit \"131072\"", nil))
+	require.NoError(t, checkInMemoryLimit("secrequestbodylimit 131072\nSecRequestBodyInMemoryLimit \"131072\"", nil))
 
-	// The value is a non-negative integer.
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit -1", nil), notInteger)
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyInMemoryLimit 1k", nil), notInteger)
-	require.ErrorContains(t, ValidateAssembledBodyLimits("SecRequestBodyAccess Off\nSecRequestBodyInMemoryLimit 1k", nil), notInteger)
+	// Defence in depth: a value the per-line check rejects is not accepted here either.
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit -1", nil), "SecRequestBodyInMemoryLimit -1 must equal")
+	require.ErrorContains(t, checkInMemoryLimit("SecRequestBodyInMemoryLimit 1k", nil), "SecRequestBodyInMemoryLimit 1k must equal")
+
+	// Gateway parity carries the check, so a mismatch keeps a RuleSet's accepted record.
+	require.ErrorContains(t, CheckGatewayParity("SecRequestBodyInMemoryLimit 131072", nil), mismatch+"16777216")
+	require.NoError(t, CheckGatewayParity("SecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072", nil))
+}
+
+// TestValidateIncludesChecksInMemoryLimitPerLine covers the per-line range check
+// on SecRequestBodyInMemoryLimit, which lets RuleSource validation reject a value
+// that no RuleSet could deliver before any RuleSet assembles it.
+func TestValidateIncludesChecksInMemoryLimitPerLine(t *testing.T) {
+	for rules, want := range map[string]string{
+		"SecRequestBodyInMemoryLimit 0":        "SecRequestBodyInMemoryLimit must be positive",
+		"SecRequestBodyInMemoryLimit -1":       "SecRequestBodyInMemoryLimit must be positive",
+		"SecRequestBodyInMemoryLimit 1k":       "SecRequestBodyInMemoryLimit must be an integer byte count",
+		"SecRequestBodyInMemoryLimit 33554432": "SecRequestBodyInMemoryLimit 33554432 exceeds the envoy-coraza WASM cap of 16777216 bytes",
+	} {
+		require.ErrorContains(t, ValidateIncludes(rules, nil), want, rules)
+		require.ErrorContains(t, ValidateRuleSourceRules(rules, "source", nil), want, rules)
+	}
+	for _, rules := range []string{"SecRequestBodyInMemoryLimit 131072", "SecRequestBodyInMemoryLimit 16777216"} {
+		require.NoError(t, ValidateIncludes(rules, nil), rules)
+		require.NoError(t, ValidateRuleSourceRules(rules, "source", nil), rules)
+	}
 }
 
 // TestEffectiveBodyDirectivesRepeatedInclude covers a RuleData file included more
 // than once: Coraza reads it again at every Include, so its directives apply at
 // each one and the last directive of the whole walk wins.
 func TestEffectiveBodyDirectivesRepeatedInclude(t *testing.T) {
-	const mismatch = "SecRequestBodyInMemoryLimit 1000 must be 0 or equal the effective SecRequestBodyLimit of "
+	const mismatch = "SecRequestBodyInMemoryLimit 1000 must equal the effective SecRequestBodyLimit of "
 	tests := []struct {
 		name      string
 		rules     string
@@ -917,14 +939,14 @@ func TestEffectiveBodyDirectivesRepeatedInclude(t *testing.T) {
 			name:      "second include restores a limit set in between, plugin refuses",
 			rules:     "SecRequestBodyInMemoryLimit 1000\nInclude a.conf\nSecRequestBodyLimit 1000\nInclude a.conf",
 			dataFiles: map[string][]byte{"a.conf": []byte("SecRequestBodyLimit 2000")},
-			want:      bodyDirectives{access: "on", limit: "2000", inMemory: "1000", limitSet: true},
+			want:      bodyDirectives{access: "on", limit: "2000", inMemory: "1000", limitSet: true, inMemorySet: true},
 			wantErr:   mismatch + "2000",
 		},
 		{
 			name:      "second include restores the in-memory limit, plugin accepts",
 			rules:     "Include a.conf\nSecRequestBodyLimit 2000\nInclude a.conf",
 			dataFiles: map[string][]byte{"a.conf": []byte("SecRequestBodyLimit 1000\nSecRequestBodyInMemoryLimit 1000")},
-			want:      bodyDirectives{access: "on", limit: "1000", inMemory: "1000", limitSet: true},
+			want:      bodyDirectives{access: "on", limit: "1000", inMemory: "1000", limitSet: true, inMemorySet: true},
 		},
 		{
 			name:      "file included twice turns access off after an intervening On",
@@ -946,6 +968,14 @@ func TestEffectiveBodyDirectivesRepeatedInclude(t *testing.T) {
 			want:      bodyDirectives{access: "on", limit: "2000", inMemory: "0", limitSet: true},
 		},
 		{
+			// The walk reads Include like forEachRuleText: a glob or a path out of
+			// the RuleData namespace is not followed, even when a file matches its name.
+			name:      "glob and parent-relative includes are not followed",
+			rules:     "Include a?conf\nInclude dir/x.conf",
+			dataFiles: map[string][]byte{"a?conf": []byte("SecRequestBodyLimit 1000"), "dir/x.conf": []byte("Include ../b.conf"), "b.conf": []byte("SecRequestBodyLimit 1000")},
+			want:      bodyDirectives{access: "on", limit: "16777216", inMemory: "0"},
+		},
+		{
 			name:      "file that sets nothing leaves the defaults",
 			rules:     "Include empty.conf\nInclude empty.conf",
 			dataFiles: map[string][]byte{"empty.conf": []byte("SecRuleEngine On")},
@@ -956,6 +986,9 @@ func TestEffectiveBodyDirectivesRepeatedInclude(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, effectiveBodyDirectives(tt.rules, tt.dataFiles))
 			err := ValidateAssembledBodyLimits(tt.rules, tt.dataFiles)
+			if err == nil {
+				err = checkInMemoryLimit(tt.rules, tt.dataFiles)
+			}
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 			} else {

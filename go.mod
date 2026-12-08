@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/corazawaf/coraza/v3 v3.8.1
-	github.com/envoyproxy/go-control-plane v0.14.0
+	github.com/envoyproxy/go-control-plane v0.15.0
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0
 	github.com/go-logr/logr v1.4.4
 	github.com/google/uuid v1.6.0

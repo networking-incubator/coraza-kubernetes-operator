@@ -92,11 +92,12 @@ Rules for both sides:
   refuses a limit of `0` or less or above 1 GiB. A non-zero
   `SecRequestBodyInMemoryLimit` must equal the effective `SecRequestBodyLimit`,
   with body access on or off: the plugin refuses a lower value, because the body
-  would spill to a file, and the core refuses a higher one. CKO rejects every
-  visible `SecRequestBodyLimit` outside (0, 16 MiB] whatever
-  `SecRequestBodyAccess` says, and a `SecRequestBodyInMemoryLimit` that is
-  neither `0` nor equal to the effective limit. It cannot see directives inside
-  `crs/` includes.
+  would spill to a file, and the core refuses a higher one. Coraza, which CKO
+  compiles the rules with, also refuses an explicit `0`, so leave the directive
+  out to keep the default. CKO rejects every visible `SecRequestBodyLimit` and
+  `SecRequestBodyInMemoryLimit` outside (0, 16 MiB] whatever
+  `SecRequestBodyAccess` says, and a `SecRequestBodyInMemoryLimit` that differs
+  from the effective limit. It cannot see directives inside `crs/` includes.
 - An explicitly allowed empty ruleset is an intentional no-op WAF, not a missing
   configuration.
 - Release artifacts: raw `plugin.wasm`, `plugin.wasm.sha256` (standard
@@ -186,8 +187,15 @@ references before an Engine accepts the configuration:
   `Include` guard, the body-limit checks and these checks run on every reconcile,
   also for content the RuleSet already accepted; the Coraza compile runs when the
   merged content, the generation or readiness changes. Accepted content that fails
-  these checks reports `InvalidRuleSet` and keeps its accepted record, so the Engine
-  keeps its accepted configuration.
+  these checks or the in-memory limit mismatch check reports `InvalidRuleSet`
+  and keeps its accepted record, so the Engine keeps its accepted configuration.
+  That covers a `SecRequestBodyInMemoryLimit` in range that differs from the
+  effective `SecRequestBodyLimit`; an out-of-range value, such as an explicit
+  `0`, a non-integer, or one above 16 MiB, is rejected earlier, by the guard's
+  per-line range check, before parity checking. Content that fails the directive
+  and `Include` guard (including that range check) or the assembled
+  `SecRequestBodyLimit` check reports `RejectedContent` instead, and the Engine
+  clears its accepted configuration.
 - The previous Go plugin's `@owasp_crs` aliases are gone. A CRS-enabled build
   exposes the tree under coraza-rs's native `crs/` namespace (pinned CRS release,
   recorded in the manifest); the release bundle does not. Rules that used
