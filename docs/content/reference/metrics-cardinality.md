@@ -138,30 +138,30 @@ Use error type or reason codes, never free-form error strings. Free-form strings
 effectively unbounded cardinality (every unique message is a new series) and are
 difficult to query reliably.
 
-## Data-Plane Metrics (coraza_waf_* - WAF driver / collector)
+## Data-Plane Metrics
 
-Data-plane contract metrics are **not** scraped from the operator. Prefer a
-platform-owned OpenTelemetry Collector that materializes them from Istio
-OpenTelemetry access logs (`wasm.io.coraza.waf.*` filter-state attributes).
-Envoy `/stats/prometheus` (and legacy `waf_filter_*`) may be used transitionally.
+Data-plane `coraza_waf_*` metrics are **not** scraped from the operator or from
+the Gateway's Envoy stats. An OpenTelemetry collector builds them from the WAF
+access logs that Gateways send for Engines with observability enabled; see
+[Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}}).
+That collector exports 2 metrics, `coraza_waf_requests_total` and
+`coraza_waf_blocked_requests_total`, and no per-`rule_id` metric: bounding that
+label's cardinality needs a top-N or allow-list the collector pipeline cannot
+express.
 
-For names, labels, and cardinality constraints (including the top-N rule limit),
-see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md).
-
-The baseline collector path does not materialize a per-`rule_id` metric:
-bounding that label's cardinality safely needs a top-N / allow-list the initial
-OpenTelemetry Collector pipeline cannot express. Get per-rule metrics (bounded
-per the top-N contract above) from the WASM driver's structured logs instead.
+The full set of names, labels and cardinality limits that a driver must meet,
+including the top-N rule limit, is in the
+[driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md).
 
 **Key differences from operator metrics:**
 
 | Property | Operator metrics | Data-plane metrics |
 |----------|------------------|--------------------|
-| Source | operator `/metrics` on `:8443` | central ALS -> collector export for baseline metrics; structured logs for per-rule metrics |
-| Scrape target | ServiceMonitor on operator pod | Service/PodMonitor on the platform collector |
-| Per-rule detail | No - operator never sees rule decisions | Not from central ALS; structured logs can provide it, bounded by the top-N limit |
-| Worst-case (10-engine cluster) | ~585 series | ~7,000 series |
-| Label path | CRD labels / controller | Required: `engine`/`namespace`/`driver_type` (see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md)); `gateway` optional |
+| Source | operator `/metrics` on `:8443` | OpenTelemetry collector, built from Gateway WAF access logs |
+| Scrape target | ServiceMonitor on operator pod | ServiceMonitor on the collector Service (port `9090`) |
+| Per-rule detail | No - operator never sees rule decisions | No - `rule_id` is not a metric label |
+| Series | ~585 for a 10-Engine cluster | Per Engine: 2 for `coraza_waf_requests_total` (`outcome` is `pass` or `block`), and 1 per `category` and `severity` pair seen for `coraza_waf_blocked_requests_total` |
+| Label path | CRD labels / controller | Required: `engine`/`namespace`/`driver_type` (see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md)) |
 
 ## ServiceMonitor label handling
 

@@ -67,6 +67,10 @@ Setting `openshift.enabled` to `true` omits `runAsUser`, `fsGroup`, and `fsGroup
 Versions 0.4.0 and earlier have a bug where the first install fails with `namespaces "coraza-system" already exists`. If you hit this error, run the same command again. The first run creates the namespace and a failed release record; the second run succeeds because Helm treats it as an upgrade, which patches the existing namespace instead of trying to create it.
 {{% /alert %}}
 
+{{% alert title="WAF traffic metrics" color="info" %}}
+To get per-Engine request and block metrics, the operator needs the address of an OpenTelemetry collector. Add `--set-string observability.collectorAddress=waf-collector.coraza-system.svc.cluster.local:4317` to the install command and deploy the collector as described in [Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}}). You can also add it later with `helm upgrade`.
+{{% /alert %}}
+
 For more installation options (version pinning, advanced values), see the [Install on OpenShift]({{< relref "../howto/install-openshift-operatorhub" >}}) how-to guide.
 
 Verify the operator is running:
@@ -277,5 +281,6 @@ oc delete project waf-tutorial
 ## Next Steps
 
 - Explore [Helm chart values]({{< relref "../reference/helm-values" >}}) for advanced OpenShift configuration.
+- Collect [WAF traffic metrics]({{< relref "../howto/monitoring-waf-traffic" >}}): requests passed and blocked per Engine.
 - Learn how to [monitor the operator with Prometheus]({{< relref "../howto/monitoring-prometheus" >}}).
 - Read about the [security model]({{< relref "../explanation/security-model" >}}).

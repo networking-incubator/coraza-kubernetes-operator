@@ -46,7 +46,8 @@ kubectl get engine my-engine -n my-namespace
 
 ### ObservabilityReady
 
-This optional Engine condition describes the operator-side WAF access logger,
+This optional Engine condition describes the operator-side WAF access logger
+(see [Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}})),
 independently of ordinary mesh access logging. The operator sets
 `ObservabilityReady=True` only when the Engine has an accepted WASM
 configuration with filter-state logging enabled and its Engine-owned

@@ -1,11 +1,11 @@
 ---
-title: "Monitoring with Prometheus"
-linkTitle: "Monitoring with Prometheus"
+title: "Monitoring the Operator with Prometheus"
+linkTitle: "Monitoring the operator"
 weight: 45
-description: "Enable metrics collection and Prometheus monitoring for the operator."
+description: "Scrape the operator's control-plane and ECDS serving metrics with Prometheus."
 ---
 
-The Coraza Kubernetes Operator exposes control-plane and serving-plane Prometheus metrics over HTTPS.
+The Coraza Kubernetes Operator exposes control-plane and serving-plane Prometheus metrics over HTTPS. For metrics about the traffic the WAF inspects, see [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}).
 
 ## Enabling the Metrics Endpoint
 
@@ -213,99 +213,6 @@ The alert tests live in `hack/prometheusrule_test.yaml` and run with `make helm.
 
 For controller resource gauges, condition metrics, and cardinality guidance, see [Metrics cardinality reference]({{< relref "../reference/metrics-cardinality" >}}).
 
-## Data-plane WAF metrics (Gateway / WASM)
+## WAF traffic metrics
 
-Control-plane metrics above are from the operator. Data-plane WAF observability uses the [`coraza_waf_*` contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md).
-
-### Central Istio ALS to platform collector
-
-The platform supplies an Istio-visible Service with a reachable OTLP gRPC port.
-Kubernetes and OpenShift use the same configuration; the operator does not
-deploy the collector or modify Istio MeshConfig, GatewayClass annotations, or
-ordinary mesh access-log policy.
-
-Set the collector's Service FQDN and Service port in the operator Helm values:
-
-```yaml
-observability:
-  collectorAddress: central-waf-als-collector.coraza-central-waf-telemetry.svc.cluster.local:4317
-```
-
-The address format is
-`<service>.<namespace>.svc.<cluster-domain>:<port>`. Then set
-`spec.observability.mode: Enabled` on the Engine. Enabling it is a tenant
-action: once the address is configured, any namespace that may create an
-Engine can ship one log record per request to the shared collector. The
-operator applies no rate limit or quota, so bound ingest at the collector.
-The operator adds an
-Engine-owned access-log EnvoyFilter for that Gateway. It sends only these OTLP
-log record attributes: `engine`, `namespace`, `driver_type`, `waf_event`,
-`rule_id`, `action`, `phase`, `waf_status`, `severity`, and `category`. It
-does not include generic HTTP attributes or a request-formatted body.
-
-The collector Service's OTLP port must be classified as gRPC/HTTP/2 for Istio:
-set `appProtocol: grpc` or use a port name beginning with `grpc` (for example,
-`grpc-otlp`). The Service must also be exported to the Gateway namespace using
-Istio's `networking.istio.io/exportTo` visibility (or `*`). A wrong port
-protocol can make ALS delivery fail silently; `ObservabilityReady` does not
-detect protocol or collector health.
-
-#### Upgrading from the Telemetry-based setup
-
-Earlier releases shipped WAF access logs through an Engine-owned Istio
-`Telemetry` resource (`coraza-engine-<engine>-telemetry`). This operator no
-longer creates or manages those objects, and it does not migrate or delete
-them. After upgrading, remove them once so a Gateway does not receive both the
-old and the new access-log configuration:
-
-```sh
-kubectl delete telemetry -A -l waf.k8s.coraza.io/engine-name
-```
-
-The label is only ever set by this operator, so the selector matches no other
-Telemetry resources.
-
-Leave Istio's `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` at its default (`false`).
-On Istio 1.31.1 the `referenced-services` annotation kept the collector cluster
-across a route update with the flag both off and on, but the flag-on path
-depends on Istio's delta cluster computation. Re-verify it after an Istio
-upgrade that changes that behavior.
-
-`ObservabilityReady=True` means the operator applied the access-log
-EnvoyFilter. It does not report proxy acknowledgement or collector health.
-With no collector address and an accepted WAF configuration that enables
-filter-state logging, the Engine remains Ready, the logger is absent, and
-`ObservabilityReady=False` reports `CollectorNotConfigured`.
-
-#### Scrape target
-
-Scrape the central collector Service on port `9090`. The operator sets
-`engine`, `namespace`, and `driver_type` from the Engine and its resolved WASM
-driver on each WAF access-log record.
-
-#### Baseline metrics from ALS
-
-| Metric | Notes |
-|--------|--------|
-| `coraza_waf_requests_total` | `outcome` + D1 labels |
-| `coraza_waf_blocked_requests_total` | block `severity` / `category` |
-
-The collector infers `outcome="pass"` from Gateway access logs without a WAF
-outcome. Therefore `coraza_waf_requests_total{outcome="pass"}` is not an exact
-count of WAF evaluations.
-
-The initial collector pipeline is baseline-only (2 of the 7 [contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md) metrics). A per-rule `rule_id` metric is not included: bounding its cardinality safely needs a top-N/allow-list this collector pipeline cannot express. `plugin_load` / `coraza_waf_plugin_loads_total` is likewise not synthesized from access logs (lifecycle stays on the proxy log path).
-
-### Block ratio query
-
-```promql
-sum(rate(coraza_waf_requests_total{outcome="block"}[5m]))
-/
-clamp_min(sum(rate(coraza_waf_requests_total[5m])), 1e-9)
-```
-
-Use a short `rate` window (5m to 15m) for a near-term pulse.
-
-### Envoy stats scrape
-
-Gateway Envoy may still expose legacy `waf_filter_*` series on `/stats/prometheus` (port **15090** `http-envoy-prom`). Contract `coraza_waf_*` series come from the central ALS -> collector path. Do not use EnvoyFilter `stats_tags` for tenancy labels.
+The operator's metrics describe the control plane. Per-Engine request and block counts (`coraza_waf_*`) come from the Gateways through an OpenTelemetry collector; see [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}).
