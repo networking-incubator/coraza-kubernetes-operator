@@ -576,13 +576,37 @@ bundle: helm.sync ## Generate OLM bundle from Helm chart
 bundle.opp: bundle ## Run OPP kiwi tests against staged bundle (needs docker, ansible, jmespath)
 	KIND_KUBE_VERSION=v$(KUBE_VERSION) OPERATOR_VERSION=$(VERSION:v%=%) ./hack/operatorhub_opp_test.sh
 
-.PHONY: bundle.build
-bundle.build: container-engine-detect ## Build the OLM bundle image
-	$(CONTAINER_TOOL) build $(OCI_LABELS_BUNDLE) -f $(BUNDLE_DIR)/bundle.Dockerfile -t $(BUNDLE_IMG) $(BUNDLE_DIR)
+# Extra flags for the bundle's build_image.py call, set only by bundle.publish
+# through a recursive make. Plain `=`, not `?=`, for the same reason as
+# CATALOG_BUILD_FLAGS below: an exported BUNDLE_BUILD_FLAGS=--multi-arch would
+# otherwise reach bundle.build and turn a build into a publish. A makefile
+# assignment beats the environment, so this closes that path while leaving the
+# command line (what the recursive make uses) able to set it.
+BUNDLE_BUILD_FLAGS =
 
+.PHONY: bundle.build
+bundle.build: container-engine-detect ## Build the OLM bundle image for the host platform
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py $(BUNDLE_BUILD_FLAGS) $(BUNDLE_IMG) $(OCI_LABELS_BUNDLE) \
+		-f $(BUNDLE_DIR)/bundle.Dockerfile $(BUNDLE_DIR)
+
+# Publishes a host-platform build, so it must not be pointed at a tag that
+# bundle.publish already published: overwriting a manifest list with a
+# single-architecture image makes the bundle unpullable on every other
+# architecture. Override BUNDLE_IMG_TAG for host-platform pushes.
 .PHONY: bundle.push
-bundle.push: container-engine-detect ## Push the OLM bundle image
+bundle.push: container-engine-detect ## Push a host-platform OLM bundle image built by bundle.build (never over a released multi-arch tag)
 	$(CONTAINER_TOOL) push $(BUNDLE_IMG)
+
+# The bundle image is FROM scratch, so every platform carries identical files.
+# The manifest list is not about the contents but about who pulls the tag: OLM
+# unpacks it on the cluster's nodes, while `operator-sdk run bundle` pulls the
+# same tag onto the maintainer's workstation to render its catalog. A
+# single-architecture bundle fails on whichever of the two does not match.
+# Build and push are fused here for the reason catalog.publish documents: a
+# multi-platform docker build cannot be kept in the local image store.
+.PHONY: bundle.publish
+bundle.publish: container-engine-detect ## Build and push the multi-arch OLM bundle image (needs QEMU/binfmt)
+	$(MAKE) bundle.build BUNDLE_BUILD_FLAGS=--multi-arch
 
 .PHONY: catalog.update
 catalog.update: ## Add the current VERSION to the OLM catalog channel
