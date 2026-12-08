@@ -7,7 +7,7 @@ description: "Create an Engine resource to attach a WAF to a Kubernetes Gateway.
 
 An Engine resource references a RuleSet and attaches the Coraza WAF to a Gateway. The operator renders an Istio `EnvoyFilter` for the Gateway and delivers the compiled rules to it over ECDS (Envoy Configuration Discovery Service).
 
-An observability-enabled Engine also gets a `coraza-als-<engine>` EnvoyFilter in its namespace when the operator's collector address is configured.
+An Engine with observability enabled also gets a `coraza-als-<engine>` access-log EnvoyFilter; see [Enabling WAF Traffic Metrics](#enabling-waf-traffic-metrics).
 
 ## Creating an Engine
 
@@ -92,6 +92,18 @@ userinfo, query, or fragment. Envoy rejects downloaded bytes whose digest differ
 both fields (or set `wasm: {}`) to use the bundled module.
 
 The custom URL host must present a certificate that chains to the CA configured with `--xds-ca-path` (the operator serving CA). Public certificate hosts are not supported by this MVP, so use an internal host with a matching certificate or keep the bundled module.
+
+## Enabling WAF Traffic Metrics
+
+Set `spec.observability.mode` to `Enabled` to have the Engine's Gateway send WAF access logs to the operator's OpenTelemetry collector, which turns them into per-Engine request and block metrics:
+
+```yaml
+spec:
+  observability:
+    mode: Enabled
+```
+
+The operator then adds a `coraza-als-<engine>` EnvoyFilter next to the WAF EnvoyFilter and reports the `ObservabilityReady` condition. This needs a collector and the operator's `observability.collectorAddress` Helm value; without them the Engine stays `Ready` and `ObservabilityReady=False` reports `CollectorNotConfigured`. See [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) for the full setup.
 
 ## Verifying the Engine
 

@@ -1,12 +1,14 @@
 ---
-title: "Observability demo on KIND"
-linkTitle: "Observability demo"
+title: "Operator Dashboards Demo on KIND"
+linkTitle: "Operator dashboards demo"
 weight: 46
 description: "Run Prometheus, Grafana, and Coraza control-plane dashboards on a local KIND cluster."
 ---
 
 This guide walks through the local observability demo: Prometheus Operator, Grafana,
-Coraza operator metrics scraping, and the bundled control-plane dashboards.
+Coraza operator metrics scraping, and the bundled control-plane dashboards. It covers
+the operator only; for metrics about the traffic the WAF inspects, see
+[Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}).
 
 ## Prerequisites
 
@@ -85,7 +87,7 @@ metrics:
     folder: "Coraza WAF"
 ```
 
-Ensure Prometheus can authenticate to `/metrics` — see [Monitoring with Prometheus]({{< relref "monitoring-prometheus" >}}).
+Ensure Prometheus can authenticate to `/metrics` — see [Monitoring the operator with Prometheus]({{< relref "monitoring-prometheus" >}}).
 
 Import dashboards manually by copying JSON from
 `charts/coraza-kubernetes-operator/dashboards/` if you do not use the Grafana sidecar.

@@ -75,6 +75,23 @@ kubectl -n <engine-namespace> delete wasmplugin coraza-engine-<engine-name>
 
 Recreating an Engine does not remove them either.
 
+### Upgrading from the Telemetry-based WAF access logs
+
+Earlier releases shipped WAF access logs through an Engine-owned Istio
+`Telemetry` resource (`coraza-engine-<engine>-telemetry`). The operator now uses
+an access-log EnvoyFilter instead (see
+[Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}})) and no longer
+creates, migrates or deletes those `Telemetry` resources. After upgrading,
+delete them once so a Gateway does not receive both the old and the new
+access-log configuration:
+
+```bash
+kubectl delete telemetry -A -l waf.k8s.coraza.io/engine-name
+```
+
+Only this operator sets that label, so the selector matches no other
+`Telemetry` resources.
+
 ## Upgrading on OpenShift (OLM)
 
 If you installed the operator through OperatorHub with automatic approval, OLM handles upgrades automatically when new versions are published to the catalog.

@@ -75,7 +75,9 @@ platform-owned central collector. `ObservabilityReady=True` means the operator
 applied the logger; it does not report proxy acknowledgement or collector
 health. Ordinary mesh access logging is independent. The operator does not
 deploy a collector, create per-Engine OTC sidecars, patch Gateways for
-`sidecar.opentelemetry.io/inject`, or configure Istio MeshConfig.
+`sidecar.opentelemetry.io/inject`, or configure Istio MeshConfig. See
+[Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}})
+for the setup.
 
 ### PublicationReconciler
 

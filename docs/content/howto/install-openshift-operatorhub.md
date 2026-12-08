@@ -136,6 +136,17 @@ An example values file is also available in the repository at `charts/coraza-kub
 
 For the complete list of configurable values, see the [Helm Chart Values reference]({{< relref "../reference/helm-values" >}}).
 
+### Enable WAF Traffic Metrics
+
+To get per-Engine request and block metrics, set the address of an OpenTelemetry collector that receives the Gateways' WAF access logs, in your values file or with `--set-string observability.collectorAddress=...`:
+
+```yaml
+observability:
+  collectorAddress: waf-collector.coraza-system.svc.cluster.local:4317
+```
+
+[Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) shows how to deploy that collector and enable metrics on an Engine.
+
 ## Verify the Installation
 
 Check that the operator pod is running:

@@ -102,11 +102,11 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `networkPolicy.egress.apiServer.cidrs`                | list   | `[]`                                                      | API server endpoint addresses in CIDR form (usually `/32` or `/128`); read from the `kubernetes` EndpointSlice when empty |
 | `networkPolicy.egress.apiServer.ports`                | list   | `[6443, 443]`                                             | API server endpoint ports allowed by the egress rule (at least one); the EndpointSlice ports are added when the addresses are read from it |
 
-For central WAF access logs, the platform supplies an Istio-visible OTLP gRPC
-Service and sets `observability.collectorAddress`. An Engine opts in with
-`spec.observability.mode: Enabled`; ordinary mesh access logging is independent.
-See the [monitoring guide](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/monitoring-prometheus.md#central-istio-als-to-platform-collector)
-and the [central collector fixture](https://github.com/networking-incubator/coraza-kubernetes-operator/tree/main/test/e2e/testdata/central-als).
+For per-Engine WAF traffic metrics, deploy an OpenTelemetry collector, set
+`observability.collectorAddress` to its OTLP gRPC Service, and set
+`spec.observability.mode: Enabled` on the Engine. See
+[Monitoring WAF traffic](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/monitoring-waf-traffic.md)
+and the [collector manifest](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/assets/samples/waf-collector.yaml).
 
 ### Serving certificate
 
@@ -205,4 +205,4 @@ Overview** and **Coraza Operator — Resources** dashboards. Health summary pane
 recording rules from the chart PrometheusRule; enabling dashboards without PrometheusRule
 is not supported. Compatible with the kube-prometheus-stack Grafana sidecar.
 
-See [Observability demo on KIND](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/observability-demo.md) for a local walkthrough.
+See [Operator dashboards demo on KIND](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/observability-demo.md) for a local walkthrough.
