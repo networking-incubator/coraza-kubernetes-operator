@@ -298,25 +298,12 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		return ctrl.Result{}, err
 	}
 
-	var accessLogErr error
-	if observabilityEnabled(engine) && r.wafLogCollector.address != "" && r.wafLogCollector.err == nil {
-		accessLogErr = r.reconcileWAFAccessLog(ctx, engine, artifact.DriverType)
-		if accessLogErr != nil {
-			logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
-		}
-	}
-
 	result = ctrl.Result{}
-	if accessLogErr != nil {
-		result = accessLogRetryResult(result, accessLogErr)
-	}
 	if applied != failurePolicy {
 		// Status-only updates do not bump the Engine generation, so the
 		// generation-gated watch will not fire. Requeue to converge a deferred
 		// bootstrap weakening after the accepted configuration exists.
-		if result.RequeueAfter == 0 || bootstrapConvergeRetryAfter < result.RequeueAfter {
-			result.RequeueAfter = bootstrapConvergeRetryAfter
-		}
+		result = earlierRequeue(result, bootstrapConvergeRetryAfter)
 	}
 	return result, nil
 }

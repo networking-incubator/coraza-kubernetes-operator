@@ -110,6 +110,7 @@ func acceptTestRuleSet(t *testing.T, ctx context.Context, ruleSet *wafv1alpha1.R
 func newAcceptedEngineTestReconciler() *EngineReconciler {
 	return &EngineReconciler{
 		Client:            k8sClient,
+		APIReader:         k8sClient,
 		Scheme:            scheme,
 		Recorder:          utils.NewTestRecorder(),
 		xdsConfig:         testXDSConfig(),

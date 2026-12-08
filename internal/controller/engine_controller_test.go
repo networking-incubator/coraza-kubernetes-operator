@@ -638,10 +638,6 @@ func TestEngineReconciler_DegradedWhenRuleSetDegraded(t *testing.T) {
 			t.Logf("Failed to delete Engine: %v", err)
 		}
 	})
-	accessLog, err := buildWAFAccessLogEnvoyFilter(engine,
-		parseWAFLogCollectorAddress("collector.telemetry.svc.cluster.local:4317"), "", "wasm")
-	require.NoError(t, err)
-	require.NoError(t, k8sClient.Create(ctx, accessLog))
 
 	t.Log("Reconciling Engine")
 	recorder := utils.NewFakeRecorder()
@@ -690,9 +686,6 @@ func TestEngineReconciler_DegradedWhenRuleSetDegraded(t *testing.T) {
 
 	assert.True(t, recorder.HasEvent("Warning", "RuleSetDegraded"),
 		"expected Warning/RuleSetDegraded event; got: %v", recorder.Events)
-
-	err = k8sClient.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: accessLog.GetName()}, accessLog)
-	assert.True(t, apierrors.IsNotFound(err), "access-log EnvoyFilter should be deleted when observability is disabled, got: %v", err)
 }
 
 func TestEngineReconciler_NetworkPolicyCreated(t *testing.T) {

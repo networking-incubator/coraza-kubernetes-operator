@@ -14,6 +14,7 @@ Engine, RuleSet, RuleSource, and RuleData resources report their state through s
 | `Ready` | The resource has been successfully processed and is operational. |
 | `Progressing` | The resource is being created or updated. |
 | `Degraded` | The resource failed to reach or maintain its desired state. |
+| `ObservabilityReady` | Optional Engine WAF access logging is configured by the operator. |
 
 Each condition includes:
 
@@ -42,6 +43,26 @@ The Engine's configuration has been accepted and the EnvoyFilter is attached to 
 ```bash
 kubectl get engine my-engine -n my-namespace
 ```
+
+### ObservabilityReady
+
+This optional Engine condition describes the operator-side WAF access logger,
+independently of ordinary mesh access logging. The operator sets
+`ObservabilityReady=True` only when the Engine has an accepted WASM
+configuration with filter-state logging enabled and its Engine-owned
+access-log EnvoyFilter is applied for the current target. It does not report
+proxy acknowledgement or collector health. The condition is removed when
+observability is disabled or omitted, or when the target is rejected, after
+the operator has cleaned up its owned logger.
+
+| Reason | Description | Resolution |
+|--------|-------------|------------|
+| `AccessLogReady` | The operator applied or found the matching Engine-owned access-log EnvoyFilter. | No action needed. This is not a proxy-ACK or collector-health check. |
+| `CollectorNotConfigured` | The Engine has an accepted WAF configuration with filter-state logging enabled, but `--waf-log-collector-address` is empty. | Set Helm `observability.collectorAddress` to an Istio-visible `<service>.<namespace>.svc.<cluster-domain>:<port>` address and restart/upgrade the operator. |
+| `InvalidCollectorAddress` | The Engine has an accepted WAF configuration with filter-state logging enabled, but the configured collector address is invalid. | Correct the address and restart/upgrade the operator. This optional setting does not stop the manager; see operator logs for parse details. |
+| `WAFNotProvisioned` | No accepted WASM configuration with filter-state logging is available, or the WAF EnvoyFilter is absent, not Engine-controlled, deleting, or targets another Gateway. Any access-log EnvoyFilter is removed. | Ensure the accepted configuration enables filter-state logging and an Engine-controlled WAF EnvoyFilter targets the configured Gateway. Check the Engine's `Ready` and `Accepted` conditions and operator logs. |
+| `AccessLogNameConflict` | An EnvoyFilter with the computed access-log name exists but is not controlled by this Engine. It is left untouched. | Ask its owner to rename or remove the conflicting EnvoyFilter; the operator will not take ownership of it. |
+| `AccessLogProvisioningFailed` | The operator could not verify, build, or apply the access-log EnvoyFilter. | Check operator logs and EnvoyFilter permissions; reconciliation retries transient failures. |
 
 ### Progressing
 

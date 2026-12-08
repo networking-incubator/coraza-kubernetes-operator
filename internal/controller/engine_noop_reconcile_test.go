@@ -44,7 +44,7 @@ import (
 )
 
 func TestEngineReconciler_NoOpKeepsAcceptedAndPublishedVersionWithoutResourceWrites(t *testing.T) {
-	fixture := newEngineNoopFixture(t, false)
+	fixture := newEngineNoopFixture(t, true)
 	counts := useEngineOperationClient(t, fixture)
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
 
@@ -67,7 +67,7 @@ func TestEngineReconciler_NoOpKeepsAcceptedAndPublishedVersionWithoutResourceWri
 	require.Zero(t, result.RequeueAfter)
 
 	assert.Zero(t, counts.apiDeletes)
-	assert.EqualValues(t, 2, counts.apiGets, "live reads check the WAF and access-log EnvoyFilters for drift")
+	assert.EqualValues(t, 3, counts.apiGets, "WAF provisioning, the logger's WAF-attachment gate, and access-log drift are checked live")
 	assert.Zero(t, counts.apiCreates)
 	assert.Zero(t, counts.apiUpdates, "an unchanged NetworkPolicy must not be updated")
 	assert.Zero(t, counts.apiPatches, "an unchanged EnvoyFilter must not be applied")
@@ -78,6 +78,8 @@ func TestEngineReconciler_NoOpKeepsAcceptedAndPublishedVersionWithoutResourceWri
 	require.NotNil(t, after.Status.AcceptedConfiguration)
 	assert.Equal(t, acceptedBefore, *after.Status.AcceptedConfiguration)
 	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionReady, reasonConfigurationAccepted, after.Generation))
+	assert.Equal(t, wafv1alpha1.FilterStateLogsEnabled, acceptedBefore.FilterStateLogs)
+	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionObservabilityReady, "AccessLogReady", after.Generation))
 
 	_, err = publication.Reconcile(fixture.ctx, req)
 	require.NoError(t, err)
@@ -888,11 +890,6 @@ func TestEngineReconciler_CachedRenderRepairsNetworkPolicyAndEnvoyFilters(t *tes
 	require.NoError(t, unstructured.SetNestedSlice(envoyFilter.Object, targetRefs, "spec", "targetRefs"))
 	require.NoError(t, directClient.Update(fixture.ctx, envoyFilter))
 
-	accessLog, err := buildWAFAccessLogEnvoyFilter(fixture.engine,
-		parseWAFLogCollectorAddress("collector.telemetry.svc.cluster.local:4317"), "", "wasm")
-	require.NoError(t, err)
-	require.NoError(t, directClient.Create(fixture.ctx, accessLog))
-
 	cacheReader := k8sClient.(*indexedTestClient).reader
 	require.Eventually(t, func() bool {
 		var policies networkingv1.NetworkPolicyList
@@ -912,7 +909,7 @@ func TestEngineReconciler_CachedRenderRepairsNetworkPolicyAndEnvoyFilters(t *tes
 	require.NoError(t, err)
 	require.Zero(t, result.RequeueAfter)
 
-	assert.EqualValues(t, 1, counts.apiDeletes, "disabled observability removes an externally recreated logger")
+	assert.Zero(t, counts.apiDeletes)
 	assert.EqualValues(t, 2, counts.apiGets, "the WAF and access-log EnvoyFilters are read live")
 	assert.EqualValues(t, 1, counts.apiUpdates, "NetworkPolicy spec drift must be repaired")
 	assert.EqualValues(t, 1, counts.apiPatches, "EnvoyFilter target and CA drift must be repaired")
@@ -926,11 +923,6 @@ func TestEngineReconciler_CachedRenderRepairsNetworkPolicyAndEnvoyFilters(t *tes
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, fixture.gateway.Name, targetRefs[0].(map[string]any)["name"])
-
-	var deletedAccessLog unstructured.Unstructured
-	deletedAccessLog.SetGroupVersionKind(envoyFilterGVK)
-	err = directClient.Get(fixture.ctx, types.NamespacedName{Namespace: accessLog.GetNamespace(), Name: accessLog.GetName()}, &deletedAccessLog)
-	assert.True(t, apierrors.IsNotFound(err), "disabled observability must remove an externally recreated access logger")
 }
 
 func TestEngineReconciler_CachedRenderRepairsEnabledAccessLogWithoutStatusWrite(t *testing.T) {
@@ -962,7 +954,7 @@ func TestEngineReconciler_CachedRenderRepairsEnabledAccessLogWithoutStatusWrite(
 	require.NoError(t, err)
 	require.Zero(t, result.RequeueAfter)
 
-	assert.EqualValues(t, 2, counts.apiGets, "both EnvoyFilter drift checks remain live")
+	assert.EqualValues(t, 3, counts.apiGets, "WAF attachment and access-log EnvoyFilter reads remain live")
 	assert.EqualValues(t, 1, counts.apiPatches, "the access-log EnvoyFilter drift must be repaired")
 	assert.Zero(t, counts.apiUpdates)
 	assert.Zero(t, counts.apiDeletes)
@@ -980,9 +972,278 @@ func TestEngineReconciler_CachedRenderRepairsEnabledAccessLogWithoutStatusWrite(
 	var after wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(fixture.ctx, req.NamespacedName, &after))
 	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionObservabilityReady, "AccessLogReady", after.Generation))
+
+	// An unowned EnvoyFilter at the same computed name is foreign: repair must
+	// report the conflict instead of taking it over.
+	require.NoError(t, directClient.Get(fixture.ctx, key, accessLog))
+	foreignSpec, found, err := unstructured.NestedFieldCopy(accessLog.Object, "spec")
+	require.NoError(t, err)
+	require.True(t, found)
+	isController := true
+	foreignOwner := metav1.OwnerReference{
+		APIVersion: wafv1alpha1.GroupVersion.String(),
+		Kind:       "Engine",
+		Name:       "another-engine",
+		UID:        types.UID("foreign-engine"),
+		Controller: &isController,
+	}
+	accessLog.SetOwnerReferences([]metav1.OwnerReference{foreignOwner})
+	require.NoError(t, directClient.Update(fixture.ctx, accessLog))
+
+	counts.reset()
+	result, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err, "optional logger conflicts do not fail Engine reconciliation")
+	assert.Equal(t, accessLogRetryAfter, result.RequeueAfter)
+	var conflicted wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &conflicted))
+	conflict := apimeta.FindStatusCondition(conflicted.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, conflict)
+	assert.Equal(t, metav1.ConditionFalse, conflict.Status)
+	assert.Equal(t, "AccessLogNameConflict", conflict.Reason)
+	require.NoError(t, directClient.Get(fixture.ctx, key, accessLog))
+	assert.Equal(t, []metav1.OwnerReference{foreignOwner}, accessLog.GetOwnerReferences())
+	spec, found, err := unstructured.NestedFieldCopy(accessLog.Object, "spec")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, foreignSpec, spec)
+
+	conflicted.Spec.Observability.Mode = wafv1alpha1.ObservabilityModeDisabled
+	require.NoError(t, directClient.Update(fixture.ctx, &conflicted))
+	waitForCachedObject(t, k8sClient.(*indexedTestClient).reader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {
+		return obj.(*wafv1alpha1.Engine).Spec.Observability.Mode == wafv1alpha1.ObservabilityModeDisabled
+	})
+	_, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, directClient.Get(fixture.ctx, key, accessLog))
+	assert.Equal(t, []metav1.OwnerReference{foreignOwner}, accessLog.GetOwnerReferences(),
+		"disabled cleanup must leave the foreign EnvoyFilter untouched")
+	spec, found, err = unstructured.NestedFieldCopy(accessLog.Object, "spec")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, foreignSpec, spec)
 }
 
-func TestEngineReconciler_DisablingObservabilityRemovesLoggerAndCondition(t *testing.T) {
+func TestEngineReconciler_ErrorPathUsesCommittedEngine(t *testing.T) {
+	t.Run("accepted configuration patch fails", func(t *testing.T) {
+		fixture := newEngineNoopFixture(t, false)
+		directClient := k8sClient.(*indexedTestClient).Client
+		cacheReader := k8sClient.(*indexedTestClient).reader
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+		fixture.reconciler.wafLogCollector = parseWAFLogCollectorAddress(
+			"central-waf-als-collector.coraza-central-waf-telemetry.svc.cluster.local:4317")
+
+		var engine wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &engine))
+		previousGeneration := engine.Generation
+		engine.Spec.Observability.Mode = wafv1alpha1.ObservabilityModeEnabled
+		require.NoError(t, directClient.Update(fixture.ctx, &engine))
+		waitForCachedObject(t, cacheReader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {
+			return obj.(*wafv1alpha1.Engine).Spec.Observability.Mode == wafv1alpha1.ObservabilityModeEnabled &&
+				obj.(*wafv1alpha1.Engine).Generation > previousGeneration
+		})
+
+		var current wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &current))
+		patch := client.MergeFrom(current.DeepCopy())
+		setConditionTrue(&current.Status.Conditions, current.Generation, conditionAccepted,
+			"Accepted", "Target is available and not conflicting")
+		require.NoError(t, directClient.Status().Patch(fixture.ctx, &current, patch))
+		waitForCachedObject(t, cacheReader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {
+			current := obj.(*wafv1alpha1.Engine)
+			return isConditionCurrent(current.Status.Conditions, conditionAccepted, "Accepted", current.Generation)
+		})
+
+		var accessLog unstructured.Unstructured
+		accessLog.SetGroupVersionKind(envoyFilterGVK)
+		accessLog.SetNamespace(fixture.engine.Namespace)
+		accessLog.SetName(wafAccessLogEnvoyFilterName(fixture.engine.Name))
+		require.NoError(t, client.IgnoreNotFound(directClient.Delete(fixture.ctx, &accessLog)))
+
+		var before wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &before))
+		require.NotNil(t, before.Status.AcceptedConfiguration)
+		assert.Equal(t, wafv1alpha1.FilterStateLogsDisabled, before.Status.AcceptedConfiguration.FilterStateLogs)
+		require.Less(t, before.Status.AcceptedConfiguration.ObservedGeneration, before.Generation)
+		fixture.reconciler.Client = &accessLogStatusErrorClient{
+			Client: k8sClient,
+			err:    errors.New("injected accepted configuration status patch failure"),
+		}
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.EqualError(t, err, "injected accepted configuration status patch failure")
+
+		var after wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
+		assert.Equal(t, before.Status, after.Status, "failed accepted status patch must not change API-server status")
+		err = directClient.Get(fixture.ctx, client.ObjectKeyFromObject(&accessLog), &accessLog)
+		assert.True(t, apierrors.IsNotFound(err), "the re-read accepted record is stale, so the logger stays absent")
+	})
+
+	t.Run("degraded status commit is preserved", func(t *testing.T) {
+		fixture := newEngineNoopFixture(t, true)
+		directClient := k8sClient.(*indexedTestClient).Client
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+
+		var wafFilter unstructured.Unstructured
+		wafFilter.SetGroupVersionKind(envoyFilterGVK)
+		wafFilter.SetNamespace(fixture.engine.Namespace)
+		wafFilter.SetName(envoyFilterName(fixture.engine.Name))
+		require.NoError(t, directClient.Delete(fixture.ctx, &wafFilter))
+		var cachedEngine wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &cachedEngine))
+		fixture.reconciler.Client = &delayedEngineGetClient{
+			Client:      k8sClient,
+			engineKey:   req.NamespacedName,
+			staleEngine: cachedEngine.DeepCopy(),
+			stale:       true,
+		}
+		fixture.reconciler.Limits = xds.Limits{MaxMessageBytes: 1}
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.ErrorContains(t, err, "message limit of 1")
+
+		var after wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
+		degraded := apimeta.FindStatusCondition(after.Status.Conditions, conditionDegraded)
+		require.NotNil(t, degraded)
+		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
+		observability := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
+		require.NotNil(t, observability)
+		assert.Equal(t, metav1.ConditionFalse, observability.Status)
+		assert.Equal(t, "WAFNotProvisioned", observability.Reason)
+
+		var accessLog unstructured.Unstructured
+		accessLog.SetGroupVersionKind(envoyFilterGVK)
+		err = directClient.Get(fixture.ctx, types.NamespacedName{
+			Namespace: fixture.engine.Namespace,
+			Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
+		}, &accessLog)
+		assert.True(t, apierrors.IsNotFound(err), "the stale logger must be removed after a committed provisioning failure")
+	})
+}
+
+func TestEngineReconciler_AccessLogRequiresCurrentWAFFilterTarget(t *testing.T) {
+	fixture := newEngineNoopFixture(t, true)
+	directClient := k8sClient.(*indexedTestClient).Client
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+
+	var wafFilter unstructured.Unstructured
+	wafFilter.SetGroupVersionKind(envoyFilterGVK)
+	wafFilterKey := types.NamespacedName{
+		Namespace: fixture.engine.Namespace,
+		Name:      envoyFilterName(fixture.engine.Name),
+	}
+	require.NoError(t, directClient.Get(fixture.ctx, wafFilterKey, &wafFilter))
+	targetRefs, found, err := unstructured.NestedSlice(wafFilter.Object, "spec", "targetRefs")
+	require.NoError(t, err)
+	require.True(t, found)
+	targetRefs[0].(map[string]any)["name"] = "stale-gateway"
+	require.NoError(t, unstructured.SetNestedSlice(wafFilter.Object, targetRefs, "spec", "targetRefs"))
+	require.NoError(t, directClient.Update(fixture.ctx, &wafFilter))
+
+	var currentEngine wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &currentEngine))
+	require.NoError(t, fixture.reconciler.reconcileWAFAccessLog(fixture.ctx, &currentEngine))
+	wafCondition := apimeta.FindStatusCondition(currentEngine.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, wafCondition)
+	assert.Equal(t, metav1.ConditionFalse, wafCondition.Status)
+	assert.Equal(t, "WAFNotProvisioned", wafCondition.Reason)
+	accessLogKey := types.NamespacedName{
+		Namespace: fixture.engine.Namespace,
+		Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
+	}
+	var accessLog unstructured.Unstructured
+	accessLog.SetGroupVersionKind(envoyFilterGVK)
+	err = directClient.Get(fixture.ctx, accessLogKey, &accessLog)
+	assert.True(t, apierrors.IsNotFound(err), "a WAF EnvoyFilter for another Gateway must not keep the logger")
+	var after wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
+	persistedCondition := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, persistedCondition)
+	assert.Equal(t, metav1.ConditionFalse, persistedCondition.Status)
+	assert.Equal(t, "WAFNotProvisioned", persistedCondition.Reason)
+}
+
+func TestEngineReconciler_AccessLogKeepsLastAcceptedFilterStateDuringRuleSetDegradation(t *testing.T) {
+	fixture := newEngineNoopFixture(t, true)
+	directClient := k8sClient.(*indexedTestClient).Client
+	cacheReader := k8sClient.(*indexedTestClient).reader
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+	accessLogKey := types.NamespacedName{
+		Namespace: fixture.engine.Namespace,
+		Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
+	}
+	var accessLog unstructured.Unstructured
+	accessLog.SetGroupVersionKind(envoyFilterGVK)
+
+	var ruleSet wafv1alpha1.RuleSet
+	require.NoError(t, directClient.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.ruleSet), &ruleSet))
+	patch := client.MergeFrom(ruleSet.DeepCopy())
+	apimeta.SetStatusCondition(&ruleSet.Status.Conditions, metav1.Condition{
+		Type:               conditionDegraded,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: ruleSet.Generation,
+		Reason:             "Injected",
+		Message:            "waiting on a RuleSet repair",
+		LastTransitionTime: metav1.Now(),
+	})
+	require.NoError(t, directClient.Status().Patch(fixture.ctx, &ruleSet, patch))
+	waitForCachedObject(t, cacheReader, client.ObjectKeyFromObject(fixture.ruleSet), &wafv1alpha1.RuleSet{}, func(obj client.Object) bool {
+		return isConditionCurrent(obj.(*wafv1alpha1.RuleSet).Status.Conditions, conditionDegraded, "Injected", ruleSet.Generation)
+	})
+
+	recorder := utils.NewFakeRecorder()
+	fixture.reconciler.Recorder = recorder
+	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter)
+
+	var afterDegraded wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &afterDegraded))
+	assert.True(t, isConditionCurrent(afterDegraded.Status.Conditions, conditionObservabilityReady, "AccessLogReady", afterDegraded.Generation),
+		"a degraded RuleSet keeps last-accepted filter-state logging")
+	require.NoError(t, directClient.Get(fixture.ctx, accessLogKey, &accessLog))
+
+	afterDegraded.Spec.Observability.Mode = wafv1alpha1.ObservabilityModeDisabled
+	require.NoError(t, directClient.Update(fixture.ctx, &afterDegraded))
+	waitForCachedObject(t, cacheReader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {
+		return obj.(*wafv1alpha1.Engine).Spec.Observability.Mode == wafv1alpha1.ObservabilityModeDisabled
+	})
+
+	result, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter)
+
+	var afterDisabled wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &afterDisabled))
+	assert.Nil(t, apimeta.FindStatusCondition(afterDisabled.Status.Conditions, conditionObservabilityReady))
+	err = directClient.Get(fixture.ctx, accessLogKey, &accessLog)
+	assert.True(t, apierrors.IsNotFound(err), "disabled observability removes the Engine-owned logger")
+
+	afterDisabled.Spec.Observability.Mode = wafv1alpha1.ObservabilityModeEnabled
+	require.NoError(t, directClient.Update(fixture.ctx, &afterDisabled))
+	waitForCachedObject(t, cacheReader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {
+		return obj.(*wafv1alpha1.Engine).Spec.Observability.Mode == wafv1alpha1.ObservabilityModeEnabled
+	})
+
+	result, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter)
+	var afterReenabled wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &afterReenabled))
+	require.NotNil(t, afterReenabled.Status.AcceptedConfiguration)
+	assert.Less(t, afterReenabled.Status.AcceptedConfiguration.ObservedGeneration, afterReenabled.Generation)
+	observability := apimeta.FindStatusCondition(afterReenabled.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, observability)
+	assert.Equal(t, metav1.ConditionTrue, observability.Status)
+	assert.Equal(t, "AccessLogReady", observability.Reason)
+	assert.Equal(t, afterReenabled.Generation, observability.ObservedGeneration)
+	assert.False(t, recorder.HasEvent("Warning", "WAFNotProvisioned"),
+		"retained accepted WAF logging is not a warning event")
+	err = directClient.Get(fixture.ctx, accessLogKey, &accessLog)
+	assert.NoError(t, err, "the last accepted filter-state configuration keeps its access logger during RuleSet re-acceptance")
+}
+
+func TestEngineReconciler_AccessLogCleanupFailureDoesNotBlockWAF(t *testing.T) {
 	fixture := newEngineNoopFixture(t, true)
 	directClient := k8sClient.(*indexedTestClient).Client
 	cacheReader := k8sClient.(*indexedTestClient).reader
@@ -995,87 +1256,20 @@ func TestEngineReconciler_DisablingObservabilityRemovesLoggerAndCondition(t *tes
 	waitForCachedObject(t, cacheReader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {
 		return obj.(*wafv1alpha1.Engine).Spec.Observability.Mode == wafv1alpha1.ObservabilityModeDisabled
 	})
-
-	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
-	require.NoError(t, err)
-	require.Zero(t, result.RequeueAfter)
-
-	var after wafv1alpha1.Engine
-	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
-	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionReady, reasonConfigurationAccepted, after.Generation))
-	assert.Nil(t, apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady))
-
-	var accessLog unstructured.Unstructured
-	accessLog.SetGroupVersionKind(envoyFilterGVK)
-	err = directClient.Get(fixture.ctx, types.NamespacedName{
-		Namespace: fixture.engine.Namespace,
-		Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
-	}, &accessLog)
-	assert.True(t, apierrors.IsNotFound(err))
-}
-
-func TestEngineReconciler_DisabledAccessLogCleanupPrecedesDegradedReturn(t *testing.T) {
-	fixture := newEngineNoopFixture(t, false)
-	counts := useEngineOperationClient(t, fixture)
-	directClient := k8sClient.(*indexedTestClient).Client
-	cacheReader := k8sClient.(*indexedTestClient).reader
-	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
-
-	accessLog, err := buildWAFAccessLogEnvoyFilter(fixture.engine,
-		parseWAFLogCollectorAddress("collector.telemetry.svc.cluster.local:4317"), "", "wasm")
-	require.NoError(t, err)
-	require.NoError(t, directClient.Create(fixture.ctx, accessLog))
-
-	var ruleSet wafv1alpha1.RuleSet
-	require.NoError(t, directClient.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.ruleSet), &ruleSet))
-	patch := client.MergeFrom(ruleSet.DeepCopy())
-	apimeta.SetStatusCondition(&ruleSet.Status.Conditions, metav1.Condition{
-		Type:               conditionDegraded,
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: ruleSet.Generation,
-		Reason:             "Injected",
-		Message:            "test early return",
-		LastTransitionTime: metav1.Now(),
-	})
-	require.NoError(t, directClient.Status().Patch(fixture.ctx, &ruleSet, patch))
-	waitForCachedObject(t, cacheReader, client.ObjectKeyFromObject(fixture.ruleSet), &wafv1alpha1.RuleSet{}, func(obj client.Object) bool {
-		return isConditionCurrent(obj.(*wafv1alpha1.RuleSet).Status.Conditions, conditionDegraded, "Injected", ruleSet.Generation)
-	})
-
-	counts.reset()
-	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
-	require.NoError(t, err)
-	require.Zero(t, result.RequeueAfter)
-	assert.EqualValues(t, 1, counts.apiDeletes, "the early cleanup must still run before the degraded RuleSet return")
-	assert.EqualValues(t, 1, counts.statusPatches, "the degraded Engine status must still be recorded")
-
-	var deletedAccessLog unstructured.Unstructured
-	deletedAccessLog.SetGroupVersionKind(envoyFilterGVK)
-	err = directClient.Get(fixture.ctx, types.NamespacedName{Namespace: accessLog.GetNamespace(), Name: accessLog.GetName()}, &deletedAccessLog)
-	assert.True(t, apierrors.IsNotFound(err))
-
-	var after wafv1alpha1.Engine
-	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
-	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionDegraded, "RuleSetDegraded", after.Generation))
-}
-
-func TestEngineReconciler_AccessLogCleanupFailureDoesNotBlockWAF(t *testing.T) {
-	fixture := newEngineNoopFixture(t, false)
-	directClient := k8sClient.(*indexedTestClient).Client
-	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
-	accessLog, err := buildWAFAccessLogEnvoyFilter(fixture.engine,
-		parseWAFLogCollectorAddress("collector.telemetry.svc.cluster.local:4317"), "", "wasm")
-	require.NoError(t, err)
-	require.NoError(t, directClient.Create(fixture.ctx, accessLog))
+	var before wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &before))
+	beforeCondition := apimeta.FindStatusCondition(before.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, beforeCondition)
+	conditionBefore := *beforeCondition
 
 	failingClient := &accessLogDeleteErrorClient{
 		Client: k8sClient,
-		name:   accessLog.GetName(),
+		name:   wafAccessLogEnvoyFilterName(fixture.engine.Name),
 		err:    errors.New("injected access-log delete failure"),
 	}
 	fixture.reconciler.Client = failingClient
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
-	require.NoError(t, err)
+	require.NoError(t, err, "optional logger cleanup errors do not fail WAF reconciliation")
 	assert.Equal(t, accessLogRetryAfter, result.RequeueAfter)
 	assert.Equal(t, 1, failingClient.deletes)
 
@@ -1084,10 +1278,16 @@ func TestEngineReconciler_AccessLogCleanupFailureDoesNotBlockWAF(t *testing.T) {
 	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionReady, reasonConfigurationAccepted, after.Generation),
 		"optional logger cleanup must not degrade WAF readiness")
 	assert.Nil(t, apimeta.FindStatusCondition(after.Status.Conditions, conditionDegraded))
+	afterCondition := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, afterCondition)
+	assert.Equal(t, conditionBefore, *afterCondition, "a failed delete must leave ObservabilityReady unchanged")
 
 	var retainedAccessLog unstructured.Unstructured
 	retainedAccessLog.SetGroupVersionKind(envoyFilterGVK)
-	require.NoError(t, directClient.Get(fixture.ctx, types.NamespacedName{Namespace: accessLog.GetNamespace(), Name: accessLog.GetName()}, &retainedAccessLog))
+	require.NoError(t, directClient.Get(fixture.ctx, types.NamespacedName{
+		Namespace: fixture.engine.Namespace,
+		Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
+	}, &retainedAccessLog))
 }
 
 func TestEngineReconciler_AccessLogApplyFailureDoesNotDegradeWAF(t *testing.T) {
@@ -1107,7 +1307,7 @@ func TestEngineReconciler_AccessLogApplyFailureDoesNotDegradeWAF(t *testing.T) {
 	}
 	fixture.reconciler.Client = failingClient
 	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
-	require.NoError(t, err)
+	require.NoError(t, err, "optional logger apply errors do not fail WAF reconciliation")
 	assert.Equal(t, accessLogRetryAfter, result.RequeueAfter)
 	assert.Equal(t, 1, failingClient.patches)
 
@@ -1134,15 +1334,12 @@ func TestEngineReconciler_UnconfiguredAccessLogDoesNotBlockWAF(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fixture := newEngineNoopFixture(t, false)
+			fixture := newEngineNoopFixture(t, true)
 			directClient := k8sClient.(*indexedTestClient).Client
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
-
-			var engine wafv1alpha1.Engine
-			require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &engine))
-			engine.Spec.Observability.Mode = wafv1alpha1.ObservabilityModeEnabled
-			require.NoError(t, directClient.Update(fixture.ctx, &engine))
 			fixture.reconciler.wafLogCollector = parseWAFLogCollectorAddress(tt.address)
+			recorder := utils.NewFakeRecorder()
+			fixture.reconciler.Recorder = recorder
 
 			result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 			require.NoError(t, err)
@@ -1156,6 +1353,12 @@ func TestEngineReconciler_UnconfiguredAccessLogDoesNotBlockWAF(t *testing.T) {
 			assert.Equal(t, metav1.ConditionFalse, observability.Status)
 			assert.Equal(t, tt.reason, observability.Reason)
 			assert.Equal(t, after.Generation, observability.ObservedGeneration)
+			if tt.reason == "InvalidCollectorAddress" {
+				assert.Equal(t, "--waf-log-collector-address is invalid; see operator logs and correct it", observability.Message)
+				for _, event := range recorder.Events {
+					assert.NotContains(t, event.Note, tt.address, "malformed admin input must not appear in tenant-visible events")
+				}
+			}
 			requireEnvoyFilterExists(t, fixture.ctx, fixture.engine.Name, fixture.engine.Namespace)
 
 			var accessLog unstructured.Unstructured
@@ -1172,12 +1375,17 @@ func TestEngineReconciler_UnconfiguredAccessLogDoesNotBlockWAF(t *testing.T) {
 func TestEngineReconciler_RejectTargetRemovesAccessLogAndClearsCondition(t *testing.T) {
 	fixture := newEngineNoopFixture(t, true)
 	directClient := k8sClient.(*indexedTestClient).Client
+	cacheReader := k8sClient.(*indexedTestClient).reader
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
-	var engine wafv1alpha1.Engine
-	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &engine))
+	require.NoError(t, directClient.Delete(fixture.ctx, fixture.gateway))
+	require.Eventually(t, func() bool {
+		var gateway gatewayv1.Gateway
+		return apierrors.IsNotFound(cacheReader.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.gateway), &gateway))
+	}, 5*time.Second, 10*time.Millisecond)
 
-	require.NoError(t, fixture.reconciler.rejectTarget(fixture.ctx, logr.Discard(), req, &engine,
-		"TargetNotFound", "target Gateway is absent"))
+	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter)
 
 	var after wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
@@ -1190,7 +1398,7 @@ func TestEngineReconciler_RejectTargetRemovesAccessLogAndClearsCondition(t *test
 	requireNoEnvoyFilter(t, fixture.ctx, fixture.engine.Name, fixture.engine.Namespace)
 	var accessLog unstructured.Unstructured
 	accessLog.SetGroupVersionKind(envoyFilterGVK)
-	err := directClient.Get(fixture.ctx, types.NamespacedName{
+	err = directClient.Get(fixture.ctx, types.NamespacedName{
 		Namespace: fixture.engine.Namespace,
 		Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
 	}, &accessLog)
@@ -1206,9 +1414,17 @@ func TestEngineReconciler_RejectTargetRemovesAccessLogAndClearsCondition(t *test
 func TestEngineReconciler_AccessLogCleanupFailureStillTearsDownWAF(t *testing.T) {
 	fixture := newEngineNoopFixture(t, true)
 	directClient := k8sClient.(*indexedTestClient).Client
+	cacheReader := k8sClient.(*indexedTestClient).reader
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
 	var engine wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &engine))
+	beforeObservability := apimeta.FindStatusCondition(engine.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, beforeObservability)
+	require.NoError(t, directClient.Delete(fixture.ctx, fixture.gateway))
+	require.Eventually(t, func() bool {
+		var gateway gatewayv1.Gateway
+		return apierrors.IsNotFound(cacheReader.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.gateway), &gateway))
+	}, 5*time.Second, 10*time.Millisecond)
 
 	failingClient := &accessLogDeleteErrorClient{
 		Client: k8sClient,
@@ -1216,9 +1432,24 @@ func TestEngineReconciler_AccessLogCleanupFailureStillTearsDownWAF(t *testing.T)
 		err:    errors.New("injected access-log delete failure"),
 	}
 	fixture.reconciler.Client = failingClient
-	err := fixture.reconciler.cleanupNotAccepted(fixture.ctx, logr.Discard(), req, &engine)
+	result, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 	require.ErrorContains(t, err, "injected access-log delete failure")
+	require.Zero(t, result.RequeueAfter)
 	assert.Equal(t, 1, failingClient.deletes)
+	var after wafv1alpha1.Engine
+	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
+	accepted := apimeta.FindStatusCondition(after.Status.Conditions, conditionAccepted)
+	require.NotNil(t, accepted)
+	assert.Equal(t, metav1.ConditionFalse, accepted.Status)
+	assert.Equal(t, "TargetNotFound", accepted.Reason)
+	ready := apimeta.FindStatusCondition(after.Status.Conditions, conditionReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	afterObservability := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
+	require.NotNil(t, afterObservability)
+	assert.Equal(t, metav1.ConditionTrue, afterObservability.Status,
+		"retain ObservabilityReady while the owned access-log EnvoyFilter could not be deleted")
+	assert.Equal(t, *beforeObservability, *afterObservability)
 
 	requireNoEnvoyFilter(t, fixture.ctx, fixture.engine.Name, fixture.engine.Namespace)
 	var policies networkingv1.NetworkPolicyList
