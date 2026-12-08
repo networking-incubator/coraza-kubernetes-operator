@@ -67,9 +67,15 @@ The Engine controller watches Engine resources, their referenced RuleSets, Gatew
 3. Creates or updates an Istio EnvoyFilter with `spec.targetRefs` pointing to that Gateway, inserting the WASM filter and pointing it at the accepted ECDS resource (see [Istio WASM Integration]({{< relref "/explanation/istio-wasm-integration" >}})).
 4. Creates a NetworkPolicy to allow Gateway pods to reach the operator's ECDS listener.
 5. Authorizes the Gateway's ECDS subscription: the Gateway authenticates with its own pod ServiceAccount token (validated by TokenReview), and the operator maps that ServiceAccount to the Engine's target Gateway.
-6. Updates the Engine status with matched Gateways and conditions.
+6. When `spec.observability.mode` is `Enabled` and the operator-wide collector address is valid, applies an Engine-owned access-log EnvoyFilter for WAF event fields.
+7. Updates the Engine status with matched Gateways and conditions.
 
-Dataplane `coraza_waf_*` metrics use Istio OpenTelemetry access logs and a platform-owned central collector. For an observability-enabled Engine, the reconciler creates the Gateway-scoped Telemetry; it does not create OTC sidecars or patch Gateways for telemetry inject.
+Dataplane `coraza_waf_*` metrics use the WAF access-log EnvoyFilter and a
+platform-owned central collector. `ObservabilityReady=True` means the operator
+applied the logger; it does not report proxy acknowledgement or collector
+health. Ordinary mesh access logging is independent. The operator does not
+deploy a collector, create per-Engine OTC sidecars, patch Gateways for
+`sidecar.opentelemetry.io/inject`, or configure Istio MeshConfig.
 
 ### PublicationReconciler
 

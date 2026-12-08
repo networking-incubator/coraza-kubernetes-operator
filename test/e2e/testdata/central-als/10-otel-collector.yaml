@@ -74,7 +74,7 @@ spec:
       count/coraza:
         logs:
           coraza_waf_requests_total:
-            description: Requests evaluated by Coraza (from ALS attributes)
+            description: Gateway access logs partitioned by inferred WAF outcome
             conditions:
               - attributes["outcome"] != nil and attributes["outcome"] != "unknown" and attributes["outcome"] != "-"
             attributes:

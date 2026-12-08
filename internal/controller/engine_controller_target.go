@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -83,20 +84,23 @@ func (r *EngineReconciler) rejectTarget(ctx context.Context, log logr.Logger, re
 	if err := r.cleanupNotAccepted(ctx, log, req, engine); err != nil {
 		return err
 	}
-	return patchNotAccepted(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, reason, message)
+	return patchNotAccepted(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, reason, message,
+		func() {
+			if engine.Status != nil {
+				apimeta.RemoveStatusCondition(&engine.Status.Conditions, conditionObservabilityReady)
+			}
+		},
+	)
 }
 
 // cleanupNotAccepted removes child resources that were created when the Engine
-// was previously accepted (EnvoyFilter, Telemetry, NetworkPolicy). This
-// prevents a stale EnvoyFilter from enforcing rules for an Engine that is no
-// longer accepted due to TargetNotFound or TargetConflict.
+// was previously accepted. It attempts every cleanup so an access-log failure
+// cannot leave the WAF attachment or NetworkPolicy behind.
 func (r *EngineReconciler) cleanupNotAccepted(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) error {
-	telemetry := &unstructured.Unstructured{}
-	telemetry.SetGroupVersionKind(telemetryGVK)
-	telemetry.SetNamespace(engine.Namespace)
-	telemetry.SetName(telemetryName(engine.Name))
-	if err := r.deleteTelemetry(ctx, telemetry); err != nil {
-		return err
+	var errs []error
+	if err := r.deleteWAFAccessLog(ctx, engine); err != nil {
+		logAPIError(log, req, "Engine", err, "Failed to delete WAF access-log EnvoyFilter", nil)
+		errs = append(errs, err)
 	}
 
 	envoyFilter := &unstructured.Unstructured{}
@@ -106,19 +110,20 @@ func (r *EngineReconciler) cleanupNotAccepted(ctx context.Context, log logr.Logg
 	if err == nil {
 		if delErr := r.Delete(ctx, envoyFilter); client.IgnoreNotFound(delErr) != nil {
 			logAPIError(log, req, "Engine", delErr, "Failed to delete EnvoyFilter for not-accepted Engine", envoyFilter)
-			return delErr
+			errs = append(errs, delErr)
+		} else {
+			logInfo(log, req, "Engine", "Deleted EnvoyFilter for not-accepted Engine", "envoyFilter", efName)
 		}
-		logInfo(log, req, "Engine", "Deleted EnvoyFilter for not-accepted Engine", "envoyFilter", efName)
 	} else if !apierrors.IsNotFound(err) {
 		logAPIError(log, req, "Engine", err, "Failed to get EnvoyFilter for cleanup", nil)
-		return err
+		errs = append(errs, err)
 	}
 
 	if err := r.cleanupNetworkPolicy(ctx, log, req); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // -----------------------------------------------------------------------------
@@ -219,30 +224,6 @@ func (r *EngineReconciler) findEnginesForRuleSet(ctx context.Context, ruleSet cl
 	}
 
 	return collectRequests(engineList.Items, func(*wafv1alpha1.Engine) bool { return true })
-}
-
-// findEnginesForGatewayClass maps a GatewayClass change to enabled Engines
-// whose target Gateway references that class. GatewayClasses are cluster scoped,
-// so Engines must be considered across namespaces.
-func (r *EngineReconciler) findEnginesForGatewayClass(ctx context.Context, gatewayClass client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-	var engineList wafv1alpha1.EngineList
-	if err := r.List(ctx, &engineList); err != nil {
-		log.Error(err, "Engine: Failed to list Engines for GatewayClass", "gatewayClass", gatewayClass.GetName())
-		return nil
-	}
-
-	return collectRequests(engineList.Items, func(engine *wafv1alpha1.Engine) bool {
-		if !observabilityEnabled(engine) || !hasGatewayTarget(engine) {
-			return false
-		}
-		var gateway gatewayv1.Gateway
-		if err := r.Get(ctx, client.ObjectKey{Namespace: engine.Namespace, Name: engine.Spec.Target.Name}, &gateway); err != nil {
-			log.Error(err, "Engine: Failed to get Gateway for GatewayClass", "engine", engine.Name, "namespace", engine.Namespace, "gateway", engine.Spec.Target.Name)
-			return true
-		}
-		return string(gateway.Spec.GatewayClassName) == gatewayClass.GetName()
-	})
 }
 
 // findEnginesForGateway maps a Gateway to the Engines in the same namespace

@@ -46,6 +46,17 @@ echo "$out" | grep -q "kind: PrometheusRule" && fail "PrometheusRule should not 
 echo "$out" | grep -q "kind: PodMonitor" && fail "PodMonitor should not be present by default" || pass "PodMonitor absent (correct)"
 echo "$out" | grep -q "kind: ServiceMonitor" && fail "ServiceMonitor should not be present by default" || pass "ServiceMonitor absent when disabled (correct)"
 
+# ── Test 1a: WAF access-log collector address ────────────────────────────────
+section "WAF access-log collector address"
+if echo "$out" | grep -qF -- "--waf-log-collector-address"; then
+  fail "collector address should be omitted by default"
+else
+  pass "collector address omitted by default"
+fi
+out=$(render --set-string observability.collectorAddress=collector.telemetry.svc.cluster.local:4317)
+grep -qxF -- '            - "--waf-log-collector-address=collector.telemetry.svc.cluster.local:4317"' <<<"$out" \
+  && pass "configured collector address is passed as one quoted argument" || fail "configured collector address missing or malformed"
+
 # ── Test 1b: operator memory sizing ──────────────────────────────────────────
 section "Operator memory sizing"
 out=$(render -s templates/deployment.yaml)

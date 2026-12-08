@@ -219,31 +219,36 @@ Control-plane metrics above are from the operator. Data-plane WAF observability 
 
 ### Central Istio ALS to platform collector
 
-The operator does not create per-Engine OpenTelemetryCollector sidecars or patch Gateways for `sidecar.opentelemetry.io/inject`. Dataplane `coraza_waf_*` metrics come from Istio OpenTelemetry access logs (WAF filter state `wasm.io.coraza.waf.*` via `%FILTER_STATE%`) into a platform-owned central collector.
+The platform supplies an Istio-visible Service with a reachable OTLP gRPC port.
+Kubernetes and OpenShift use the same configuration; the operator does not
+deploy the collector or modify Istio MeshConfig, GatewayClass annotations, or
+ordinary mesh access-log policy.
 
-Choose the platform setup:
+Set the collector's Service FQDN and Service port in the operator Helm values:
 
-- On OpenShift, use the platform ALS configuration; do not modify Istio MeshConfig.
-- On other Istio distributions, create the collector and configure the
-  `waf-log-collector` ALS provider in Istio MeshConfig.
+```yaml
+observability:
+  collectorAddress: central-waf-als-collector.coraza-central-waf-telemetry.svc.cluster.local:4317
+```
 
-Then add the opt-in marker to the target GatewayClass:
+The address format is
+`<service>.<namespace>.svc.<cluster-domain>:<port>`. Then set
+`spec.observability.mode: Enabled` on the Engine. The operator adds an
+Engine-owned access-log EnvoyFilter for that Gateway. It sends only these OTLP
+log record attributes: `engine`, `namespace`, `driver_type`, `waf_event`,
+`rule_id`, `action`, `phase`, `waf_status`, `severity`, and `category`. It
+does not include generic HTTP attributes or a request-formatted body.
 
-   ```yaml
-   metadata:
-     annotations:
-       internal.do-not-use.openshift.io/waf-otel-collector: "true"
-   ```
-
-Finally, set `spec.observability.mode: Enabled` on the Engine.
-
-The annotation is a non-empty opt-in marker. Coraza always uses the
-`waf-log-collector` provider. Istio MeshConfig owns the provider's collector
-service and port; Coraza does not reconcile either resource.
+`ObservabilityReady=True` means the operator applied the access-log
+EnvoyFilter. It does not report proxy acknowledgement or collector health.
+With no collector address, the Engine remains Ready, the logger is absent, and
+`ObservabilityReady=False` reports `CollectorNotConfigured`.
 
 #### Scrape target
 
-Scrape the central collector Service on port `9090`. Baseline series include `engine`, `namespace`, and `driver_type`. On the default FILTER_STATE path, `namespace` is the Gateway pod namespace and `driver_type` defaults to `wasm`; `engine` is `unknown` until filter state carries the Engine name.
+Scrape the central collector Service on port `9090`. The operator sets
+`engine`, `namespace`, and `driver_type` from the Engine and its resolved WASM
+driver on each WAF access-log record.
 
 #### Baseline metrics from ALS
 
@@ -252,7 +257,14 @@ Scrape the central collector Service on port `9090`. Baseline series include `en
 | `coraza_waf_requests_total` | `outcome` + D1 labels |
 | `coraza_waf_blocked_requests_total` | block `severity` / `category` |
 
+The collector infers `outcome="pass"` from Gateway access logs without a WAF
+outcome. Therefore `coraza_waf_requests_total{outcome="pass"}` is not an exact
+count of WAF evaluations.
+
 The initial collector pipeline is baseline-only (2 of the 7 [contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md) metrics). A per-rule `rule_id` metric is not included: bounding its cardinality safely needs a top-N/allow-list this collector pipeline cannot express. `plugin_load` / `coraza_waf_plugin_loads_total` is likewise not synthesized from access logs (lifecycle stays on the proxy log path).
+
+The [central ALS fixture](../../../test/e2e/testdata/central-als/) shows a
+minimal platform collector configuration used by the end-to-end test.
 
 ### Block ratio query
 

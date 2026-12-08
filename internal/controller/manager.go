@@ -52,12 +52,13 @@ const DefaultXDSListenPort = 18080
 
 // Deps carries the manager-wide dependencies shared by controllers.
 type Deps struct {
-	IstioRevision     string
-	OperatorNamespace string
-	ECDSConfig        ECDSConfig
-	AssetBaseURL      string
-	XDS               *xds.Dependencies
-	RulePolicy        validation.RulePolicy
+	IstioRevision          string
+	OperatorNamespace      string
+	ECDSConfig             ECDSConfig
+	AssetBaseURL           string
+	WAFLogCollectorAddress string
+	XDS                    *xds.Dependencies
+	RulePolicy             validation.RulePolicy
 	// MaxRules bounds the rules of one RuleSet.
 	MaxRules int
 }
@@ -76,6 +77,11 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 	xdsLimits := xds.DefaultLimits()
 	if deps.XDS != nil {
 		xdsLimits = deps.XDS.Limits
+	}
+	wafLogCollector := parseWAFLogCollectorAddress(deps.WAFLogCollectorAddress)
+	if wafLogCollector.err != nil {
+		ctrl.Log.WithName("setup").Error(wafLogCollector.err, "Invalid WAF log collector address",
+			"wafLogCollectorAddress", deps.WAFLogCollectorAddress)
 	}
 
 	if err := (&RuleSetReconciler{
@@ -107,6 +113,7 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 		xdsConfig:         deps.ECDSConfig,
 		assetBaseURL:      deps.AssetBaseURL,
 		operatorNamespace: deps.OperatorNamespace,
+		wafLogCollector:   wafLogCollector,
 		Limits:            xdsLimits,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create controller Engine: %w", err)

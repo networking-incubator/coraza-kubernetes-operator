@@ -74,6 +74,7 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `logging.timeEncoding`                                | string | `rfc3339nano`                                             | Timestamp format (`epoch`, `millis`, `nano`, `iso8601`, `rfc3339`, `rfc3339nano`). Only used when `development=false` |
 | `crdCheckInterval`                                    | string | `10s`                                                     | Interval between API discovery checks while waiting for required CRDs before starting controllers           |
 | `istio.revision`                                      | string | `""`                                                      | Istio control plane revision label; empty means no revision label on managed resources                      |
+| `observability.collectorAddress`                      | string | `""`                                                      | Istio-visible OTLP gRPC Service address (`<service>.<namespace>.svc.<cluster-domain>:<port>`) for WAF access logs |
 | `xds.authFailureRate`                                 | number | `10`                                                      | Failed ECDS authentication attempts allowed per second per peer IP; successful authentication does not consume the bucket |
 | `xds.authFailureBurst`                                | int    | `1024`                                                    | Burst of failed ECDS authentication attempts per peer IP before the rate applies. It also bounds how many new streams from one peer IP can be in token review at once. The budget is per source address, so Gateways that share an address (host-network pods on one node, or pods behind NAT) share it, and a client on that address that sends many invalid tokens can delay those Gateways' reconnects until the budget refills; Gateways whose tokens are already cached are not affected |
 | `xds.maxRequestBytes`                                 | int    | `262144`                                                  | Maximum size of one ECDS request from a Gateway; Envoy node metadata dominates the first request on a stream and grows with Gateway pod labels and annotations |
@@ -100,6 +101,12 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `networkPolicy.egress.enabled`                        | bool   | `false`                                                   | Restrict the operator's egress to the Kubernetes API server                                                 |
 | `networkPolicy.egress.apiServer.cidrs`                | list   | `[]`                                                      | API server endpoint addresses in CIDR form (usually `/32` or `/128`); read from the `kubernetes` EndpointSlice when empty |
 | `networkPolicy.egress.apiServer.ports`                | list   | `[6443, 443]`                                             | API server endpoint ports allowed by the egress rule (at least one); the EndpointSlice ports are added when the addresses are read from it |
+
+For central WAF access logs, the platform supplies an Istio-visible OTLP gRPC
+Service and sets `observability.collectorAddress`. An Engine opts in with
+`spec.observability.mode: Enabled`; ordinary mesh access logging is independent.
+See the [monitoring guide](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/monitoring-prometheus.md#central-istio-als-to-platform-collector)
+and the [central collector fixture](https://github.com/networking-incubator/coraza-kubernetes-operator/tree/main/test/e2e/testdata/central-als).
 
 ### Serving certificate
 

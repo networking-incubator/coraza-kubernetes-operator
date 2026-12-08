@@ -307,10 +307,14 @@ func patchNotAccepted(
 	conditions *[]metav1.Condition,
 	generation int64,
 	reason, message string,
+	mutate ...func(),
 ) error {
 	recorder.Eventf(obj, nil, "Warning", reason, "Reconcile", truncateEventNote(message))
 	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
 	before := snapshotConditions(*conditions)
+	for _, m := range mutate {
+		m()
+	}
 	applyStatusNotAccepted(conditions, generation, reason, message)
 	if err := statusWriter.Patch(ctx, obj, patch); err != nil {
 		logAPIError(log, req, kind, err, "Failed to patch status", obj)

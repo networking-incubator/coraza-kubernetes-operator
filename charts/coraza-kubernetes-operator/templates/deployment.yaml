@@ -66,6 +66,9 @@ spec:
             - --istio-revision={{ .Values.istio.revision }}
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
+            {{- if .Values.observability.collectorAddress }}
+            - {{ printf "--waf-log-collector-address=%s" .Values.observability.collectorAddress | quote }}
+            {{- end }}
             - --xds-cert-path=/etc/coraza-tls
             - --xds-cert-name={{ .Values.tls.certName | default "tls.crt" }}
             - --xds-key-name={{ .Values.tls.keyName | default "tls.key" }}
