@@ -67,10 +67,13 @@ spec:
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
             {{- $observability := .Values.observability }}
+            {{- /* helm upgrade --reuse-values from a release predating this key leaves it nil */}}
+            {{- if kindIs "invalid" $observability }}{{- $observability = dict }}{{- end }}
             {{- if not (kindIs "map" $observability) }}
             {{- fail "observability must be a map" }}
             {{- end }}
             {{- $collectorAddress := get $observability "collectorAddress" }}
+            {{- if kindIs "invalid" $collectorAddress }}{{- $collectorAddress = "" }}{{- end }}
             {{- if not (kindIs "string" $collectorAddress) }}
             {{- fail "observability.collectorAddress must be a string" }}
             {{- end }}
