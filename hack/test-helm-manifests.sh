@@ -56,7 +56,22 @@ fi
 out=$(render --set-string observability.collectorAddress=collector.telemetry.svc.cluster.local:4317)
 grep -qxF -- '            - "--waf-log-collector-address=collector.telemetry.svc.cluster.local:4317"' <<<"$out" \
   && pass "configured collector address is passed as one quoted argument" || fail "configured collector address missing or malformed"
-expect_render_fail "observability must be a map" --set observability=null
+# helm upgrade --reuse-values from a release predating the observability key
+# leaves it nil; the render must treat that as unset instead of failing.
+if out=$(render --set observability=null); then
+  echo "$out" | grep -qF -- "--waf-log-collector-address" &&
+    fail "null observability should render no collector flag" ||
+    pass "null observability tolerated (reuse-values upgrade path)"
+else
+  fail "render with observability=null should not fail: $out"
+fi
+if out=$(render --set observability.collectorAddress=null); then
+  echo "$out" | grep -qF -- "--waf-log-collector-address" &&
+    fail "null collectorAddress should render no collector flag" ||
+    pass "null collectorAddress tolerated"
+else
+  fail "render with null collectorAddress should not fail: $out"
+fi
 expect_render_fail "observability must be a map" --set observability=false
 expect_render_fail "observability must be a map" --set observability=0
 expect_render_fail "observability must be a map" --set-string observability=
