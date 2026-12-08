@@ -57,8 +57,6 @@ import (
 // +kubebuilder:rbac:groups=waf.k8s.coraza.io,resources=rulesets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=waf.k8s.coraza.io,resources=rulesets/status,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=telemetry.istio.io,resources=telemetries,verbs=get;list;watch;create;update;patch;delete
 
 // -----------------------------------------------------------------------------
 // EngineReconciler
@@ -80,6 +78,7 @@ type EngineReconciler struct {
 	assetBaseURL      string
 	operatorNamespace string
 	renderCache       engineRenderCache
+	wafLogCollector   wafLogCollectorConfig
 	// Limits bounds the configuration an Engine may accept. Acceptance must
 	// reject content the ECDS serving plane could not deliver.
 	Limits xds.Limits
@@ -135,20 +134,15 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	envoyFilter := &unstructured.Unstructured{}
 	envoyFilter.SetGroupVersionKind(envoyFilterGVK)
-	telemetry := &unstructured.Unstructured{}
-	telemetry.SetGroupVersionKind(telemetryGVK)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&wafv1alpha1.Engine{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A no-op server-side apply does not bump generation, so this reacts
 		// to external spec drift without looping on the operator's own apply.
 		Owns(envoyFilter, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Owns(telemetry, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// GenerationChanged only: status/managedFields updates must not requeue Engines.
 		Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGateway),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&gatewayv1.GatewayClass{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGatewayClass),
-			builder.WithPredicates(gatewayClassWatchPredicate())).
 		Watches(&wafv1alpha1.RuleSet{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForRuleSet)).
 		Watches(&wafv1alpha1.Engine{}, r.competingEngineHandler(), builder.WithPredicates(
 			predicate.Funcs{
@@ -296,19 +290,30 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	logDebug(log, req, "Engine", "Checking referenced RuleSet status")
-	if !observabilityEnabled(&engine) {
-		if err := r.reconcileTelemetry(ctx, &engine); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
+	// Cleanup and static collector errors are independent of RuleSet readiness.
+	// They must not hold up WAF reconciliation.
+	accessLogErr := r.reconcileWAFAccessLogConfig(ctx, &engine)
 	if degraded, err := r.isRuleSetDegraded(ctx, log, req, &engine); err != nil {
+		if accessLogErr != nil {
+			logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+		}
 		return ctrl.Result{}, err
 	} else if degraded {
-		return ctrl.Result{}, nil
+		if accessLogErr != nil {
+			logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+		}
+		return accessLogRetryResult(ctrl.Result{}, accessLogErr), nil
 	}
 
 	logInfo(log, req, "Engine", "Selecting driver and provisioning")
-	return r.selectDriver(ctx, log, req, &engine)
+	result, err := r.selectDriver(ctx, log, req, &engine)
+	if accessLogErr != nil {
+		logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+		if err == nil {
+			result = accessLogRetryResult(result, accessLogErr)
+		}
+	}
+	return result, err
 }
 
 // -----------------------------------------------------------------------------

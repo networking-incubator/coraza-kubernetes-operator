@@ -80,6 +80,12 @@ These flags narrow what tenants may use in rule text. They apply to new or chang
 |------|---------|-------------|
 | `--istio-revision` | (none) | Istio revision label value for managed Istio resources. |
 
+### WAF Access Logging
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--waf-log-collector-address` | (none) | Istio-visible OTLP gRPC Service address in `<service>.<namespace>.svc.<cluster-domain>:<port>` form. Required only for observability-enabled Engines. An invalid value does not stop the manager; those Engines report `ObservabilityReady=False`. |
+
 > **Deprecated:** `--default-wasm-image` and `--envoy-cluster-name` are accepted but ignored.
 
 ## Environment Variables

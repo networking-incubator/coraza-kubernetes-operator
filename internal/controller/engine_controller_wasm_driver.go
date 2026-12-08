@@ -59,7 +59,6 @@ import (
 // -----------------------------------------------------------------------------
 
 const (
-	telemetryRetryAfter         = 30 * time.Second
 	ruleSetAcceptanceRetryAfter = 3 * time.Second
 	bootstrapConvergeRetryAfter = 1 * time.Second
 
@@ -288,24 +287,6 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		return ctrl.Result{}, err
 	}
 
-	// Observability is optional: a missing or temporarily invalid collector
-	// declaration must not block WAF provisioning or traffic handling.
-	var telemetryErr error
-	if observabilityEnabled(engine) {
-		telemetryErr = r.reconcileTelemetry(ctx, engine)
-		patch := client.MergeFrom(engine.DeepCopy())
-		before := snapshotConditions(engine.Status.Conditions)
-		setObservabilityReady(&engine.Status.Conditions, engine.Generation, telemetryErr)
-		if err := r.Status().Patch(ctx, engine, patch); err != nil {
-			return ctrl.Result{}, err
-		}
-		logConditionTransitions(log, req, "Engine", before, engine.Status.Conditions)
-	}
-	if telemetryErr != nil {
-		logError(log, req, "Engine", telemetryErr, "Failed to reconcile optional Telemetry")
-		r.Recorder.Eventf(engine, nil, "Warning", "TelemetryProvisioningFailed", "Provision", "Failed to reconcile Telemetry: %v", telemetryErr)
-	}
-
 	logDebug(log, req, "Engine", "Applying EnvoyFilter")
 	applied, err := r.applyEnvoyFilter(ctx, log, req, engine, artifact, binary, failurePolicy)
 	if err != nil {
@@ -317,15 +298,25 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		return ctrl.Result{}, err
 	}
 
+	var accessLogErr error
+	if observabilityEnabled(engine) && r.wafLogCollector.address != "" && r.wafLogCollector.err == nil {
+		accessLogErr = r.reconcileWAFAccessLog(ctx, engine, artifact.DriverType)
+		if accessLogErr != nil {
+			logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+		}
+	}
+
 	result = ctrl.Result{}
-	if telemetryErr != nil {
-		result.RequeueAfter = telemetryRetryAfter
+	if accessLogErr != nil {
+		result = accessLogRetryResult(result, accessLogErr)
 	}
 	if applied != failurePolicy {
 		// Status-only updates do not bump the Engine generation, so the
 		// generation-gated watch will not fire. Requeue to converge a deferred
 		// bootstrap weakening after the accepted configuration exists.
-		result.RequeueAfter = bootstrapConvergeRetryAfter
+		if result.RequeueAfter == 0 || bootstrapConvergeRetryAfter < result.RequeueAfter {
+			result.RequeueAfter = bootstrapConvergeRetryAfter
+		}
 	}
 	return result, nil
 }
@@ -794,7 +785,7 @@ func (r *EngineReconciler) patchAcceptedConfiguration(
 			CodeTimeout: artifact.VM.CodeTimeout.String(),
 		},
 	}
-	// Most reconciles are triggered by Pod, RuleSet status, or telemetry
+	// Most reconciles are triggered by Pod, RuleSet status, or access-log
 	// updates that leave the accepted record unchanged; skip the write and the
 	// duplicate event then. applyStatusReady also drops Degraded and
 	// Progressing, so either one still requires the patch.
@@ -830,14 +821,6 @@ func filterStateLogsMode(enabled bool) wafv1alpha1.FilterStateLogsMode {
 		return wafv1alpha1.FilterStateLogsEnabled
 	}
 	return wafv1alpha1.FilterStateLogsDisabled
-}
-
-func setObservabilityReady(conditions *[]metav1.Condition, generation int64, telemetryErr error) {
-	if telemetryErr != nil {
-		setConditionFalse(conditions, generation, conditionObservabilityReady, "TelemetryProvisioningFailed", telemetryErr.Error())
-		return
-	}
-	setConditionTrue(conditions, generation, conditionObservabilityReady, "TelemetryReady", "Telemetry successfully created or updated")
 }
 
 func observabilityEnabled(engine *wafv1alpha1.Engine) bool {

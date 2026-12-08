@@ -43,7 +43,25 @@ Every `coraza_waf_*` series MUST carry these required labels:
 
 ### Central Istio ALS path
 
-WasmPlugin `pluginConfig` carries `engine`, `namespace`, and `driver_type`. Coraza stamps those (and outcome / block fields) for Istio OpenTelemetry ALS; a platform-owned central collector materializes baseline `coraza_waf_*` series. The operator reconciles the Gateway-scoped Telemetry when Engine observability is enabled. A non-empty `internal.do-not-use.openshift.io/waf-otel-collector` annotation on the target GatewayClass is an opt-in marker. Coraza always uses the fixed `waf-log-collector` Istio provider. Istio MeshConfig owns the provider's collector service and port; Coraza does not reconcile MeshConfig or the collector.
+When `Engine.spec.observability.mode` is `Enabled`, the operator applies an
+Engine-owned access-log EnvoyFilter if its operator-wide
+`--waf-log-collector-address` is configured. Helm sets this with
+`observability.collectorAddress`. The platform supplies an Istio-visible
+Service and reachable OTLP gRPC port; Kubernetes and OpenShift use the same
+configuration. The WAF logger emits only these OTLP log record attributes:
+`engine`, `namespace`, `driver_type`, `waf_event`, `rule_id`, `action`, `phase`,
+`waf_status`, `severity`, and `category`. It omits generic HTTP attributes and
+request-formatted bodies. Ordinary mesh access logging remains independent.
+
+A platform-owned central collector materializes baseline `coraza_waf_*`
+series. It infers `outcome="pass"` from Gateway access logs without a WAF
+outcome, so pass is not an exact count of WAF evaluations. `ObservabilityReady`
+reports that the operator applied the logger; it does not report proxy
+acknowledgement or collector health. The operator does not create the collector
+or configure Istio MeshConfig.
+
+The [central collector fixture](../test/e2e/testdata/central-als/) is the
+reference pipeline used by the end-to-end test.
 
 The central ALS path is baseline-only and does not by itself satisfy this contract.
 
@@ -316,7 +334,9 @@ metrics:
       gateway.networking.k8s.io/gateway-name: my-gateway
 ```
 
-See `charts/coraza-kubernetes-operator/values.yaml` for PodMonitor knobs. Istio `Telemetry` (`telemetry.istio.io`) configures mesh access logs and Istio metrics; ALS->metrics conversion stays on the platform collector path.
+See `charts/coraza-kubernetes-operator/values.yaml` for PodMonitor knobs.
+Platform-owned Istio telemetry policy and ALS-to-metrics conversion stay outside
+the operator.
 
 ## Example Prometheus Queries
 

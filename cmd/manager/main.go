@@ -169,13 +169,14 @@ func main() {
 		os.Exit(1)
 	}
 	if err := controller.SetupControllers(mgr, controller.Deps{
-		IstioRevision:     cfg.istioRevision,
-		OperatorNamespace: podNamespace,
-		ECDSConfig:        ecdsConfig,
-		AssetBaseURL:      assetBaseURL,
-		XDS:               xdsDeps,
-		RulePolicy:        rulePolicy,
-		MaxRules:          cfg.ruleMaxRules,
+		IstioRevision:          cfg.istioRevision,
+		OperatorNamespace:      podNamespace,
+		ECDSConfig:             ecdsConfig,
+		AssetBaseURL:           assetBaseURL,
+		WAFLogCollectorAddress: cfg.wafLogCollectorAddress,
+		XDS:                    xdsDeps,
+		RulePolicy:             rulePolicy,
+		MaxRules:               cfg.ruleMaxRules,
 	}); err != nil {
 		setupLog.Error(err, "unable to setup controllers")
 		os.Exit(1)
@@ -219,8 +220,9 @@ type config struct {
 	envoyClusterName string
 	defaultWasmImage string
 
-	istioRevision string
-	operatorName  string
+	istioRevision          string
+	operatorName           string
+	wafLogCollectorAddress string
 
 	// ECDS settings: the address Gateways dial for config discovery, the port
 	// appended when the address has none, the base URL of the WASM asset, and
@@ -265,6 +267,8 @@ func parseFlags() config {
 	flag.StringVar(&cfg.defaultWasmImage, "default-wasm-image", "", "Deprecated and ignored")
 	flag.StringVar(&cfg.operatorName, "operator-name", "",
 		"Helm release name; the fallback Service name for the default xDS advertise address when --operator-service-name is unset")
+	flag.StringVar(&cfg.wafLogCollectorAddress, "waf-log-collector-address", "",
+		"Istio-visible OTLP gRPC Service address for optional WAF access logs: <service>.<namespace>.svc.<cluster-domain>:<port>")
 	flag.StringVar(&cfg.xdsAdvertiseAddress, "xds-advertise-address", "",
 		"The operator address Gateways dial for ECDS; defaults to <operator-service-name>.<POD_NAMESPACE>.svc.cluster.local")
 	flag.IntVar(&cfg.xdsPort, "xds-port", controller.DefaultXDSListenPort,

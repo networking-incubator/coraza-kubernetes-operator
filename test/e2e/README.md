@@ -44,14 +44,32 @@ make test.e2e TEST_ARGS='-run ^TestE2E_CorazaUpstreamSuite$$'
 `TestCentralALSMetricsPipeline` validates the complete data-plane path:
 Coraza Engine, WasmPlugin, Istio ALS, central OpenTelemetry Collector, and
 the collector's Prometheus metrics endpoint. It requires a dedicated KIND
-cluster because it temporarily updates the Istio `MeshConfig` provider.
+cluster with the OpenTelemetry Operator installed. The test applies the
+collector fixture; the platform supplies an Istio-visible OTLP gRPC Service.
 
 ```bash
+export KIND_CLUSTER_NAME=coraza-kubernetes-operator-integration
 make cluster.kind.otel
+kubectl config use-context "kind-${KIND_CLUSTER_NAME}"
+
+make deploy HELM_EXTRA_ARGS='--set-string observability.collectorAddress=central-waf-als-collector.coraza-central-waf-telemetry.svc.cluster.local:4317'
 
 make test.e2e \
-  TEST_ARGS='-run TestCentralALSMetricsPipeline -count=1 -v'
+  TEST_ARGS='-run ^TestCentralALSMetricsPipeline$$ -count=1 -v'
 ```
 
 The test owns its minimal Kubernetes fixtures under
-`test/e2e/testdata/central-als/`; it does not depend on chart examples.
+`test/e2e/testdata/central-als/`; it does not change MeshConfig, GatewayClass
+annotations, or the operator Deployment.
+
+Run the no-collector case separately against the default Helm values. It
+asserts `Ready=True`, `ObservabilityReady=False` with
+`CollectorNotConfigured`, no access-log EnvoyFilter, and working WAF
+enforcement:
+
+```bash
+kubectl config use-context "kind-${KIND_CLUSTER_NAME}"
+make deploy
+make test.e2e \
+  TEST_ARGS='-run ^TestCentralALSMetricsUnconfiguredDoesNotBlockWAF$$ -count=1 -v'
+```

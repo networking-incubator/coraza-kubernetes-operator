@@ -122,6 +122,11 @@ istio:
   # When empty, the operator does not set an Istio revision label on managed resources.
   revision: ""
 
+observability:
+  # Istio-visible OTLP gRPC Service FQDN and port used by Engine WAF access logs.
+  # An empty value leaves Engine observability disabled with a status condition.
+  collectorAddress: ""
+
 xds:
   # Per-peer-IP token bucket for failed ECDS authentication attempts. Successful
   # authentication does not consume the bucket. The burst also bounds how many

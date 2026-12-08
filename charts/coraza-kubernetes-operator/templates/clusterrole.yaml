@@ -53,7 +53,6 @@ rules:
 - apiGroups:
   - gateway.networking.k8s.io
   resources:
-  - gatewayclasses
   - gateways
   verbs:
   - get
@@ -63,18 +62,6 @@ rules:
   - networking.istio.io
   resources:
   - envoyfilters
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - telemetry.istio.io
-  resources:
-  - telemetries
   verbs:
   - create
   - delete
