@@ -290,12 +290,11 @@ func TestWaitForRequiredCRDsDisabledProbeAndMidCallCancel(t *testing.T) {
 func TestWaitForRequiredCRDsProbesLogsAndRecovers(t *testing.T) {
 	resources := allRequiredDiscoveryResources()
 	delete(resources, "networking.istio.io/v1alpha3")
-	delete(resources, "telemetry.istio.io/v1")
 	// Subresources alone must not satisfy main resource checks.
 	resources["waf.k8s.coraza.io/v1alpha1"] = []string{"engines/status", "ruledata", "rulesets", "rulesources"}
 
 	disc := newFakeDiscovery(resources)
-	disc.errs["telemetry.istio.io/v1"] = errors.New("temporary apiserver error")
+	disc.errs["gateway.networking.k8s.io/v1"] = errors.New("temporary apiserver error")
 
 	var (
 		logMu    sync.Mutex
@@ -330,7 +329,7 @@ func TestWaitForRequiredCRDsProbesLogsAndRecovers(t *testing.T) {
 		code, body := getProbe(httpClient, readyURL)
 		return code == http.StatusInternalServerError &&
 			strings.Contains(body, "waiting for required CRDs: engines.waf.k8s.coraza.io/v1alpha1, envoyfilters.networking.istio.io/v1alpha3") &&
-			strings.Contains(body, "API discovery failed for: telemetry.istio.io/v1")
+			strings.Contains(body, "API discovery failed for: gateway.networking.k8s.io/v1")
 	}, 2*time.Second, 10*time.Millisecond)
 
 	// Let several 15ms ticks elapse unchanged; Info must not repeat.
@@ -342,7 +341,7 @@ func TestWaitForRequiredCRDsProbesLogsAndRecovers(t *testing.T) {
 
 	disc.setResources("waf.k8s.coraza.io/v1alpha1", "engines", "ruledata", "rulesets", "rulesources")
 	disc.setResources("networking.istio.io/v1alpha3", "envoyfilters")
-	disc.setResources("telemetry.istio.io/v1", "telemetries")
+	disc.setResources("gateway.networking.k8s.io/v1", "gateways")
 
 	require.NoError(t, <-done)
 
@@ -422,9 +421,7 @@ func TestWaitForRequiredCRDsThenStartManagerOnSameProbeAddr(t *testing.T) {
 		return code == http.StatusInternalServerError &&
 			strings.Contains(body, "engines.waf.k8s.coraza.io/v1alpha1") &&
 			strings.Contains(body, "envoyfilters.networking.istio.io/v1alpha3") &&
-			strings.Contains(body, "telemetries.telemetry.istio.io/v1") &&
-			strings.Contains(body, "gateways.gateway.networking.k8s.io/v1") &&
-			strings.Contains(body, "gatewayclasses.gateway.networking.k8s.io/v1")
+			strings.Contains(body, "gateways.gateway.networking.k8s.io/v1")
 	}, 5*time.Second, 25*time.Millisecond)
 
 	// Install Coraza, Gateway API, and Istio CRDs; waitForRequiredCRDs must
@@ -432,13 +429,9 @@ func TestWaitForRequiredCRDsThenStartManagerOnSameProbeAddr(t *testing.T) {
 	const k8sAPIApproved = "https://github.com/kubernetes-sigs/gateway-api/pull/0"
 	gwCRD := minimalCRD("gateways", "gateway", "Gateway", "gateway.networking.k8s.io", "v1", apiextensionsv1.NamespaceScoped)
 	gwCRD.Annotations = map[string]string{"api-approved.kubernetes.io": k8sAPIApproved}
-	gwcCRD := minimalCRD("gatewayclasses", "gatewayclass", "GatewayClass", "gateway.networking.k8s.io", "v1", apiextensionsv1.ClusterScoped)
-	gwcCRD.Annotations = map[string]string{"api-approved.kubernetes.io": k8sAPIApproved}
 	externalCRDs := []*apiextensionsv1.CustomResourceDefinition{
 		gwCRD,
-		gwcCRD,
 		minimalCRD("envoyfilters", "envoyfilter", "EnvoyFilter", "networking.istio.io", "v1alpha3", apiextensionsv1.NamespaceScoped),
-		minimalCRD("telemetries", "telemetry", "Telemetry", "telemetry.istio.io", "v1", apiextensionsv1.NamespaceScoped),
 	}
 	crdOpts := envtest.CRDInstallOptions{
 		Paths:              []string{filepath.Join("..", "..", "config", "crd", "bases")},
