@@ -20,6 +20,16 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
 done
 [ -n "$addr" ] || { echo "ERROR: Gateway coraza-gateway has no address" >&2; exit 1; }
 
+if [ "${__curl_in_container}" = "1" ]; then
+  echo "=== Host cannot route the kind network; running curl in a container on '${__curl_network}' ==="
+  # Pull once up front so the first probe is not charged for the image pull.
+  # Non-fatal: the probes below run the image without pulling, so a cached copy
+  # still works with no registry. Warn by name, because the probe failure that
+  # follows a genuinely missing image does not mention the image at all.
+  "${CONTAINER_TOOL:-docker}" pull -q "${__curl_image}" >/dev/null 2>&1 ||
+    echo "WARNING: could not pull ${__curl_image}; using a cached copy if there is one" >&2
+fi
+
 echo "=== Sending demo traffic to http://$addr/ ==="
 allowed=""; blocked=""; data=""; sqli=""; xss=""
 deadline=$(( $(date +%s) + 240 ))
@@ -45,10 +55,3 @@ if [ "$allowed" != "200" ] || [ "$blocked" != "403" ] || [ "$data" != "403" ] ||
   exit 1
 fi
 echo "=== Demo verified: rules from the cluster block the request ==="
-
-if [[ ${CONTAINER_TOOL:-} =~ podman ]]; then
-  echo "(i) Info: if using podman, consider sourcing hack/curl_wrapper.sh"
-  echo "    source hack/curl_wrapper.sh"
-  echo "    curl -s -o /dev/null -w '%{http_code}' http://$addr/"
-  echo "    curl_restore  # to revert the wrapper override"
-fi
