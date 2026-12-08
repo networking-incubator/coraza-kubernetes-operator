@@ -504,7 +504,8 @@ func (r *EngineReconciler) deleteWAFAccessLog(ctx context.Context, engine *wafv1
 	if !metav1.IsControlledBy(&envoyFilter, engine) {
 		return nil
 	}
-	if err := r.Delete(ctx, &envoyFilter); err != nil && !apierrors.IsNotFound(err) {
+	uid := envoyFilter.GetUID()
+	if err := r.Delete(ctx, &envoyFilter, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete access-log EnvoyFilter: %w", err)
 	}
 	return nil

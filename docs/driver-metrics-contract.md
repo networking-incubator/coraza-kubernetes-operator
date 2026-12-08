@@ -68,9 +68,6 @@ reports that the operator applied the logger; it does not report proxy
 acknowledgement or collector health. The operator does not create the collector
 or configure Istio MeshConfig.
 
-The [central collector fixture](../test/e2e/testdata/central-als/) is the
-reference pipeline used by the end-to-end test.
-
 The central ALS path is baseline-only and does not by itself satisfy this contract.
 
 ## Mandatory Metrics

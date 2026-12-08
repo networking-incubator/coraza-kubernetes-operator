@@ -1078,6 +1078,42 @@ func TestEngineReconciler_ErrorPathUsesCommittedEngine(t *testing.T) {
 		assert.True(t, apierrors.IsNotFound(err), "the re-read accepted record is stale, so the logger stays absent")
 	})
 
+	t.Run("nil API reader does not panic on driver failure", func(t *testing.T) {
+		fixture := newEngineNoopFixture(t, true)
+		directClient := k8sClient.(*indexedTestClient).Client
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fixture.engine)}
+
+		var wafFilter unstructured.Unstructured
+		wafFilter.SetGroupVersionKind(envoyFilterGVK)
+		wafFilter.SetNamespace(fixture.engine.Namespace)
+		wafFilter.SetName(envoyFilterName(fixture.engine.Name))
+		require.NoError(t, directClient.Delete(fixture.ctx, &wafFilter))
+		var accessLog unstructured.Unstructured
+		accessLog.SetGroupVersionKind(envoyFilterGVK)
+		accessLog.SetNamespace(fixture.engine.Namespace)
+		accessLog.SetName(wafAccessLogEnvoyFilterName(fixture.engine.Name))
+		require.NoError(t, client.IgnoreNotFound(directClient.Delete(fixture.ctx, &accessLog)))
+		var cachedEngine wafv1alpha1.Engine
+		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &cachedEngine))
+		fixture.reconciler.Client = &delayedEngineGetClient{
+			Client:      k8sClient,
+			engineKey:   req.NamespacedName,
+			staleEngine: cachedEngine.DeepCopy(),
+			stale:       true,
+		}
+		fixture.reconciler.APIReader = nil
+		fixture.reconciler.Limits = xds.Limits{MaxMessageBytes: 1}
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.ErrorContains(t, err, "message limit of 1")
+
+		err = directClient.Get(fixture.ctx, types.NamespacedName{
+			Namespace: fixture.engine.Namespace,
+			Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
+		}, &accessLog)
+		assert.True(t, apierrors.IsNotFound(err), "no API reader means the optional access log is skipped, not applied from stale state")
+	})
+
 	t.Run("degraded status commit is preserved", func(t *testing.T) {
 		fixture := newEngineNoopFixture(t, true)
 		directClient := k8sClient.(*indexedTestClient).Client
