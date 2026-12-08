@@ -262,6 +262,9 @@ old and the new access-log configuration:
 kubectl delete telemetry -A -l waf.k8s.coraza.io/engine-name
 ```
 
+The label is only ever set by this operator, so the selector matches no other
+Telemetry resources.
+
 Leave Istio's `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` at its default (`false`).
 On Istio 1.31.1 the `referenced-services` annotation kept the collector cluster
 across a route update with the flag both off and on, but the flag-on path
@@ -292,9 +295,6 @@ outcome. Therefore `coraza_waf_requests_total{outcome="pass"}` is not an exact
 count of WAF evaluations.
 
 The initial collector pipeline is baseline-only (2 of the 7 [contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md) metrics). A per-rule `rule_id` metric is not included: bounding its cardinality safely needs a top-N/allow-list this collector pipeline cannot express. `plugin_load` / `coraza_waf_plugin_loads_total` is likewise not synthesized from access logs (lifecycle stays on the proxy log path).
-
-The [central ALS fixture](https://github.com/networking-incubator/coraza-kubernetes-operator/tree/main/test/e2e/testdata/central-als)
-shows a minimal platform collector configuration used by the end-to-end test.
 
 ### Block ratio query
 
