@@ -250,6 +250,18 @@ Istio's `networking.istio.io/exportTo` visibility (or `*`). A wrong port
 protocol can make ALS delivery fail silently; `ObservabilityReady` does not
 detect protocol or collector health.
 
+#### Upgrading from the Telemetry-based setup
+
+Earlier releases shipped WAF access logs through an Engine-owned Istio
+`Telemetry` resource (`coraza-engine-<engine>-telemetry`). This operator no
+longer creates or manages those objects, and it does not migrate or delete
+them. After upgrading, remove them once so a Gateway does not receive both the
+old and the new access-log configuration:
+
+```sh
+kubectl delete telemetry -A -l waf.k8s.coraza.io/engine-name
+```
+
 Leave Istio's `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` at its default (`false`).
 On Istio 1.31.1 the `referenced-services` annotation kept the collector cluster
 across a route update with the flag both off and on, but the flag-on path

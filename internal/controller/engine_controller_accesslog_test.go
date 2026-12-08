@@ -61,6 +61,10 @@ func TestParseWAFLogCollectorAddress(t *testing.T) {
 		{name: "non-numeric port", address: "collector.telemetry.svc.cluster.local:43x7", wantErr: true},
 		{name: "zero port", address: "collector.telemetry.svc.cluster.local:0", wantErr: true},
 		{name: "port above range", address: "collector.telemetry.svc.cluster.local:65536", wantErr: true},
+		{name: "leading-zero port", address: "collector.telemetry.svc.cluster.local:04317", wantHost: "collector.telemetry.svc.cluster.local", wantPort: "4317"},
+		{name: "uppercase host", address: "Collector.telemetry.svc.cluster.local:4317", wantErr: true},
+		{name: "trailing dot", address: "collector.telemetry.svc.cluster.local.:4317", wantErr: true},
+		{name: "cluster-domain label too long", address: "collector.telemetry.svc." + strings.Repeat("a", 64) + ":4317", wantErr: true},
 	}
 
 	for _, tt := range tests {
