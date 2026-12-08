@@ -63,15 +63,11 @@ var requiredCRDs = []requiredGroupResources{
 	},
 	{
 		groupVersion: gatewayv1.GroupVersion.String(),
-		resources:    []string{"gatewayclasses", "gateways"},
+		resources:    []string{"gateways"},
 	},
 	{
 		groupVersion: "networking.istio.io/v1alpha3",
 		resources:    []string{"envoyfilters"},
-	},
-	{
-		groupVersion: "telemetry.istio.io/v1",
-		resources:    []string{"telemetries"},
 	},
 }
 
@@ -180,8 +176,8 @@ func logCRDWaitState(
 }
 
 func checkRequiredCRDs(ctx context.Context, disc groupVersionDiscovery) (missing, discoveryFailed []string, firstDiscoveryErr error) {
-	// Bound the whole four-group discovery pass with a single timeout so a slow
-	// API server cannot stretch one check into 4 x crdDiscoveryCallTimeout.
+	// Bound the whole discovery pass with a single timeout so a slow API
+	// server cannot stretch one check into one crdDiscoveryCallTimeout per group.
 	callCtx, cancel := context.WithTimeout(ctx, crdDiscoveryCallTimeout)
 	defer cancel()
 
