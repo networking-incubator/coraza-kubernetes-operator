@@ -47,8 +47,16 @@ When `Engine.spec.observability.mode` is `Enabled`, the operator applies an
 Engine-owned access-log EnvoyFilter if its operator-wide
 `--waf-log-collector-address` is configured. Helm sets this with
 `observability.collectorAddress`. The platform supplies an Istio-visible
-Service and reachable OTLP gRPC port; Kubernetes and OpenShift use the same
-configuration. The WAF logger emits only these OTLP log record attributes:
+Service and reachable OTLP gRPC port; the Service port must be declared as
+gRPC/HTTP/2 with `appProtocol: grpc` or a `grpc*` port name, and the Service's
+`networking.istio.io/exportTo` visibility must include the Gateway namespace
+(or `*`). A wrong port protocol can make ALS delivery fail silently.
+Leave Istio's `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` at its default (`false`).
+On Istio 1.31.1 the collector cluster survived a route update with the flag
+both off and on; the flag-on path depends on Istio's delta cluster computation,
+so re-verify it after an Istio upgrade that changes that behavior.
+Kubernetes and OpenShift use the same configuration. The WAF logger emits only
+these OTLP log record attributes:
 `engine`, `namespace`, `driver_type`, `waf_event`, `rule_id`, `action`, `phase`,
 `waf_status`, `severity`, and `category`. It omits generic HTTP attributes and
 request-formatted bodies. Ordinary mesh access logging remains independent.

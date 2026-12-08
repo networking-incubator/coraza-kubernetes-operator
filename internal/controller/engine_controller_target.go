@@ -76,29 +76,29 @@ func needsAcceptedUpdate(conditions []metav1.Condition, generation int64) bool {
 // Target Rejection Cleanup
 // -----------------------------------------------------------------------------
 
-// rejectTarget cleans up child resources and then patches the Engine status to
-// Accepted=False. Cleanup runs before the status patch so that a cleanup
-// failure causes a retry with the status still reflecting the previous state
-// (avoiding the case where the status is patched but cleanup never completes).
+// rejectTarget cleans up child resources before patching Accepted=False.
+// Rejection is recorded after cleanup errors to revoke ECDS; ObservabilityReady
+// is removed only when the access-log cleanup succeeds.
 func (r *EngineReconciler) rejectTarget(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine, reason, message string) error {
-	if err := r.cleanupNotAccepted(ctx, log, req, engine); err != nil {
-		return err
-	}
-	return patchNotAccepted(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, reason, message,
+	accessLogCleaned, cleanupErr := r.cleanupNotAccepted(ctx, log, req, engine)
+	patchErr := patchNotAccepted(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, reason, message,
 		func() {
-			if engine.Status != nil {
+			if accessLogCleaned && engine.Status != nil {
 				apimeta.RemoveStatusCondition(&engine.Status.Conditions, conditionObservabilityReady)
 			}
 		},
 	)
+	return errors.Join(cleanupErr, patchErr)
 }
 
 // cleanupNotAccepted removes child resources that were created when the Engine
 // was previously accepted. It attempts every cleanup so an access-log failure
 // cannot leave the WAF attachment or NetworkPolicy behind.
-func (r *EngineReconciler) cleanupNotAccepted(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) error {
+func (r *EngineReconciler) cleanupNotAccepted(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) (bool, error) {
 	var errs []error
+	accessLogCleaned := true
 	if err := r.deleteWAFAccessLog(ctx, engine); err != nil {
+		accessLogCleaned = false
 		logAPIError(log, req, "Engine", err, "Failed to delete WAF access-log EnvoyFilter", nil)
 		errs = append(errs, err)
 	}
@@ -123,7 +123,7 @@ func (r *EngineReconciler) cleanupNotAccepted(ctx context.Context, log logr.Logg
 		errs = append(errs, err)
 	}
 
-	return errors.Join(errs...)
+	return accessLogCleaned, errors.Join(errs...)
 }
 
 // -----------------------------------------------------------------------------

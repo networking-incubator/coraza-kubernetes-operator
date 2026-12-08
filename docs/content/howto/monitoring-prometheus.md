@@ -233,15 +233,33 @@ observability:
 
 The address format is
 `<service>.<namespace>.svc.<cluster-domain>:<port>`. Then set
-`spec.observability.mode: Enabled` on the Engine. The operator adds an
+`spec.observability.mode: Enabled` on the Engine. Enabling it is a tenant
+action: once the address is configured, any namespace that may create an
+Engine can ship one log record per request to the shared collector. The
+operator applies no rate limit or quota, so bound ingest at the collector.
+The operator adds an
 Engine-owned access-log EnvoyFilter for that Gateway. It sends only these OTLP
 log record attributes: `engine`, `namespace`, `driver_type`, `waf_event`,
 `rule_id`, `action`, `phase`, `waf_status`, `severity`, and `category`. It
 does not include generic HTTP attributes or a request-formatted body.
 
+The collector Service's OTLP port must be classified as gRPC/HTTP/2 for Istio:
+set `appProtocol: grpc` or use a port name beginning with `grpc` (for example,
+`grpc-otlp`). The Service must also be exported to the Gateway namespace using
+Istio's `networking.istio.io/exportTo` visibility (or `*`). A wrong port
+protocol can make ALS delivery fail silently; `ObservabilityReady` does not
+detect protocol or collector health.
+
+Leave Istio's `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` at its default (`false`).
+On Istio 1.31.1 the `referenced-services` annotation kept the collector cluster
+across a route update with the flag both off and on, but the flag-on path
+depends on Istio's delta cluster computation. Re-verify it after an Istio
+upgrade that changes that behavior.
+
 `ObservabilityReady=True` means the operator applied the access-log
 EnvoyFilter. It does not report proxy acknowledgement or collector health.
-With no collector address, the Engine remains Ready, the logger is absent, and
+With no collector address and an accepted WAF configuration that enables
+filter-state logging, the Engine remains Ready, the logger is absent, and
 `ObservabilityReady=False` reports `CollectorNotConfigured`.
 
 #### Scrape target
@@ -263,8 +281,8 @@ count of WAF evaluations.
 
 The initial collector pipeline is baseline-only (2 of the 7 [contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md) metrics). A per-rule `rule_id` metric is not included: bounding its cardinality safely needs a top-N/allow-list this collector pipeline cannot express. `plugin_load` / `coraza_waf_plugin_loads_total` is likewise not synthesized from access logs (lifecycle stays on the proxy log path).
 
-The [central ALS fixture](../../../test/e2e/testdata/central-als/) shows a
-minimal platform collector configuration used by the end-to-end test.
+The [central ALS fixture](https://github.com/networking-incubator/coraza-kubernetes-operator/tree/main/test/e2e/testdata/central-als)
+shows a minimal platform collector configuration used by the end-to-end test.
 
 ### Block ratio query
 

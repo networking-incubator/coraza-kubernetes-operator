@@ -17,14 +17,25 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	opentelemetryv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/open_telemetry/v3"
+	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/utils"
 )
 
@@ -104,33 +115,43 @@ func TestBuildWAFAccessLogEnvoyFilter(t *testing.T) {
 	require.Len(t, patches, 1)
 
 	patch := patches[0].(map[string]any)
-	assert.Equal(t, "NETWORK_FILTER", patch["applyTo"])
-	match := patch["match"].(map[string]any)
-	assert.Equal(t, "GATEWAY", match["context"])
-	listener := match["listener"].(map[string]any)
-	filterChain := listener["filterChain"].(map[string]any)
-	assert.Equal(t, hcmNetworkFilterName, filterChain["filter"].(map[string]any)["name"])
-
 	patchSpec := patch["patch"].(map[string]any)
-	assert.Equal(t, "MERGE", patchSpec["operation"])
-	value := patchSpec["value"].(map[string]any)
-	hcm := value["typed_config"].(map[string]any)
-	loggers := hcm["access_log"].([]any)
+	rawFilter, err := json.Marshal(patchSpec["value"])
+	require.NoError(t, err)
+	var renderedFilter listenerv3.Filter
+	require.NoError(t, protojson.Unmarshal(rawFilter, &renderedFilter))
+	require.NoError(t, renderedFilter.ValidateAll())
+	assert.Equal(t, hcmNetworkFilterName, renderedFilter.GetName())
+
+	hcmAny := renderedFilter.GetTypedConfig()
+	require.NotNil(t, hcmAny)
+	var hcm hcmv3.HttpConnectionManager
+	require.NoError(t, hcmAny.UnmarshalTo(&hcm))
+	// This is an HCM MERGE fragment; standalone validation requires unrelated routing fields.
+	loggers := hcm.GetAccessLog()
 	require.Len(t, loggers, 1)
-	accessLogger := loggers[0].(map[string]any)
-	assert.Equal(t, wafAccessLogLoggerName, accessLogger["name"])
-	loggerConfig := accessLogger["typed_config"].(map[string]any)
-	assert.Equal(t, "type.googleapis.com/envoy.extensions.access_loggers.open_telemetry.v3.OpenTelemetryAccessLogConfig", loggerConfig["@type"])
-	assert.True(t, loggerConfig["disable_builtin_labels"].(bool))
-	assert.NotContains(t, loggerConfig, "body")
+	accessLogger := loggers[0]
+	require.NoError(t, accessLogger.ValidateAll())
+	assert.Equal(t, wafAccessLogLoggerName, accessLogger.GetName())
+	accessLoggerAny := accessLogger.GetTypedConfig()
+	require.NotNil(t, accessLoggerAny)
+	var renderedConfig opentelemetryv3.OpenTelemetryAccessLogConfig
+	require.NoError(t, accessLoggerAny.UnmarshalTo(&renderedConfig))
+	require.NoError(t, renderedConfig.ValidateAll())
+	assert.True(t, renderedConfig.GetDisableBuiltinLabels())
+	assert.Nil(t, renderedConfig.GetBody())
+	commonConfig := renderedConfig.GetCommonConfig()
+	require.NotNil(t, commonConfig)
+	assert.Equal(t, corev3.ApiVersion_V3, commonConfig.GetTransportApiVersion())
+	grpcService := commonConfig.GetGrpcService()
+	require.NotNil(t, grpcService)
+	grpc := grpcService.GetEnvoyGrpc()
+	require.NotNil(t, grpc)
+	assert.Equal(t, "coraza-waf-access", commonConfig.GetLogName())
+	assert.Equal(t, "outbound|4317||collector.telemetry.svc.cluster.local", grpc.GetClusterName())
+	assert.Equal(t, "collector.telemetry.svc.cluster.local", grpc.GetAuthority())
 
-	commonConfig := loggerConfig["common_config"].(map[string]any)
-	assert.Equal(t, "V3", commonConfig["transport_api_version"])
-	grpc := commonConfig["grpc_service"].(map[string]any)["envoy_grpc"].(map[string]any)
-	assert.Equal(t, "outbound|4317||collector.telemetry.svc.cluster.local", grpc["cluster_name"])
-	assert.Equal(t, "collector.telemetry.svc.cluster.local", grpc["authority"])
-
-	attributes := loggerConfig["attributes"].(map[string]any)["values"].([]any)
+	attributes := renderedConfig.GetAttributes().GetValues()
 	wantKeys := []string{"engine", "namespace", "driver_type", "waf_event", "rule_id", "action", "phase", "waf_status", "severity", "category"}
 	wantValues := []string{
 		engine.Name,
@@ -146,9 +167,8 @@ func TestBuildWAFAccessLogEnvoyFilter(t *testing.T) {
 	}
 	require.Len(t, attributes, len(wantKeys))
 	for i, attr := range attributes {
-		entry := attr.(map[string]any)
-		assert.Equal(t, wantKeys[i], entry["key"])
-		assert.Equal(t, wantValues[i], entry["value"].(map[string]any)["string_value"])
+		assert.Equal(t, wantKeys[i], attr.GetKey())
+		assert.Equal(t, wantValues[i], attr.GetValue().GetStringValue())
 	}
 }
 
@@ -175,4 +195,61 @@ func TestBuildWAFAccessLogEnvoyFilterBoundsResourceNamesAndPreservesEngineLabel(
 	attributes := logger["typed_config"].(map[string]any)["attributes"].(map[string]any)["values"].([]any)
 	assert.Equal(t, longName, attributes[0].(map[string]any)["value"].(map[string]any)["string_value"],
 		"the Engine log attribute must not use the bounded Kubernetes label")
+
+	boundaryName := strings.Repeat("a", 63) + "." +
+		strings.Repeat("b", 63) + "." +
+		strings.Repeat("c", 63) + "." +
+		strings.Repeat("d", 40) + "." +
+		strings.Repeat("e", 20)
+	boundary, err := buildWAFAccessLogEnvoyFilter(
+		utils.NewTestEngine(utils.EngineOptions{Name: boundaryName}), collector, "", "wasm")
+	require.NoError(t, err)
+	assert.Empty(t, validation.IsDNS1123Subdomain(boundary.GetName()),
+		"truncation at a dot must not leave a dot immediately before the hash")
+}
+
+type accessLogStatusErrorClient struct {
+	client.Client
+	err error
+}
+
+func (c *accessLogStatusErrorClient) Status() client.StatusWriter {
+	return accessLogStatusErrorWriter{StatusWriter: c.Client.Status(), err: c.err}
+}
+
+type accessLogStatusErrorWriter struct {
+	client.StatusWriter
+	err error
+}
+
+func (w accessLogStatusErrorWriter) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return w.err
+}
+
+func TestObservabilityReadyStatusPatchFailuresLeaveEngineUnchanged(t *testing.T) {
+	engine := utils.NewTestEngine(utils.EngineOptions{
+		Name:        "status-error-engine",
+		Namespace:   "waf",
+		GatewayName: "protected-gateway",
+	})
+	engine.Generation = 1
+	engine.Status = &wafv1alpha1.EngineStatus{Conditions: []metav1.Condition{{
+		Type: conditionObservabilityReady, Status: metav1.ConditionTrue,
+		ObservedGeneration: engine.Generation, Reason: "AccessLogReady",
+		Message: "logger configured", LastTransitionTime: metav1.Now(),
+	}}}
+	before := engine.DeepCopy()
+	reconciler := &EngineReconciler{Client: &accessLogStatusErrorClient{
+		Client: k8sClient,
+		err:    errors.New("injected status patch failure"),
+	}}
+
+	err := reconciler.setObservabilityReady(context.Background(), engine, metav1.ConditionFalse,
+		"AccessLogProvisioningFailed", "logger apply failed")
+	require.ErrorContains(t, err, "injected status patch failure")
+	assert.Equal(t, before.Status, engine.Status, "a failed condition set must not mutate the caller")
+
+	err = reconciler.clearObservabilityReady(context.Background(), engine)
+	require.ErrorContains(t, err, "injected status patch failure")
+	assert.Equal(t, before.Status, engine.Status, "a failed condition clear must not mutate the caller")
 }

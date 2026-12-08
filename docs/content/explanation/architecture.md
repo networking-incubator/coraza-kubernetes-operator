@@ -67,7 +67,7 @@ The Engine controller watches Engine resources, their referenced RuleSets, Gatew
 3. Creates or updates an Istio EnvoyFilter with `spec.targetRefs` pointing to that Gateway, inserting the WASM filter and pointing it at the accepted ECDS resource (see [Istio WASM Integration]({{< relref "/explanation/istio-wasm-integration" >}})).
 4. Creates a NetworkPolicy to allow Gateway pods to reach the operator's ECDS listener.
 5. Authorizes the Gateway's ECDS subscription: the Gateway authenticates with its own pod ServiceAccount token (validated by TokenReview), and the operator maps that ServiceAccount to the Engine's target Gateway.
-6. When `spec.observability.mode` is `Enabled` and the operator-wide collector address is valid, applies an Engine-owned access-log EnvoyFilter for WAF event fields.
+6. Applies an Engine-owned access-log EnvoyFilter for WAF event fields only when observability is enabled, the accepted configuration enables filter-state logging, the WAF EnvoyFilter targets the Gateway, and the operator-wide collector address is valid.
 7. Updates the Engine status with matched Gateways and conditions.
 
 Dataplane `coraza_waf_*` metrics use the WAF access-log EnvoyFilter and a

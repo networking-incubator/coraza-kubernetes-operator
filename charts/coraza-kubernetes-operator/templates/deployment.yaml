@@ -66,8 +66,16 @@ spec:
             - --istio-revision={{ .Values.istio.revision }}
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
-            {{- if .Values.observability.collectorAddress }}
-            - {{ printf "--waf-log-collector-address=%s" .Values.observability.collectorAddress | quote }}
+            {{- $observability := .Values.observability }}
+            {{- if not (kindIs "map" $observability) }}
+            {{- fail "observability must be a map" }}
+            {{- end }}
+            {{- $collectorAddress := get $observability "collectorAddress" }}
+            {{- if not (kindIs "string" $collectorAddress) }}
+            {{- fail "observability.collectorAddress must be a string" }}
+            {{- end }}
+            {{- if $collectorAddress }}
+            - {{ printf "--waf-log-collector-address=%s" $collectorAddress | quote }}
             {{- end }}
             - --xds-cert-path=/etc/coraza-tls
             - --xds-cert-name={{ .Values.tls.certName | default "tls.crt" }}

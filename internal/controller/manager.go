@@ -106,6 +106,7 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 
 	if err := (&EngineReconciler{
 		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
 		Scheme:            mgr.GetScheme(),
 		Recorder:          mgr.GetEventRecorder("engine-controller"),
 		Metrics:           corazaMetrics,

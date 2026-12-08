@@ -69,6 +69,7 @@ type EngineReconciler struct {
 	Metrics  *CorazaMetrics
 
 	client.Client
+	APIReader     client.Reader
 	istioRevision string
 	// xdsConfig carries the ECDS endpoint and CA material injected into the
 	// EnvoyFilter.
@@ -183,9 +184,17 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile handles reconciliation of Engine resources
 func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	var engine wafv1alpha1.Engine
+
+	reconcileAccessLog := func() error {
+		if err := r.reconcileWAFAccessLog(ctx, &engine); err != nil {
+			logError(log, req, "Engine", err, "Failed to reconcile optional WAF access log")
+			return err
+		}
+		return nil
+	}
 
 	logDebug(log, req, "Engine", "Starting reconciliation")
-	var engine wafv1alpha1.Engine
 	if err := r.Get(ctx, req.NamespacedName, &engine); err != nil {
 		if apierrors.IsNotFound(err) {
 			logDebug(log, req, "Engine", "Resource not found")
@@ -290,30 +299,27 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	logDebug(log, req, "Engine", "Checking referenced RuleSet status")
-	// Cleanup and static collector errors are independent of RuleSet readiness.
-	// They must not hold up WAF reconciliation.
-	accessLogErr := r.reconcileWAFAccessLogConfig(ctx, &engine)
 	if degraded, err := r.isRuleSetDegraded(ctx, log, req, &engine); err != nil {
-		if accessLogErr != nil {
-			logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
-		}
 		return ctrl.Result{}, err
 	} else if degraded {
-		if accessLogErr != nil {
-			logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
-		}
-		return accessLogRetryResult(ctrl.Result{}, accessLogErr), nil
+		return accessLogRetryResult(ctrl.Result{}, reconcileAccessLog()), nil
 	}
 
 	logInfo(log, req, "Engine", "Selecting driver and provisioning")
-	result, err := r.selectDriver(ctx, log, req, &engine)
-	if accessLogErr != nil {
-		logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
-		if err == nil {
-			result = accessLogRetryResult(result, accessLogErr)
+	result, reconcileErr := r.selectDriver(ctx, log, req, &engine)
+	if reconcileErr != nil {
+		var committedEngine wafv1alpha1.Engine
+		if err := r.APIReader.Get(ctx, req.NamespacedName, &committedEngine); err != nil {
+			logError(log, req, "Engine", err, "Skipping optional WAF access-log reconciliation after API read failure")
+		} else {
+			if accessLogErr := r.reconcileWAFAccessLog(ctx, &committedEngine); accessLogErr != nil {
+				logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+			}
 		}
+		return result, reconcileErr
 	}
-	return result, err
+	accessLogErr := reconcileAccessLog()
+	return accessLogRetryResult(result, accessLogErr), nil
 }
 
 // -----------------------------------------------------------------------------

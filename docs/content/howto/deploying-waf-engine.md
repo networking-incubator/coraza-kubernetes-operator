@@ -7,6 +7,8 @@ description: "Create an Engine resource to attach a WAF to a Kubernetes Gateway.
 
 An Engine resource references a RuleSet and attaches the Coraza WAF to a Gateway. The operator renders an Istio `EnvoyFilter` for the Gateway and delivers the compiled rules to it over ECDS (Envoy Configuration Discovery Service).
 
+An observability-enabled Engine also gets a `coraza-als-<engine>` EnvoyFilter in its namespace when the operator's collector address is configured.
+
 ## Creating an Engine
 
 The minimum Engine configuration requires a RuleSet reference and a target that identifies your Gateway:

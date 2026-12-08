@@ -56,6 +56,11 @@ fi
 out=$(render --set-string observability.collectorAddress=collector.telemetry.svc.cluster.local:4317)
 grep -qxF -- '            - "--waf-log-collector-address=collector.telemetry.svc.cluster.local:4317"' <<<"$out" \
   && pass "configured collector address is passed as one quoted argument" || fail "configured collector address missing or malformed"
+expect_render_fail "observability must be a map" --set observability=null
+expect_render_fail "observability must be a map" --set observability=false
+expect_render_fail "observability must be a map" --set observability=0
+expect_render_fail "observability must be a map" --set-string observability=
+expect_render_fail "observability.collectorAddress must be a string" --set observability.collectorAddress=4317
 
 # ── Test 1b: operator memory sizing ──────────────────────────────────────────
 section "Operator memory sizing"

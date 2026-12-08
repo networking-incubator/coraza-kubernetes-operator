@@ -451,6 +451,13 @@ def deploy_opentelemetry_operator(context: str) -> None:
 def deploy_coraza_operator(context: str) -> None:
     """Deploy the Coraza operator via Helm and wait for readiness."""
     print("Deploying Coraza Operator")
+    collector_arg = ""
+    if os.environ.get("INSTALL_OTEL_OPERATOR", "").lower() == "true":
+        collector_arg = (
+            "--set-string "
+            "observability.collectorAddress="
+            "central-waf-als-collector.coraza-central-waf-telemetry.svc.cluster.local:4317"
+        )
 
     image_repo = os.environ.get(
         "CONTROLLER_MANAGER_CONTAINER_IMAGE_BASE",
@@ -466,6 +473,7 @@ def deploy_coraza_operator(context: str) -> None:
         f"--set image.tag={image_tag} "
         f"--set createNamespace=false "
         f"--set istio.revision=coraza "
+        f"{collector_arg} "
         f"--kube-context {context}"
     )
 
