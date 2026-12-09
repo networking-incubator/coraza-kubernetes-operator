@@ -36,7 +36,7 @@
       "title": "Engines not ready",
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 6,
         "x": 0,
         "y": 4
       },
@@ -50,8 +50,8 @@
       "title": "RuleSets not ready",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
+        "w": 6,
+        "x": 6,
         "y": 4
       },
       "exprs": [
@@ -64,8 +64,8 @@
       "title": "RuleSources degraded",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 8,
+        "w": 6,
+        "x": 12,
         "y": 4
       },
       "exprs": [
@@ -78,8 +78,8 @@
       "title": "Reconcile error ratio",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 12,
+        "w": 6,
+        "x": 18,
         "y": 4
       },
       "exprs": [
@@ -87,31 +87,187 @@
       ]
     },
     {
-      "id": 7,
+      "id": 53,
       "type": "stat",
-      "title": "Cache utilization",
+      "title": "Gateway streams",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 8
+      },
+      "exprs": [
+        "sum(coraza_xds_streams_active)"
+      ]
+    },
+    {
+      "id": 54,
+      "type": "stat",
+      "title": "Stream saturation",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 8
+      },
+      "exprs": [
+        "max(max by (namespace, pod) (coraza_xds_streams_admitted) / max by (namespace, pod) (coraza_xds_max_streams \u003e 0))"
+      ]
+    },
+    {
+      "id": 55,
+      "type": "stat",
+      "title": "NACK ratio",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 8
+      },
+      "exprs": [
+        "(sum (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum (rate(coraza_xds_responses_total[10m])) * 0) / sum (rate(coraza_xds_responses_total[10m])) and sum (rate(coraza_xds_responses_total[10m])) \u003e 0"
+      ]
+    },
+    {
+      "id": 56,
+      "type": "stat",
+      "title": "Certificate days to expiry",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 8
+      },
+      "exprs": [
+        "(min({__name__=~\"coraza_xds_serving_cert_not_after_seconds|coraza_xds_ca_not_after_seconds\"} \u003e 0) - time()) / 86400"
+      ]
+    },
+    {
+      "id": 57,
+      "type": "stat",
+      "title": "WASM manifest verified",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 4
+        "y": 8
       },
       "exprs": [
-        "(coraza_cache_size_bytes / coraza_cache_config_max_size_bytes) and coraza_cache_config_max_size_bytes \u003e 0"
+        "min(coraza_bundled_manifest_verified)"
       ]
     },
     {
-      "id": 8,
+      "id": 58,
       "type": "stat",
-      "title": "Cache hit ratio",
+      "title": "Serving certificate verified",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 4
+        "y": 8
       },
       "exprs": [
-        "coraza:cache_hit_ratio:rate5m"
+        "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds \u003e 0)"
+      ]
+    },
+    {
+      "id": 41,
+      "type": "row",
+      "title": "ECDS delivery",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      }
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "ECDS streams",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "exprs": [
+        "sum by (pod) (coraza_xds_max_streams)",
+        "sum by (pod) (coraza_xds_streams_active)",
+        "sum by (pod) (coraza_xds_streams_admitted)"
+      ]
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "ECDS responses, ACKs and NACKs",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_acks_total[5m]))",
+        "sum by (pod) (rate(coraza_xds_responses_total[5m]))",
+        "sum by (pod, reason) (rate(coraza_xds_nacks_total[5m]))"
+      ]
+    },
+    {
+      "id": 44,
+      "type": "timeseries",
+      "title": "ECDS NACK ratio (10m)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "exprs": [
+        "(sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum by (pod) (rate(coraza_xds_responses_total[10m])) * 0) / sum by (pod) (rate(coraza_xds_responses_total[10m])) and sum by (pod) (rate(coraza_xds_responses_total[10m])) \u003e 0"
+      ]
+    },
+    {
+      "id": 49,
+      "type": "timeseries",
+      "title": "Publication lag",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "exprs": [
+        "max by (pod) (coraza_xds_publication_lag_seconds)"
+      ]
+    },
+    {
+      "id": 46,
+      "type": "timeseries",
+      "title": "Stream opens and closes by cause",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_stream_reconnects_total[5m]))",
+        "sum by (pod, cause) (rate(coraza_xds_stream_closes_total[5m]))"
+      ]
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "WASM asset requests",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "exprs": [
+        "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))"
       ]
     },
     {
@@ -122,7 +278,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 8
+        "y": 37
       }
     },
     {
@@ -133,7 +289,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 38
       },
       "exprs": [
         "sum by (controller, result) (rate(controller_runtime_reconcile_total{controller=~\"ruleset|engine|rulesource\"}[5m]))"
@@ -147,7 +303,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 9
+        "y": 38
       },
       "exprs": [
         "sum by (controller) (rate(controller_runtime_reconcile_errors_total{controller=~\"ruleset|engine|rulesource\"}[5m]))"
@@ -156,12 +312,12 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "Reconcile duration p99",
+      "title": "Reconcile duration (p50, p99)",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 17
+        "y": 46
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, controller) (rate(controller_runtime_reconcile_time_seconds_bucket{controller=~\"ruleset|engine|rulesource\"}[5m])))",
@@ -176,32 +332,127 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 17
+        "y": 46
       },
       "exprs": [
         "workqueue_depth{name=~\"ruleset|engine|rulesource\"}"
       ]
     },
     {
-      "id": 14,
+      "id": 59,
       "type": "row",
-      "title": "Validation",
+      "title": "ECDS security \u0026 internals",
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 24
+        "y": 54
+      }
+    },
+    {
+      "id": 45,
+      "type": "timeseries",
+      "title": "Refusals and stream-limit rejections",
+      "row": 59,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 55
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_stream_limit_rejections_total[5m]))",
+        "sum by (pod, reason) (rate(coraza_xds_refusals_total[5m]))"
+      ]
+    },
+    {
+      "id": 47,
+      "type": "timeseries",
+      "title": "Authentication",
+      "row": 59,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 55
+      },
+      "exprs": [
+        "sum by (pod) (rate(coraza_xds_auth_successes_total[5m]))",
+        "sum by (pod) (rate(coraza_xds_auth_throttled_total[5m]))",
+        "sum by (pod, result) (rate(coraza_xds_auth_failures_total[5m]))"
+      ]
+    },
+    {
+      "id": 48,
+      "type": "timeseries",
+      "title": "TokenReview latency",
+      "row": 59,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 63
+      },
+      "exprs": [
+        "histogram_quantile(0.50, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
+        "histogram_quantile(0.99, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))"
+      ]
+    },
+    {
+      "id": 50,
+      "type": "timeseries",
+      "title": "Reconstruction failures",
+      "row": 59,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 63
+      },
+      "exprs": [
+        "sum by (pod) (increase(coraza_xds_cold_reconstruction_failures_total[5m]))",
+        "sum by (pod) (increase(coraza_xds_hash_mismatch_total[5m]))"
+      ]
+    },
+    {
+      "id": 52,
+      "type": "timeseries",
+      "title": "xDS certificate days to expiry",
+      "row": 59,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 71
+      },
+      "exprs": [
+        "(min by (pod) (coraza_xds_ca_not_after_seconds \u003e 0) - time()) / 86400",
+        "(min by (pod) (coraza_xds_serving_cert_not_after_seconds \u003e 0) - time()) / 86400"
+      ]
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Validation",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 55
       }
     },
     {
       "id": 15,
       "type": "timeseries",
       "title": "RuleSource validation rate",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 56
       },
       "exprs": [
         "sum by (outcome) (rate(coraza_rulesource_validations_total[5m]))"
@@ -211,11 +462,12 @@
       "id": 16,
       "type": "timeseries",
       "title": "RuleSet validation rate",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 56
       },
       "exprs": [
         "sum by (outcome) (rate(coraza_ruleset_validations_total[5m]))"
@@ -225,11 +477,12 @@
       "id": 17,
       "type": "timeseries",
       "title": "RuleSource validation duration",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 64
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_rulesource_validation_duration_seconds_bucket[5m])))",
@@ -240,11 +493,12 @@
       "id": 18,
       "type": "timeseries",
       "title": "RuleSet validation duration",
+      "row": 14,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 64
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_ruleset_validation_duration_seconds_bucket[5m])))",
@@ -252,78 +506,10 @@
       ]
     },
     {
-      "id": 19,
+      "id": 29,
       "type": "row",
-      "title": "Cache server — RED",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 40
-      }
-    },
-    {
-      "id": 20,
-      "type": "timeseries",
-      "title": "Request rate",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 41
-      },
-      "exprs": [
-        "sum by (handler, code) (rate(coraza_cache_server_requests_total[5m]))"
-      ]
-    },
-    {
-      "id": 21,
-      "type": "timeseries",
-      "title": "Errors \u0026 auth failures",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 41
-      },
-      "exprs": [
-        "rate(coraza_cache_server_auth_failures_total[5m])",
-        "sum(rate(coraza_cache_server_requests_total{code=~\"5..\"}[5m]))"
-      ]
-    },
-    {
-      "id": 22,
-      "type": "timeseries",
-      "title": "Request latency",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 49
-      },
-      "exprs": [
-        "histogram_quantile(0.50, sum by (le, handler) (rate(coraza_cache_server_request_duration_seconds_bucket[5m])))",
-        "histogram_quantile(0.99, sum by (le, handler) (rate(coraza_cache_server_request_duration_seconds_bucket[5m])))"
-      ]
-    },
-    {
-      "id": 23,
-      "type": "timeseries",
-      "title": "In-flight requests",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 49
-      },
-      "exprs": [
-        "coraza_cache_server_in_flight_requests"
-      ]
-    },
-    {
-      "id": 24,
-      "type": "row",
-      "title": "Cache server — USE",
+      "title": "Kubernetes API \u0026 workqueue",
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -332,84 +518,15 @@
       }
     },
     {
-      "id": 25,
-      "type": "timeseries",
-      "title": "Cache size vs limit",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 57
-      },
-      "exprs": [
-        "coraza_cache_config_max_size_bytes",
-        "coraza_cache_size_bytes"
-      ]
-    },
-    {
-      "id": 26,
-      "type": "timeseries",
-      "title": "GC prune rate",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 57
-      },
-      "exprs": [
-        "sum by (reason) (rate(coraza_cache_gc_pruned_entries_total[15m]))"
-      ]
-    },
-    {
-      "id": 27,
-      "type": "timeseries",
-      "title": "Cache instances \u0026 entries",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 65
-      },
-      "exprs": [
-        "coraza_cache_instances",
-        "coraza_cache_total_entries"
-      ]
-    },
-    {
-      "id": 28,
-      "type": "timeseries",
-      "title": "Cache Put duration",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 65
-      },
-      "exprs": [
-        "histogram_quantile(0.50, sum by (le, namespace) (rate(coraza_cache_set_duration_seconds_bucket[5m])))",
-        "histogram_quantile(0.99, sum by (le, namespace) (rate(coraza_cache_set_duration_seconds_bucket[5m])))"
-      ]
-    },
-    {
-      "id": 29,
-      "type": "row",
-      "title": "Kubernetes API \u0026 workqueue",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 72
-      }
-    },
-    {
       "id": 30,
       "type": "timeseries",
       "title": "API request rate",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 73
+        "y": 57
       },
       "exprs": [
         "sum by (verb, resource) (rate(rest_client_requests_total[5m]))"
@@ -419,11 +536,12 @@
       "id": 31,
       "type": "timeseries",
       "title": "API errors (non-2xx)",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 73
+        "y": 57
       },
       "exprs": [
         "sum by (code) (rate(rest_client_requests_total{code!~\"2..\"}[5m]))"
@@ -432,12 +550,13 @@
     {
       "id": 32,
       "type": "timeseries",
-      "title": "API request latency p99",
+      "title": "API request latency (p50, p99)",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 81
+        "y": 65
       },
       "exprs": [
         "histogram_quantile(0.50, sum by (le, verb) (rate(rest_client_request_duration_seconds_bucket[5m])))",
@@ -448,11 +567,12 @@
       "id": 33,
       "type": "timeseries",
       "title": "Workqueue retries",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 81
+        "y": 65
       },
       "exprs": [
         "sum by (name) (rate(workqueue_retries_total{name=~\"ruleset|engine|rulesource\"}[5m]))"
@@ -462,11 +582,12 @@
       "id": 34,
       "type": "timeseries",
       "title": "Longest running processor",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 89
+        "y": 73
       },
       "exprs": [
         "workqueue_longest_running_processor_seconds{name=~\"ruleset|engine|rulesource\"}"
@@ -476,11 +597,12 @@
       "id": 35,
       "type": "timeseries",
       "title": "Unfinished work",
+      "row": 29,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 89
+        "y": 73
       },
       "exprs": [
         "workqueue_unfinished_work_seconds{name=~\"ruleset|engine|rulesource\"}"
@@ -490,22 +612,24 @@
       "id": 36,
       "type": "row",
       "title": "Resource counts by namespace",
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 96
+        "y": 57
       }
     },
     {
       "id": 37,
       "type": "table",
       "title": "Engines",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 97
+        "y": 58
       },
       "exprs": [
         "coraza_engines"
@@ -518,11 +642,12 @@
       "id": 38,
       "type": "table",
       "title": "RuleSets",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 97
+        "y": 58
       },
       "exprs": [
         "coraza_rulesets"
@@ -535,11 +660,12 @@
       "id": 39,
       "type": "table",
       "title": "RuleSources",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 103
+        "y": 64
       },
       "exprs": [
         "coraza_rulesources"
@@ -552,11 +678,12 @@
       "id": 40,
       "type": "table",
       "title": "RuleData",
+      "row": 36,
       "gridPos": {
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 103
+        "y": 64
       },
       "exprs": [
         "coraza_ruledatas"

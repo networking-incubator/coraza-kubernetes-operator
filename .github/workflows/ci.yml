@@ -16,6 +16,25 @@ env:
   GOPROXY: https://proxy.golang.org,direct
 
 jobs:
+  wasm-release-check:
+    name: verify published non-CRS WASM
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: set up go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: verify published WASM pin and release verifier
+        run: TMPDIR="$RUNNER_TEMP" hack/test-wasm-release.sh
+
   build:
     name: build and generate
     runs-on: ubuntu-latest
@@ -38,6 +57,9 @@ jobs:
 
       - name: check for uncommitted changes
         run: git diff --exit-code || (echo "generated files have uncommitted changes. run 'make manifests generate helm.sync' and commit the results." && exit 1)
+
+      - name: verify recommended config sample
+        run: make verify-recommended-conf
 
       # The operator image must carry the real module, not the 8-byte build
       # fixture: Envoy fetches /wasm/<digest>.wasm and rejects the fixture with
@@ -356,6 +378,11 @@ jobs:
         run: make cluster.kind
         env:
           SKIP_IMAGE_BUILD: "true"
+
+      - name: run Coraza upstream e2e suite
+        run: make test.e2e TEST_ARGS='-run ^TestE2E_CorazaUpstreamSuite$$'
+        env:
+          KIND_CLUSTER_NAME: coraza-kubernetes-operator-integration
 
       - name: run integration tests
         run: make test.integration

@@ -10,16 +10,16 @@ The coraza-kubernetes-operator is split into two distinct planes:
 |  (Kubernetes operator)           |      |  (WAF driver in Envoy / Gateway)   |
 |                                  |      |                                    |
 |  - Watches CRD state             |      |  - Intercepts HTTP requests        |
-|  - Manages rule cache server     |      |  - Executes Coraza WAF evaluation  |
+|  - Serves accepted config via ECDS|      |  - Executes Coraza WAF evaluation  |
 |  - Reconciles Engine/RuleSet     |      |  - Emits structured WAF JSON logs  |
-|  - Applies WasmPlugin/SSA        |      |  - Optional legacy waf_filter_*    |
+|  - Applies EnvoyFilter/SSA       |      |  - Optional legacy waf_filter_*    |
 |                                  |      |                                    |
 |  Metrics: operator internals     |      |  Contract metrics: THIS document  |
 |  (controller-runtime defaults)   |      |  (coraza_waf_* via central ALS)    |
 +----------------------------------+      +------------------------------------+
 ```
 
-The operator (control plane) exposes its own metrics - reconcile durations, queue depths, cache hit rates - via the standard controller-runtime metrics endpoint, collected by the ServiceMonitor Helm template.
+The operator (control plane) exposes its own metrics - reconcile durations, queue depths, and in-memory cache gauges - via the standard controller-runtime metrics endpoint, collected by the ServiceMonitor Helm template.
 
 This document defines the **data-plane contract**: the `coraza_waf_*` Prometheus metric names and labels that must be available end-to-end. The data-plane structured-log path is structured logs -> OpenTelemetry Collector -> Prometheus; the central ALS path is Istio ALS -> platform-owned collector -> Prometheus (see "Central Istio ALS path" below). Neither is an operator path: the operator does not emit or transport `coraza_waf_*` series itself. Drivers MAY also emit the same series directly (for example via Envoy stats).
 
@@ -43,7 +43,30 @@ Every `coraza_waf_*` series MUST carry these required labels:
 
 ### Central Istio ALS path
 
-WasmPlugin `pluginConfig` carries `engine`, `namespace`, and `driver_type`. Coraza stamps those (and outcome / block fields) for Istio OpenTelemetry ALS; a platform-owned central collector materializes baseline `coraza_waf_*` series. The operator reconciles the Gateway-scoped Telemetry when Engine observability is enabled. A non-empty `internal.do-not-use.openshift.io/waf-otel-collector` annotation on the target GatewayClass is an opt-in marker. Coraza always uses the fixed `waf-log-collector` Istio provider. Istio MeshConfig owns the provider's collector service and port; Coraza does not reconcile MeshConfig or the collector.
+When `Engine.spec.observability.mode` is `Enabled`, the operator applies an
+Engine-owned access-log EnvoyFilter if its operator-wide
+`--waf-log-collector-address` is configured. Helm sets this with
+`observability.collectorAddress`. The platform supplies an Istio-visible
+Service and reachable OTLP gRPC port; the Service port must be declared as
+gRPC/HTTP/2 with `appProtocol: grpc` or a `grpc*` port name, and the Service's
+`networking.istio.io/exportTo` visibility must include the Gateway namespace
+(or `*`). A wrong port protocol can make ALS delivery fail silently.
+Leave Istio's `PILOT_FILTER_GATEWAY_CLUSTER_CONFIG` at its default (`false`).
+On Istio 1.31.1 the collector cluster survived a route update with the flag
+both off and on; the flag-on path depends on Istio's delta cluster computation,
+so re-verify it after an Istio upgrade that changes that behavior.
+Kubernetes and OpenShift use the same configuration. The WAF logger emits only
+these OTLP log record attributes:
+`engine`, `namespace`, `driver_type`, `waf_event`, `rule_id`, `action`, `phase`,
+`waf_status`, `severity`, and `category`. It omits generic HTTP attributes and
+request-formatted bodies. Ordinary mesh access logging remains independent.
+
+A platform-owned central collector materializes baseline `coraza_waf_*`
+series. It infers `outcome="pass"` from Gateway access logs without a WAF
+outcome, so pass is not an exact count of WAF evaluations. `ObservabilityReady`
+reports that the operator applied the logger; it does not report proxy
+acknowledgement or collector health. The operator does not create the collector
+or configure Istio MeshConfig.
 
 The central ALS path is baseline-only and does not by itself satisfy this contract.
 
@@ -316,7 +339,9 @@ metrics:
       gateway.networking.k8s.io/gateway-name: my-gateway
 ```
 
-See `charts/coraza-kubernetes-operator/values.yaml` for PodMonitor knobs. Istio `Telemetry` (`telemetry.istio.io`) configures mesh access logs and Istio metrics; ALS->metrics conversion stays on the platform collector path.
+See `charts/coraza-kubernetes-operator/values.yaml` for PodMonitor knobs.
+Platform-owned Istio telemetry policy and ALS-to-metrics conversion stay outside
+the operator.
 
 ## Example Prometheus Queries
 

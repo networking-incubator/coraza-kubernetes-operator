@@ -14,6 +14,7 @@ Engine, RuleSet, RuleSource, and RuleData resources report their state through s
 | `Ready` | The resource has been successfully processed and is operational. |
 | `Progressing` | The resource is being created or updated. |
 | `Degraded` | The resource failed to reach or maintain its desired state. |
+| `ObservabilityReady` | Optional Engine WAF access logging is configured by the operator. |
 
 Each condition includes:
 
@@ -42,6 +43,27 @@ The Engine's configuration has been accepted and the EnvoyFilter is attached to 
 ```bash
 kubectl get engine my-engine -n my-namespace
 ```
+
+### ObservabilityReady
+
+This optional Engine condition describes the operator-side WAF access logger
+(see [Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}})),
+independently of ordinary mesh access logging. The operator sets
+`ObservabilityReady=True` only when the Engine has an accepted WASM
+configuration with filter-state logging enabled and its Engine-owned
+access-log EnvoyFilter is applied for the current target. It does not report
+proxy acknowledgement or collector health. The condition is removed when
+observability is disabled or omitted, or when the target is rejected, after
+the operator has cleaned up its owned logger.
+
+| Reason | Description | Resolution |
+|--------|-------------|------------|
+| `AccessLogReady` | The operator applied or found the matching Engine-owned access-log EnvoyFilter. | No action needed. This is not a proxy-ACK or collector-health check. |
+| `CollectorNotConfigured` | The Engine has an accepted WAF configuration with filter-state logging enabled, but `--waf-log-collector-address` is empty. | Set Helm `observability.collectorAddress` to an Istio-visible `<service>.<namespace>.svc.<cluster-domain>:<port>` address and restart/upgrade the operator. |
+| `InvalidCollectorAddress` | The Engine has an accepted WAF configuration with filter-state logging enabled, but the configured collector address is invalid. | Correct the address and restart/upgrade the operator. This optional setting does not stop the manager; see operator logs for parse details. |
+| `WAFNotProvisioned` | No accepted WASM configuration with filter-state logging is available, or the WAF EnvoyFilter is absent, not Engine-controlled, deleting, or targets another Gateway. Any access-log EnvoyFilter is removed. | Ensure the accepted configuration enables filter-state logging and an Engine-controlled WAF EnvoyFilter targets the configured Gateway. Check the Engine's `Ready` and `Accepted` conditions and operator logs. |
+| `AccessLogNameConflict` | An EnvoyFilter with the computed access-log name exists but is not controlled by this Engine. It is left untouched. | Ask its owner to rename or remove the conflicting EnvoyFilter; the operator will not take ownership of it. |
+| `AccessLogProvisioningFailed` | The operator could not verify, build, or apply the access-log EnvoyFilter. | Check operator logs and EnvoyFilter permissions; reconciliation retries transient failures. |
 
 ### Progressing
 
@@ -140,9 +162,9 @@ The RuleSet could not be compiled or accepted. Common reasons:
 | Reason | Description | Resolution |
 |--------|-------------|------------|
 | `UnsupportedRules` | The RuleSet contains rules not supported in the current execution environment. | Remove the unsupported rules, or add the annotation `waf.k8s.coraza.io/skip-unsupported-rules-check: "true"` to the RuleSet. |
-| `InvalidRuleSet` | Aggregate validation failed (including `@pmFromFile` references that are not backed by a key in merged **RuleData**), or the content uses something `envoy-coraza` does not support or reads differently from Coraza (see the ECDS plugin contract), or new or changed content uses something the cluster rule policy denies. The Engine keeps its last accepted configuration. | Add or fix `spec.data` so every `@pmFromFile` basename exists in the referenced RuleData objects; fix other SecLang issues in the message, or remove what the cluster rule policy denies. |
+| `InvalidRuleSet` | Aggregate validation failed (including `@pmFromFile` references that are not backed by a key in merged **RuleData**), or the content uses something `envoy-coraza` does not support or reads differently from Coraza (see the ECDS plugin contract), or new or changed content uses something the cluster rule policy denies. The Engine keeps its last accepted configuration. | Add or fix `spec.data` so every `@pmFromFile` basename exists in the referenced RuleData objects; fix other SecLang issues in the message, set `SecRequestBodyInMemoryLimit` equal to the effective request body limit (16777216 when none is set) or remove it, or remove what the cluster rule policy denies. |
 | `ContentTooLarge` | The content is past a limit: the rule text and merged RuleData encode to more than one plugin configuration (8 MiB) can carry, the merged RuleData exceeds the Engine limits (`--xds-max-decoded-data-bytes`, `--xds-max-data-files`, 1 MiB per file), the configuration compresses past 8 MiB, or the RuleSet holds more rules than `--rule-max-rules`. The message names the limit; for the configuration size, also the RuleSource or RuleData that crossed it. The content is refused before it is compiled; the RuleSet keeps `status.acceptedContent` and the Engine keeps its last accepted configuration. | Reduce the rule text, RuleData or rules, split the rules across RuleSets attached to different Gateways, or raise the limit. |
-| `RejectedContent` | The content violates the delivery contract: a host-file directive, an unsupported `Include` target, or a request-body limit `envoy-coraza` would reject. The Engine clears its accepted configuration. | Remove the directive or include, or set `SecRequestBodyLimit` at or below 16 MiB; see the ECDS plugin contract. |
+| `RejectedContent` | The content violates the delivery contract: a host-file directive, an unsupported `Include` target, or a request-body limit `envoy-coraza` would reject. The Engine clears its accepted configuration. | Remove the directive or include, set `SecRequestBodyLimit` above 0 and at or below 16 MiB, or remove an out-of-range `SecRequestBodyInMemoryLimit` (an explicit `0`, a non-integer, or a value above 16 MiB) or set it to a valid value equal to the effective request body limit (16777216 when none is set); see the ECDS plugin contract. |
 | `ReferencedRuleSourceInvalid` | A referenced **RuleSource** is in `Degraded` with `InvalidRules` for its current spec generation. | Fix the **RuleSource** `spec.rules` (see that object’s status message). |
 | `RuleSourceNotFound` | A RuleSource named in `spec.sources` does not exist. | Create the RuleSource or correct the name; it must be in the same namespace as the RuleSet. |
 | `RuleSourceAccessError` | The operator could not read a referenced RuleSource. | Check RBAC and API errors in operator logs. |

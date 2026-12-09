@@ -8,11 +8,6 @@ image:
 #  https://github.com/networking-incubator/coraza-kubernetes-operator/issues/38
 replicas: 1
 
-cache:
-  # Deprecated and ignored: the legacy RuleSet cache server is not started, so
-  # no garbage collection runs.
-  gcInterval: "5m"
-
 # Memory covers one maximal RuleSet compile on top of the cached rule objects;
 # compile cost depends on the shape of the rules. See the sizing section of the
 # Helm values reference. The operator sets its Go memory limit to 90% of
@@ -119,9 +114,18 @@ logging:
   # Valid values: epoch, millis, nano, iso8601, rfc3339, rfc3339nano
   timeEncoding: rfc3339nano
 
+# Interval between API discovery checks while waiting for required CRDs
+# (Coraza, Gateway API, and Istio) before starting controllers.
+crdCheckInterval: 10s
+
 istio:
   # When empty, the operator does not set an Istio revision label on managed resources.
   revision: ""
+
+observability:
+  # Istio-visible OTLP gRPC Service FQDN and port used by Engine WAF access logs.
+  # An empty value leaves Engine observability disabled with a status condition.
+  collectorAddress: ""
 
 xds:
   # Per-peer-IP token bucket for failed ECDS authentication attempts. Successful
@@ -181,7 +185,11 @@ rulePolicy:
   # directive envoy-coraza does not support fails startup.
   deniedDirectives: []
   # Highest SecRequestBodyLimit accepted, in bytes: at most 16777216, the
-  # envoy-coraza ceiling.
+  # envoy-coraza ceiling. Below 16777216, new or changed rule text must also
+  # set a SecRequestBodyLimit within it or turn request body access off
+  # (SecRequestBodyAccess Off): envoy-coraza sets request body access on and the
+  # limit to 16777216 before it reads a policy, so without either it would
+  # inspect bodies up to 16777216 bytes.
   maxRequestBodyLimit: 16777216
   # Allowed or Denied. Denied rejects SecResponseBodyAccess On.
   responseBodyAccess: Allowed
@@ -219,6 +227,21 @@ tls:
   # this list does not update a Secret reused by Helm; rotate the certificate
   # and restart the operator before using a newly added hostname.
   sans: []
+  # OpenShift service CA. When on, the chart annotates the operator Service
+  # with service.beta.openshift.io/serving-cert-secret-name, so the cluster
+  # issues and renews the serving key pair into <fullname>-service-ca-cert,
+  # and creates a <fullname>-service-ca ConfigMap annotated
+  # service.beta.openshift.io/inject-cabundle, whose CA the operator publishes
+  # to Gateways. Takes precedence over generate; nothing is minted by Helm, so
+  # it is also safe for helm template and GitOps renderers.
+  #
+  # Rotating the service CA needs an operator restart: the operator caches the
+  # CA it reads at startup. Incompatible with existingSecret, sans and custom
+  # certName/keyName/caName.
+  serviceCA:
+    # null follows openshift.enabled (on for OpenShift unless existingSecret
+    # is set); true or false forces it. Only works on OpenShift.
+    enabled: null
 
 networkPolicy:
   # The operator only opens outbound connections to the Kubernetes API server.

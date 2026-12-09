@@ -1,0 +1,4 @@
+{{- /* Usage: {{< sample-manifest "waf-collector.yaml" kubectl >}} renders docs/assets/samples/<file> as a "<cli> apply" heredoc. */ -}}
+{{- $sample := resources.Get (printf "samples/%s" (.Get 0)) -}}
+<p><a href="{{ $sample.RelPermalink }}" download>Download {{ .Get 0 }}</a></p>
+{{- highlight (printf "%s apply -f - <<'EOF'\n%sEOF" (.Get 1) $sample.Content) "bash" "" }}

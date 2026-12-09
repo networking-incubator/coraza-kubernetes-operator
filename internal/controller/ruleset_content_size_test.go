@@ -42,7 +42,6 @@ import (
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/ecds/render"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/assemble"
-	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/cache"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/validation"
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/utils"
 )
@@ -240,7 +239,6 @@ func TestRuleSetReconciler_BoundsContentBeforeAssembly(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
@@ -304,7 +302,6 @@ func TestLoadersCountOnlyMergedRuleData(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	})
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(ruleSet), ruleSet))
@@ -409,7 +406,6 @@ func TestContentPastDeliveryLimitKeepsServingAcceptedContent(t *testing.T) {
 				Client:   k8sClient,
 				Scheme:   scheme,
 				Recorder: utils.NewTestRecorder(),
-				Cache:    cache.NewRuleSetCache(),
 			})
 			require.NoError(t, err)
 			var current wafv1alpha1.RuleSet
@@ -448,7 +444,6 @@ func TestRuleSetReconciler_RefusesRulesPastTheLimit(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 		MaxRules: 3,
 	}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, client.ObjectKeyFromObject(ruleSet), reconciler)
@@ -489,7 +484,6 @@ func TestRuleSetReconciler_DoesNotRecompileRejectedContent(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
 	degradedMessage := func() string {
@@ -643,7 +637,6 @@ func TestRuleSetReconciler_RefusesContentThatCompressesPastTheLimit(t *testing.T
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
 	degradedMessage := func() string {
@@ -693,7 +686,6 @@ func TestRuleSetReconciler_BoundsCompileErrors(t *testing.T) {
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
@@ -734,9 +726,9 @@ func TestPatchDegradedBoundsTheMessage(t *testing.T) {
 	assert.True(t, strings.HasSuffix(degraded.Message, "é..."))
 }
 
-// TestPublicationCoalescedReconcileSkipsTheSizeCheck grows the inputs of a
-// published Engine past the budget and records them as published: a reconcile
-// that has nothing to publish returns before scanning them.
+// TestPublicationCoalescedReconcileSkipsTheSizeCheck grows the inputs past the
+// budget, then seeds matching coalescing state to isolate the no-op size-check
+// bypass; real spec-generation changes take the full-content path.
 func TestPublicationCoalescedReconcileSkipsTheSizeCheck(t *testing.T) {
 	ctx := context.Background()
 	ns := setupTestNamespace(t, ctx)
@@ -778,6 +770,6 @@ func TestPublicationCoalescedReconcileSkipsTheSizeCheck(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, checkInputsSize(inputs), errContentTooLarge, "a size check would refuse these inputs")
 
-	publication.remember(request.NamespacedName, assemble.Fingerprint(inputs), accepted.Version)
+	publication.remember(request.NamespacedName, assemble.Fingerprint(inputs), accepted.Version, engine.UID)
 	require.NoError(t, publication.reconstruct(ctx, request.NamespacedName, engine, accepted))
 }

@@ -23,7 +23,7 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
-        {{- if not .Values.openshift.enabled }}
+        {{- if not (include "coraza-operator.openshift" .) }}
         runAsUser: 65532
         fsGroup: 65532
         {{- end }}
@@ -45,6 +45,14 @@ spec:
           args:
             - --leader-elect=true
             - --health-probe-bind-address=:8081
+            {{- $crdEpoch := toDate "2006" "2000" }}
+            {{- if or (not (kindIs "string" .Values.crdCheckInterval)) (not (regexMatch "^\\+?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$" .Values.crdCheckInterval)) }}
+            {{- fail (printf "crdCheckInterval must be a Go duration of at least 1s (for example 10s), got %v" .Values.crdCheckInterval) }}
+            {{- end }}
+            {{- if lt (sub (mustDateModify .Values.crdCheckInterval $crdEpoch | unixEpoch | int64) ($crdEpoch | unixEpoch | int64)) 1 }}
+            {{- fail (printf "crdCheckInterval must be a Go duration of at least 1s (for example 10s), got %v" .Values.crdCheckInterval) }}
+            {{- end }}
+            - {{ printf "--crd-check-interval=%s" .Values.crdCheckInterval | quote }}
             {{- if .Values.metrics.enabled }}
             - --metrics-bind-address=:8443
             {{- if .Values.metrics.certSecret }}
@@ -54,15 +62,32 @@ spec:
             {{- end }}
             {{- end }}
             - --envoy-cluster-name={{ printf "outbound|80||%s" (include "coraza-operator.serviceFQDN" .) }}
-            - --cache-gc-interval={{ .Values.cache.gcInterval }}
             {{- if .Values.istio.revision }}
             - --istio-revision={{ .Values.istio.revision }}
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
+            {{- $observability := .Values.observability }}
+            {{- /* helm upgrade --reuse-values from a release predating this key leaves it nil */}}
+            {{- if kindIs "invalid" $observability }}{{- $observability = dict }}{{- end }}
+            {{- if not (kindIs "map" $observability) }}
+            {{- fail "observability must be a map" }}
+            {{- end }}
+            {{- $collectorAddress := get $observability "collectorAddress" }}
+            {{- if kindIs "invalid" $collectorAddress }}{{- $collectorAddress = "" }}{{- end }}
+            {{- if not (kindIs "string" $collectorAddress) }}
+            {{- fail "observability.collectorAddress must be a string" }}
+            {{- end }}
+            {{- if $collectorAddress }}
+            - {{ printf "--waf-log-collector-address=%s" $collectorAddress | quote }}
+            {{- end }}
             - --xds-cert-path=/etc/coraza-tls
             - --xds-cert-name={{ .Values.tls.certName | default "tls.crt" }}
             - --xds-key-name={{ .Values.tls.keyName | default "tls.key" }}
+            {{- if include "coraza-operator.serviceCA" . }}
+            - --xds-ca-path=/etc/coraza-ca/ca.crt
+            {{- else }}
             - --xds-ca-path=/etc/coraza-tls/{{ .Values.tls.caName | default "ca.crt" }}
+            {{- end }}
             - --xds-auth-failure-rate={{ .Values.xds.authFailureRate }}
             - --xds-auth-failure-burst={{ .Values.xds.authFailureBurst }}
             - --xds-max-request-bytes={{ int .Values.xds.maxRequestBytes }}
@@ -170,6 +195,11 @@ spec:
             - name: xds-serving-cert
               mountPath: /etc/coraza-tls
               readOnly: true
+            {{- if include "coraza-operator.serviceCA" . }}
+            - name: xds-ca
+              mountPath: /etc/coraza-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.metrics.certSecret }}
             - name: metrics-certs
               mountPath: /etc/metrics-certs
@@ -184,7 +214,18 @@ spec:
       volumes:
         - name: xds-serving-cert
           secret:
-            secretName: {{ .Values.tls.existingSecret | default (printf "%s-serving-cert" (include "coraza-operator.fullname" .)) }}
+            secretName: {{ include "coraza-operator.servingCertSecretName" . }}
+        {{- if include "coraza-operator.serviceCA" . }}
+        # Injected by the OpenShift service CA. Mapping only service-ca.crt
+        # keeps the kubelet from starting the operator before the bundle is
+        # there, so the CA it caches at startup is never empty.
+        - name: xds-ca
+          configMap:
+            name: {{ include "coraza-operator.serviceCABundleName" . }}
+            items:
+              - key: service-ca.crt
+                path: ca.crt
+        {{- end }}
         {{- if .Values.metrics.certSecret }}
         - name: metrics-certs
           secret:

@@ -23,6 +23,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -58,10 +59,10 @@ const (
 
 	// NetworkPolicyGenerateName is the prefix used with GenerateName for all
 	// created NetworkPolicy resources.
-	NetworkPolicyGenerateName = "coraza-cache-"
+	NetworkPolicyGenerateName = "coraza-ecds-"
 
 	// operatorPodLabelKey and operatorPodLabelValue identify the operator pods
-	// targeted by the cache server NetworkPolicy. These match the labels set by
+	// targeted by the ECDS NetworkPolicy. These match the labels set by
 	// the Helm chart's selectorLabels template.
 	operatorPodLabelKey   = "control-plane"
 	operatorPodLabelValue = "coraza-controller-manager"
@@ -151,7 +152,7 @@ func (r *EngineReconciler) handleNetworkPolicyDeletion(ctx context.Context, log 
 // -----------------------------------------------------------------------------
 
 // applyNetworkPolicy creates or updates a NetworkPolicy in the operator namespace
-// that allows ingress from the Engine's gateway pods to the cache server port.
+// that allows ingress from the Engine's gateway pods to the ECDS listener.
 func (r *EngineReconciler) applyNetworkPolicy(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) error {
 	ws := targetLabelSelector(engine)
 	if ws == nil || (len(ws.MatchLabels) == 0 && len(ws.MatchExpressions) == 0) {
@@ -170,7 +171,10 @@ func (r *EngineReconciler) applyNetworkPolicy(ctx context.Context, log logr.Logg
 		desired.Name = existing.Name
 		desired.GenerateName = ""
 		desired.ResourceVersion = existing.ResourceVersion
-		logDebug(log, req, "Engine", "Updating cache server NetworkPolicy", "networkPolicyName", existing.Name)
+		if networkPolicyMatches(existing, desired) {
+			return nil
+		}
+		logDebug(log, req, "Engine", "Updating ECDS NetworkPolicy", "networkPolicyName", existing.Name)
 		if err := r.Update(ctx, desired); err != nil {
 			logAPIError(log, req, "Engine", err, "Failed to update NetworkPolicy", desired)
 			return err
@@ -179,13 +183,24 @@ func (r *EngineReconciler) applyNetworkPolicy(ctx context.Context, log logr.Logg
 		return nil
 	}
 
-	logDebug(log, req, "Engine", "Creating cache server NetworkPolicy")
+	logDebug(log, req, "Engine", "Creating ECDS NetworkPolicy")
 	if err := r.Create(ctx, desired); err != nil {
 		logAPIError(log, req, "Engine", err, "Failed to create NetworkPolicy", desired)
 		return err
 	}
 	logInfo(log, req, "Engine", "NetworkPolicy created", "networkPolicyName", desired.Name, "networkPolicyNamespace", desired.Namespace)
 	return nil
+}
+
+func networkPolicyMatches(existing, desired *networkingv1.NetworkPolicy) bool {
+	return existing.DeletionTimestamp.IsZero() &&
+		existing.Name == desired.Name &&
+		existing.Namespace == desired.Namespace &&
+		apiequality.Semantic.DeepEqual(existing.Labels, desired.Labels) &&
+		apiequality.Semantic.DeepEqual(existing.Annotations, desired.Annotations) &&
+		apiequality.Semantic.DeepEqual(existing.OwnerReferences, desired.OwnerReferences) &&
+		apiequality.Semantic.DeepEqual(existing.Finalizers, desired.Finalizers) &&
+		apiequality.Semantic.DeepEqual(existing.Spec, desired.Spec)
 }
 
 // cleanupNetworkPolicy removes NetworkPolicies associated with an Engine.
@@ -221,7 +236,7 @@ func (r *EngineReconciler) buildNetworkPolicy(engine *wafv1alpha1.Engine) *netwo
 	protocol := corev1.ProtocolTCP
 	listenPort := r.xdsConfig.ListenPort
 	if listenPort <= 0 {
-		listenPort = DefaultRuleSetCacheServerPort
+		listenPort = DefaultXDSListenPort
 	}
 	port := intstr.FromInt32(listenPort)
 

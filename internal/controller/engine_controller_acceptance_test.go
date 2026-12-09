@@ -36,7 +36,6 @@ import (
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/assets"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/ecds/render"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/assemble"
-	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/cache"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/validation"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/xds"
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/utils"
@@ -111,6 +110,7 @@ func acceptTestRuleSet(t *testing.T, ctx context.Context, ruleSet *wafv1alpha1.R
 func newAcceptedEngineTestReconciler() *EngineReconciler {
 	return &EngineReconciler{
 		Client:            k8sClient,
+		APIReader:         k8sClient,
 		Scheme:            scheme,
 		Recorder:          utils.NewTestRecorder(),
 		xdsConfig:         testXDSConfig(),
@@ -610,7 +610,6 @@ func TestEngineReconciler_KeepsAcceptedConfigurationWhenRuleDataIsMissing(t *tes
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	_, err := ruleSetReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&ruleSet)})
 	require.NoError(t, err)
@@ -789,7 +788,6 @@ func TestEngineReconciler_KeepsAcceptedConfigurationOnInvalidEdit(t *testing.T) 
 				Client:     k8sClient,
 				Scheme:     scheme,
 				Recorder:   utils.NewTestRecorder(),
-				Cache:      cache.NewRuleSetCache(),
 				RulePolicy: tt.policy,
 			}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleSet)})
 			require.NoError(t, err)
@@ -856,7 +854,6 @@ func TestEngineReconciler_ClearsAcceptedConfigurationWhenRecreatedRuleSetIsDegra
 		Client:   k8sClient,
 		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
-		Cache:    cache.NewRuleSetCache(),
 	}
 	_, err = ruleSetReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(recreated)})
 	require.NoError(t, err)
@@ -941,6 +938,76 @@ func TestEngineReconciler_AcceptsConfigurationAndAttachesEnvoyFilter(t *testing.
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Len(t, patches, 2, "asset cluster and HTTP filter patches")
+}
+
+func TestEngineReconciler_EnvoyFilterSSAReplacesWorkloadSelector(t *testing.T) {
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
+	gatewayName := "targetrefs-gw"
+	createTestGateway(t, ctx, k8sClient, gatewayName, ns)
+
+	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
+		Name:      "targetrefs-ruleset",
+		Namespace: ns,
+	})
+	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	acceptTestRuleSet(t, ctx, ruleSet, testAcceptRuleText)
+
+	engine := utils.NewTestEngine(utils.EngineOptions{
+		Name:        "targetrefs-engine",
+		Namespace:   ns,
+		GatewayName: gatewayName,
+		RuleSetName: ruleSet.Name,
+		WasmURL:     utils.DefaultTestWasmURL,
+		WasmSHA256:  utils.DefaultTestWasmSHA256,
+	})
+	require.NoError(t, k8sClient.Create(ctx, engine))
+
+	legacyFilter := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "networking.istio.io/v1alpha3",
+		"kind":       "EnvoyFilter",
+		"metadata": map[string]any{
+			"name":      envoyFilterName(engine.Name),
+			"namespace": ns,
+		},
+		"spec": map[string]any{
+			"workloadSelector": map[string]any{
+				"labels": map[string]any{gatewayNameLabel: gatewayName},
+			},
+		},
+	}}
+	legacyFilter.SetGroupVersionKind(envoyFilterGVK)
+	// Seed the old field with the operator's SSA owner; a normal apply should
+	// relinquish it when the desired object switches to targetRefs.
+	require.NoError(t, serverSideApply(ctx, k8sClient, legacyFilter))
+	legacyFilter = requireEnvoyFilterExists(t, ctx, engine.Name, ns)
+	assert.Equal(t, map[string]any{
+		"labels": map[string]any{gatewayNameLabel: gatewayName},
+	}, nestedMap(t, legacyFilter.Object, "spec", "workloadSelector"))
+
+	reconciler := newAcceptedEngineTestReconciler()
+	reconcileEngine(t, ctx, reconciler, engine)
+
+	envoyFilter := requireEnvoyFilterExists(t, ctx, engine.Name, ns)
+	targetRefs, found, err := unstructured.NestedSlice(envoyFilter.Object, "spec", "targetRefs")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, []any{
+		map[string]any{
+			"group": "gateway.networking.k8s.io",
+			"kind":  "Gateway",
+			"name":  gatewayName,
+		},
+	}, targetRefs)
+	_, found, err = unstructured.NestedFieldNoCopy(envoyFilter.Object, "spec", "workloadSelector")
+	require.NoError(t, err)
+	assert.False(t, found, "SSA should remove the prior selector owned by this controller")
+
+	resourceVersion := envoyFilter.GetResourceVersion()
+	_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(engine)})
+	require.NoError(t, err)
+	envoyFilter = requireEnvoyFilterExists(t, ctx, engine.Name, ns)
+	assert.Equal(t, resourceVersion, envoyFilter.GetResourceVersion(), "re-applying the same targetRefs should be idempotent")
 }
 
 func TestEngineReconciler_CleanupNotAcceptedDeletesEnvoyFilter(t *testing.T) {

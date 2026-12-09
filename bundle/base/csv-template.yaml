@@ -12,6 +12,12 @@ metadata:
     description: Declarative Coraza Web Application Firewall protection for Kubernetes Gateways, enforced in Envoy through a WASM filter.
     repository: https://github.com/networking-incubator/coraza-kubernetes-operator
     support: networking-incubator
+  labels:
+    # OperatorHub assumes amd64 only unless the CSV declares otherwise. Keep in
+    # sync with DEFAULT_PLATFORMS in hack/lib/container_runtime.py.
+    operatorframework.io/arch.amd64: supported
+    operatorframework.io/arch.arm64: supported
+    operatorframework.io/os.linux: supported
   name: coraza-kubernetes-operator.vREPLACE_VERSION
   namespace: placeholder
 spec:

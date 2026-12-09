@@ -297,9 +297,14 @@ func TestRuleSetValidationRejectsLegacyAliasesAndAcceptsCRS(t *testing.T) {
 			wantErr: "RuleData file name",
 		},
 		{
-			name:    "body access without a limit",
-			rules:   "SecRuleEngine On\nSecRequestBodyAccess On",
-			wantErr: "requires an explicit SecRequestBodyLimit",
+			// envoy-coraza sets request body access On and the limit to 16777216 on
+			// the parser before the policy, so rules need neither directive.
+			name:  "body access without a limit",
+			rules: "SecRuleEngine On\nSecRequestBodyAccess On",
+		},
+		{
+			name:  "in-memory limit equal to the request body limit",
+			rules: "SecRuleEngine On\nSecRequestBodyLimit 131072\nSecRequestBodyInMemoryLimit 131072",
 		},
 		{
 			name: "embedded CRS",

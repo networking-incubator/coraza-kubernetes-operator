@@ -31,7 +31,9 @@ The Coraza Kubernetes Operator Helm chart is located at `charts/coraza-kubernete
 | `logging.level` | string | `info` | Minimum log level (`debug`, `info`, `error`). Only used when `development` is false. |
 | `logging.stacktraceLevel` | string | `error` | Minimum level for stack traces (`info`, `error`, `panic`). Only used when `development` is false. |
 | `logging.timeEncoding` | string | `rfc3339nano` | Timestamp format (`epoch`, `millis`, `nano`, `iso8601`, `rfc3339`, `rfc3339nano`). Only used when `development` is false. |
+| `crdCheckInterval` | string | `10s` | Interval between API discovery checks while waiting for required CRDs before starting controllers. |
 | `istio.revision` | string | `""` | Istio control plane revision label. When empty, no revision label is set on managed resources. |
+| `observability.collectorAddress` | string | `""` | Istio-visible OTLP gRPC Service address in `<service>.<namespace>.svc.<cluster-domain>:<port>` form. Required only for observability-enabled Engines; see [Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}}). |
 | `xds.authFailureRate` | number | `10` | Failed ECDS authentication attempts allowed per second per peer IP. Successful authentication does not consume the bucket. |
 | `xds.authFailureBurst` | int | `1024` | Burst of failed ECDS authentication attempts per peer IP before the rate applies. It also bounds how many new streams from one peer IP can be in token review at once. The budget is per source address, so Gateways that share an address (host-network pods on one node, or pods behind NAT) share it, and a client on that address that sends many invalid tokens can delay those Gateways' reconnects until the budget refills; Gateways whose tokens are already cached are not affected. |
 | `xds.maxRequestBytes` | int | `262144` | Maximum size in bytes of one ECDS request from a Gateway. Envoy's node metadata dominates the first request on a stream (about 47 KB for an Istio Gateway) and grows with the Gateway pod's labels and annotations; a Gateway whose requests exceed the limit stays on its bootstrap policy. |
@@ -39,18 +41,19 @@ The Coraza Kubernetes Operator Helm chart is located at `charts/coraza-kubernete
 | `xds.maxConnectionsPerSource` | int | `0` | Maximum connections from one source address that carry no admitted ECDS stream, such as module downloads; over it one of them is closed for the newest, one without a request first. `0` means a 16th of the stream limit. Connections that carry an admitted ECDS stream are never closed for room. How fair the rest is depends on how many source addresses hold such connections, Gateways included, not only flooding ones: when sources tie, a newcomer from another source closes the oldest connection without a request, which can be a Gateway's connection still in its handshake or before its first stream; a connection with a request in progress, under token review or downloading the module is closed only after idle ones. Host-network Gateway pods on one node share the node's address. Under connection pressure a module download in progress can be closed this way; Envoy retries it. |
 | `rulePolicy.deniedOperators` | list | `[]` | Operator names (without `@`) tenants may not use in new or changed rules. Matched case-insensitively; an alias is denied with its operator. An operator `envoy-coraza` does not support fails startup. |
 | `rulePolicy.deniedDirectives` | list | `[]` | Directive names tenants may not use in new or changed rules, and the `ctl` actions with the same effect. Matched case-insensitively; a directive `envoy-coraza` does not support fails startup. |
-| `rulePolicy.maxRequestBodyLimit` | int | `16777216` | Highest `SecRequestBodyLimit` accepted in new or changed rules, in bytes; at most 16777216, the `envoy-coraza` ceiling. |
+| `rulePolicy.maxRequestBodyLimit` | int | `16777216` | Highest `SecRequestBodyLimit` accepted in new or changed rules, in bytes; at most 16777216, the `envoy-coraza` ceiling. Below it, new or changed rule text also needs a `SecRequestBodyLimit` within it or `SecRequestBodyAccess Off`, because `envoy-coraza` turns request body access on with a 16777216 limit by default. |
 | `rulePolicy.responseBodyAccess` | string | `Allowed` | `Allowed` or `Denied`. `Denied` rejects `SecResponseBodyAccess On` in new or changed rules. |
 | `rulePolicy.maxRules` | int | `20000` | Most rules one RuleSet may hold; see `--rule-max-rules` in [Operator CLI Flags]({{< relref "operator-cli-flags" >}}). Applies to every RuleSet. |
 | `tls.existingSecret` | string | `""` | Existing Secret with `ca.crt`, `tls.crt`, and `tls.key` for the ECDS/WASM endpoint. When set, the chart creates no serving Secret. Required for GitOps and static-manifest installs. |
 | `tls.generate` | bool | `true` | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template` and GitOps pipelines (Argo CD, Flux), which cannot reuse the Secret and would regenerate the CA on every sync. |
 | `tls.sans` | list | `[]` | Extra DNS SANs added when the serving certificate is generated. Changing this list does not update a reused Secret; rotate the certificate and restart the operator before using a newly added hostname. |
+| `tls.serviceCA.enabled` | bool | `null` | Take the serving certificate from the OpenShift service CA: the operator Service is annotated with `service.beta.openshift.io/serving-cert-secret-name` and a `<fullname>-service-ca` ConfigMap with `service.beta.openshift.io/inject-cabundle: "true"` supplies the CA. `null` follows `openshift.enabled` unless `tls.existingSecret` is set; `true`/`false` force it. Takes precedence over `tls.generate`. Incompatible with `tls.existingSecret`, `tls.sans`, and custom `tls.certName`/`keyName`/`caName`. See [OpenShift service CA](#openshift-service-ca). |
 | `networkPolicy.egress.enabled` | bool | `false` | Restrict the operator's egress to the Kubernetes API server. Adds `Egress` to the operator NetworkPolicy with one rule for `apiServer.cidrs` on `apiServer.ports`. No DNS rule is added. |
 | `networkPolicy.egress.apiServer.cidrs` | list | `[]` | API server endpoint addresses in CIDR form (usually `/32` or `/128`). When empty, `helm install`/`helm upgrade` read them from the `kubernetes` EndpointSlice in the `default` namespace; if none are found, rendering fails. Set explicitly for `helm template` and GitOps renderers. |
 | `networkPolicy.egress.apiServer.ports` | list | `[6443, 443]` | API server endpoint ports allowed by the egress rule; at least one is required. When the addresses are read from the `kubernetes` EndpointSlice, its ports are allowed too. |
 | `defaultWasmImage` | string | `""` | Deprecated and ignored. Use the bundled module or `spec.driver.wasm.url` with `sha256`. |
 | `createNamespace` | bool | `true` | Manage the release namespace with Pod Security Standard labels. Requires `--create-namespace` on first install. |
-| `openshift.enabled` | bool | `false` | Omit `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context for OpenShift SCC compatibility. |
+| `openshift.enabled` | bool | `false` | Omit `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context for OpenShift SCC compatibility. Also turns on `tls.serviceCA.enabled` unless that is set explicitly or `tls.existingSecret` is set. |
 | `podSecurityStandard.version` | string | `latest` | Kubernetes version for Pod Security Standard labels (`latest` or `vX.YZ`). |
 | `nodeSelector` | object | `{}` | Node selector constraints. |
 | `tolerations` | list | `[]` | Tolerations. |
@@ -75,14 +78,15 @@ rulePolicy:
 
 ## Sizing the operator
 
-Every replica caches all RuleSource and RuleData objects in the cluster and compiles one RuleSet at a time. Plan the memory limit as:
+Every replica's informer cache holds RuleSource and RuleData objects in the cluster. The operator compiles one RuleSet at a time, but the independent RuleSource controller can compile a RuleSource for validation at the same time. Budget for:
 
-- **Steady state:** the cached rule text and RuleData (about 1 byte of memory per byte stored; the kubectl last-applied annotation and managed fields are not cached), plus one published configuration per Engine, plus a runtime baseline. The operator with the OWASP CRS and three Engines uses about 63 MiB.
+- **Steady state:** the informer-cached rule text and RuleData (about 1 byte of memory per byte stored; the kubectl last-applied annotation and managed fields are not cached), plus one published configuration per Engine and a runtime baseline. Size this for the total rule and data content and the number of Engines.
 - **One RuleSet compile:** its cost depends on the shape of the rules, not only on their size, and the content limits bound what can be delivered rather than what a compile costs. Measured on a kind cluster: a maximal CRS-shaped RuleSet peaked at 492 to 556 MiB of container memory, with up to about 350 MiB of live heap. The rule limit refuses RuleSets of many small rules; the costliest shape within it, rules with long inline `@pm` lists, reached about 400 MiB of live heap and took about 18 s at 500m of CPU. Regular expressions that expand when compiled are not bounded yet. Without a memory limit the heap grows further.
+- **Overlapping RuleSource validation:** leave extra headroom for a RuleSource compile that runs alongside a RuleSet compile. The measurements above are for RuleSet compiles.
 
-The defaults (`512Mi` request, `1Gi` limit) cover one maximal CRS-shaped compile on top of a modest rule cache. The operator sets the Go runtime memory limit to 90% of `resources.limits.memory`, read from the `MEMORY_LIMIT_BYTES` environment variable when the container starts (an explicit `GOMEMLIMIT` takes precedence), so the garbage collector works harder before the container reaches its limit; it does not cap the live heap. Because the value is read at start, the chart's `resizePolicy` restarts the container on an in-place memory resize. Without a memory limit, Kubernetes passes the node's allocatable memory instead. Raise the limit when tenants store many large RuleSources.
+The `1Gi` memory limit leaves room for one maximal CRS-shaped compile alongside operator overhead; the `512Mi` request is used for scheduling, not as a usage cap. The operator sets the Go runtime memory limit to 90% of `resources.limits.memory`, read from the `MEMORY_LIMIT_BYTES` environment variable when the container starts (an explicit `GOMEMLIMIT` takes precedence), so the garbage collector works harder before the container reaches its limit; it does not cap the live heap. Because the value is read at start, the chart's `resizePolicy` restarts the container on an in-place memory resize. Without a memory limit, Kubernetes passes the node's allocatable memory instead. Raise the limit when tenants store many large RuleSources.
 
-Because every replica caches every rule object, and every RuleSet change can start a compile, cluster administrators should bound how many of each a tenant can create with a `ResourceQuota` in each tenant namespace, for example:
+Because every replica's informer cache holds every rule object, and every RuleSet change can start a compile, cluster administrators should bound how many of each a tenant can create with a `ResourceQuota` in each tenant namespace, for example:
 
 ```yaml
 apiVersion: v1
@@ -104,6 +108,21 @@ The chart's default `tls.generate=true` mints a self-signed CA and leaf (365-day
 For GitOps and static-manifest installs, set `tls.generate=false` and provide the serving Secret out-of-band — via `tls.existingSecret`, platform tooling, or a certificate manager such as cert-manager (the chart itself adds no cert-manager dependency). Rotate a helm-managed certificate by deleting the generated Secret and re-running `helm upgrade`. Changing `tls.sans` does not update a reused Secret; rotate the certificate and restart the chart-rendered Deployment before using a newly added hostname. A new CA requires this restart so EnvoyFilters receive the new trust bundle; a leaf-only renewal does not.
 
 Rotate before expiry: Gateways reject an expired certificate. The operator reports upcoming expiry through metrics, logs and alerts (see [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}})); expiry does not affect operator readiness.
+
+### OpenShift service CA
+
+With `openshift.enabled=true` the chart hands the certificate to the OpenShift service CA instead of generating one (`tls.serviceCA.enabled`):
+
+| Object | Annotation | What the service CA does | Operator reads |
+|---|---|---|---|
+| Service `<fullname>` | `service.beta.openshift.io/serving-cert-secret-name: <fullname>-service-ca-cert` | Issues `tls.crt`/`tls.key` for `<fullname>.<namespace>.svc` and `<fullname>.<namespace>.svc.cluster.local` | `/etc/coraza-tls/tls.crt`, `/etc/coraza-tls/tls.key` |
+| ConfigMap `<fullname>-service-ca` | `service.beta.openshift.io/inject-cabundle: "true"` | Writes the CA under `service-ca.crt` | `/etc/coraza-ca/ca.crt` (`--xds-ca-path`) |
+
+Helm renders no key material, so this mode is also safe for `helm template` and GitOps renderers. The operator pod stays in `ContainerCreating` until both the Secret and the injected CA exist, usually a few seconds after install.
+
+The service CA renews the leaf on its own, and the operator reloads it without a restart. When the service CA itself rotates (roughly once a year), restart the operator Deployment so the new CA reaches the EnvoyFilters: the operator caches the CA it reads at startup. After a rotation the service CA adds an intermediate to `tls.crt`, the new CA signed by the previous one, so the renewed certificate still chains to the cached CA: `CorazaXDSServingCertificateUnverified` normally stays silent, and `CorazaXDSCertificateExpiringSoon` warns before that intermediate or the previous CA expires (see [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}})).
+
+Upgrading an existing OpenShift release to this chart switches it from the Helm-generated CA to the service CA. The new operator pod publishes the new CA and re-renders every EnvoyFilter, and Gateways briefly fail ECDS TLS until they receive it. To keep the generated certificate instead, set `tls.serviceCA.enabled=false`.
 
 ## Restricting operator egress
 

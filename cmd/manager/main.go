@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,7 +53,6 @@ import (
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/controller"
-	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/cache"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/validation"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/xds"
 	// +kubebuilder:scaffold:imports
@@ -104,7 +104,33 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	if err := cfg.validateStartup(podNamespace); err != nil {
+		setupLog.Error(err, "Invalid startup configuration")
+		os.Exit(1)
+	}
+
+	ctx := ctrl.SetupSignalHandler()
+	restConfig := ctrl.GetConfigOrDie()
+
+	kubeClient, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "unable to create kubernetes clientset")
+		os.Exit(1)
+	}
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "unable to create discovery client")
+		os.Exit(1)
+	}
+	if err := waitForRequiredCRDs(ctx, discoveryClient, cfg.probeAddr, cfg.crdCheckInterval, setupLog); err != nil {
+		setupLog.Error(err, "unable to wait for required CRDs")
+		os.Exit(1)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                buildMetricsServerOptions(cfg, tlsOpts),
 		HealthProbeBindAddress: cfg.probeAddr,
@@ -116,14 +142,6 @@ func main() {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
 	}
-
-	kubeClient, err := kubernetes.NewForConfig(mgr.GetConfig())
-	if err != nil {
-		setupLog.Error(err, "unable to create kubernetes clientset")
-		os.Exit(1)
-	}
-
-	rulesetCache := setupRuleSetCache(cfg)
 
 	xdsDeps, err := xds.NewDependencies(xds.Config{
 		KubeClient:    kubeClient,
@@ -151,15 +169,14 @@ func main() {
 		os.Exit(1)
 	}
 	if err := controller.SetupControllers(mgr, controller.Deps{
-		KubeClient:        kubeClient,
-		RuleSetCache:      rulesetCache,
-		IstioRevision:     cfg.istioRevision,
-		OperatorNamespace: podNamespace,
-		ECDSConfig:        ecdsConfig,
-		AssetBaseURL:      assetBaseURL,
-		XDS:               xdsDeps,
-		RulePolicy:        rulePolicy,
-		MaxRules:          cfg.ruleMaxRules,
+		IstioRevision:          cfg.istioRevision,
+		OperatorNamespace:      podNamespace,
+		ECDSConfig:             ecdsConfig,
+		AssetBaseURL:           assetBaseURL,
+		WAFLogCollectorAddress: cfg.wafLogCollectorAddress,
+		XDS:                    xdsDeps,
+		RulePolicy:             rulePolicy,
+		MaxRules:               cfg.ruleMaxRules,
 	}); err != nil {
 		setupLog.Error(err, "unable to setup controllers")
 		os.Exit(1)
@@ -179,7 +196,7 @@ func main() {
 	setupHealthChecks(mgr, xdsDeps)
 
 	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
@@ -193,21 +210,19 @@ type config struct {
 	metricsAddr       string
 	probeAddr         string
 	enableLeaderElect bool
+	crdCheckInterval  time.Duration
 	metricsCertPath   string
 	metricsCertName   string
 	metricsCertKey    string
-	cacheGCInterval   time.Duration
-	cacheMaxAge       time.Duration
-	cacheMaxSize      int
-	cacheServerPort   int
 
 	// Deprecated and ignored: kept so the chart can keep passing them until
 	// Phase 7 removes the flags and the chart arguments together.
 	envoyClusterName string
 	defaultWasmImage string
 
-	istioRevision string
-	operatorName  string
+	istioRevision          string
+	operatorName           string
+	wafLogCollectorAddress string
 
 	// ECDS settings: the address Gateways dial for config discovery, the port
 	// appended when the address has none, the base URL of the WASM asset, and
@@ -245,12 +260,6 @@ func parseFlags() config {
 	flag.StringVar(&cfg.metricsCertPath, "metrics-cert-path", "", "The directory that contains the metrics server certificate.")
 	flag.StringVar(&cfg.metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
 	flag.StringVar(&cfg.metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
-	// Deprecated: the RuleSet cache server is not started and nothing populates
-	// the cache, so these four flags are accepted for chart compatibility only.
-	flag.DurationVar(&cfg.cacheGCInterval, "cache-gc-interval", cache.CacheGCInterval, "Deprecated and ignored")
-	flag.DurationVar(&cfg.cacheMaxAge, "cache-max-age", cache.CacheMaxAge, "Deprecated and ignored")
-	flag.IntVar(&cfg.cacheMaxSize, "cache-max-size", cache.CacheMaxSize, "Deprecated and ignored")
-	flag.IntVar(&cfg.cacheServerPort, "cache-server-port", controller.DefaultRuleSetCacheServerPort, "Deprecated and ignored")
 	// Deprecated: accepted for chart compatibility until Phase 7 removes both
 	// the flags and the chart arguments. Neither value is used.
 	flag.StringVar(&cfg.envoyClusterName, "envoy-cluster-name", "", "Deprecated and ignored")
@@ -258,9 +267,11 @@ func parseFlags() config {
 	flag.StringVar(&cfg.defaultWasmImage, "default-wasm-image", "", "Deprecated and ignored")
 	flag.StringVar(&cfg.operatorName, "operator-name", "",
 		"Helm release name; the fallback Service name for the default xDS advertise address when --operator-service-name is unset")
+	flag.StringVar(&cfg.wafLogCollectorAddress, "waf-log-collector-address", "",
+		"Istio-visible OTLP gRPC Service address for optional WAF access logs: <service>.<namespace>.svc.<cluster-domain>:<port>")
 	flag.StringVar(&cfg.xdsAdvertiseAddress, "xds-advertise-address", "",
 		"The operator address Gateways dial for ECDS; defaults to <operator-service-name>.<POD_NAMESPACE>.svc.cluster.local")
-	flag.IntVar(&cfg.xdsPort, "xds-port", controller.DefaultRuleSetCacheServerPort,
+	flag.IntVar(&cfg.xdsPort, "xds-port", controller.DefaultXDSListenPort,
 		"The operator ECDS port appended to the advertise address when it has no port")
 	flag.StringVar(&cfg.assetBaseURL, "asset-base-url", "",
 		"The base URL Envoy fetches the WASM asset from; defaults to https://<advertise-address>")
@@ -280,6 +291,7 @@ func parseFlags() config {
 		"The name of the xDS serving key file")
 	cfg.xdsLimits = xds.DefaultLimits()
 	cfg.xdsLimits.AddFlags(flag.CommandLine)
+	addStartupFlags(flag.CommandLine, &cfg)
 	addRulePolicyFlags(flag.CommandLine, &cfg)
 
 	opts := zap.Options{Development: false}
@@ -292,6 +304,24 @@ func parseFlags() config {
 	return cfg
 }
 
+func addStartupFlags(fs *flag.FlagSet, cfg *config) {
+	fs.DurationVar(&cfg.crdCheckInterval, "crd-check-interval", defaultCRDCheckInterval,
+		"Wait time after each API discovery pass while waiting for required CRDs at startup")
+}
+
+func (cfg config) validateStartup(podNamespace string) error {
+	if cfg.crdCheckInterval < minCRDCheckInterval {
+		return fmt.Errorf("crd-check-interval %s must be at least %s", cfg.crdCheckInterval, minCRDCheckInterval)
+	}
+	if err := cfg.xdsLimits.WithDefaults().Validate(); err != nil {
+		return err
+	}
+	if _, _, err := resolveAdvertiseEndpoints(cfg, podNamespace); err != nil {
+		return err
+	}
+	return nil
+}
+
 // addRulePolicyFlags registers the cluster rule policy flags.
 func addRulePolicyFlags(fs *flag.FlagSet, cfg *config) {
 	fs.StringVar(&cfg.ruleDeniedOperators, "rule-denied-operators", "",
@@ -299,7 +329,7 @@ func addRulePolicyFlags(fs *flag.FlagSet, cfg *config) {
 	fs.StringVar(&cfg.ruleDeniedDirectives, "rule-denied-directives", "",
 		"Comma-separated directive names tenants may not use in new or changed rules, and the ctl actions with the same effect, matched case-insensitively")
 	fs.Int64Var(&cfg.ruleMaxRequestBodyLimit, "rule-max-request-body-limit", validation.MaxRequestBodyLimit,
-		"Highest SecRequestBodyLimit accepted in new or changed rules, in bytes; at most the envoy-coraza ceiling of 16777216")
+		"Highest SecRequestBodyLimit accepted in new or changed rules, in bytes; at most the envoy-coraza ceiling of 16777216. Below it, rule text also needs a SecRequestBodyLimit within it or SecRequestBodyAccess Off")
 	fs.StringVar(&cfg.ruleResponseBodyAccess, "rule-response-body-access", validation.ResponseBodyAccessAllowed,
 		"Allowed or Denied; Denied rejects SecResponseBodyAccess On in new or changed rules")
 	fs.IntVar(&cfg.ruleMaxRules, "rule-max-rules", controller.DefaultMaxRules,
@@ -315,11 +345,7 @@ func (cfg config) rulePolicy() (validation.RulePolicy, error) {
 		cfg.ruleMaxRequestBodyLimit, cfg.ruleResponseBodyAccess)
 }
 
-// buildECDSConfig derives the ECDS endpoint and asset base URL from the flags,
-// and loads the CA bundle. A missing CA is not fatal: Engine reconciliation
-// reports TLSNotConfigured instead of rendering an unverified chain. A missing
-// advertise address is fatal: every Engine would fail to render its EnvoyFilter.
-func buildECDSConfig(cfg config, podNamespace string, ca *xds.CASource) (controller.ECDSConfig, string, error) {
+func resolveAdvertiseEndpoints(cfg config, podNamespace string) (string, string, error) {
 	advertise := cfg.xdsAdvertiseAddress
 	if advertise == "" {
 		serviceName := cfg.operatorServiceName
@@ -333,20 +359,30 @@ func buildECDSConfig(cfg config, podNamespace string, ca *xds.CASource) (control
 		}
 	}
 	if advertise == "" {
-		return controller.ECDSConfig{}, "", fmt.Errorf("the xDS advertise address is not configured: set --xds-advertise-address, --operator-service-name, or --operator-name")
+		return "", "", fmt.Errorf("the xDS advertise address is not configured: set --xds-advertise-address, --operator-service-name, or --operator-name")
 	}
-	if advertise != "" {
-		if _, _, err := net.SplitHostPort(advertise); err != nil {
-			// A bracketed IPv6 literal is already a complete host; JoinHostPort
-			// would wrap it a second time.
-			host := strings.TrimSuffix(strings.TrimPrefix(advertise, "["), "]")
-			advertise = net.JoinHostPort(host, strconv.Itoa(cfg.xdsPort))
-		}
+	if _, _, err := net.SplitHostPort(advertise); err != nil {
+		// A bracketed IPv6 literal is already a complete host; JoinHostPort
+		// would wrap it a second time.
+		host := strings.TrimSuffix(strings.TrimPrefix(advertise, "["), "]")
+		advertise = net.JoinHostPort(host, strconv.Itoa(cfg.xdsPort))
 	}
 
 	assetBaseURL := cfg.assetBaseURL
-	if assetBaseURL == "" && advertise != "" {
+	if assetBaseURL == "" {
 		assetBaseURL = "https://" + advertise
+	}
+	return advertise, assetBaseURL, nil
+}
+
+// buildECDSConfig derives the ECDS endpoint and asset base URL from the flags,
+// and loads the CA bundle. A missing CA is not fatal: Engine reconciliation
+// reports TLSNotConfigured instead of rendering an unverified chain. A missing
+// advertise address is fatal: every Engine would fail to render its EnvoyFilter.
+func buildECDSConfig(cfg config, podNamespace string, ca *xds.CASource) (controller.ECDSConfig, string, error) {
+	advertise, assetBaseURL, err := resolveAdvertiseEndpoints(cfg, podNamespace)
+	if err != nil {
+		return controller.ECDSConfig{}, "", err
 	}
 
 	// The listener and the Engine reconciler share one source, so a CA mounted
@@ -484,25 +520,6 @@ func buildCacheOptions(operatorNamespace string) ctrlcache.Options {
 			},
 		},
 	}
-}
-
-func setupRuleSetCache(cfg config) *cache.RuleSetCache {
-	rulesetCache := cache.NewRuleSetCache()
-	rulesetCache.SetLogger(ctrl.Log.WithName("ruleset-cache"))
-	gcConfig := &cache.GarbageCollectionConfig{
-		GCInterval: cfg.cacheGCInterval,
-		MaxAge:     cfg.cacheMaxAge,
-		MaxSize:    cfg.cacheMaxSize,
-	}
-
-	if err := cache.RegisterUSEMetrics(metrics.Registry, rulesetCache, *gcConfig); err != nil {
-		setupLog.Error(err, "unable to register USE metrics for ruleset cache")
-		os.Exit(1)
-	}
-
-	// The legacy HTTP rule server is intentionally not registered: ECDS is the
-	// only delivery path. The package and its tests are retained.
-	return rulesetCache
 }
 
 func setupHealthChecks(mgr ctrl.Manager, deps *xds.Dependencies) {

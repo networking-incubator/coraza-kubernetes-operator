@@ -6,15 +6,13 @@
 
 ## Decision
 
-CKO delivers each Engine's complete WAF configuration through Envoy's Extension Config Discovery Service (ECDS), rather than through HTTP polling. The elected leader validates rules and records accepted hashes in Kubernetes status. Every operator replica reconstructs accepted configurations, verifies the hashes, and serves its own snapshots.
+CKO delivers each Engine's complete WAF configuration to Envoy through the Extension Config Discovery Service (ECDS). The elected leader validates rules and records accepted hashes in Kubernetes status. Every operator replica reconstructs accepted configurations, verifies the hashes, and serves its own snapshots.
 
 An EnvoyFilter attaches the WAF to the target Gateway and configures its ECDS subscription. Gateway pods need no new containers, mounts, or rollouts. The default WASM module is bundled with CKO and served as raw HTTPS bytes; Envoy verifies its SHA-256 digest.
 
-The previous HTTP rule server and its helpers remain in the source tree but are not started. `Engine.spec.ruleSetCacheServer` is retained for compatibility and ignored.
-
 ### Why ECDS?
 
-The previous plugin polled a process-local cache populated by the leader. A Service could send requests to a follower without that cache, and credential renewal changed plugin configuration. ECDS moves delivery, reconnects, and ACK/NACK handling to Envoy. Rule and data updates no longer require polling or Gateway restarts.
+ECDS provides versioned configuration delivery, reconnects, and ACK/NACK handling in Envoy. Accepted rule and data updates are applied without restarting Gateway pods.
 
 This does not make updates atomic across proxies, make ACKs proof of WAF health, or persist historical rule payloads.
 
@@ -71,7 +69,7 @@ The UID prevents a recreated Engine from inheriting its predecessor's resource. 
 
 The RuleSet hash covers rule text and data filenames and bytes. The Engine version covers the effective Engine configuration, including the RuleSet identity and content, policies, observability, module URL and digest, VM settings, and schema versions. Credentials, nonces, timestamps, Kubernetes resource versions, and replica identity are excluded. Identical content can reproduce an older version; versions are not sequence numbers.
 
-The current consumer is the `envoy-coraza` filter from [coraza-rs](https://github.com/networking-incubator/coraza-rs). CKO sends rules and UTF-8 RuleData as versioned JSON wrapped in the consumer's `config_gzip_b64` envelope: one deterministic gzip member (zero header, fixed level) encoded as standard padded base64; module bytes are not embedded in ECDS. The plugin decompresses and rebuilds the WAF, and rejects the envelope combined with any other top-level key. See [Issue #580](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/580). The operator validates both the decompressed configuration against the plugin's 8 MiB cap and the encoded message against the gRPC limit; the encoding is deterministic and carried in the rendering schema version, so different resource bytes never share an ECDS version. See [the parser contract](https://github.com/networking-incubator/coraza-rs/blob/81f0a2b73f53337462368eff590946356e1193bf/envoy-coraza/src/config.rs) and the [operator/plugin contract](../docs/content/reference/ecds-plugin-contract.md). The operator defaults are 16 MiB per gRPC message, 6 MiB of RuleData, and 1024 files. Acceptance and publication check the applicable limits.
+The current consumer is the `envoy-coraza` filter from [coraza-rs](https://github.com/networking-incubator/coraza-rs). CKO sends rules and UTF-8 RuleData as versioned JSON wrapped in the consumer's `config_gzip_b64` envelope: one deterministic gzip member (zero header, fixed level) encoded as standard padded base64; module bytes are not embedded in ECDS. The plugin decompresses and rebuilds the WAF, and rejects the envelope combined with any other top-level key. See [Issue #580](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/580). The operator validates both the decompressed configuration against the plugin's 8 MiB cap and the encoded message against the gRPC limit; the encoding is deterministic and carried in the rendering schema version, so different resource bytes never share an ECDS version. See [the parser contract](https://github.com/networking-incubator/coraza-rs/blob/1caf0a5ae9f7ee0cf83899bb58daa6a33a98bff1/envoy-coraza/src/config.rs) and the [operator/plugin contract](../docs/content/reference/ecds-plugin-contract.md). The operator defaults are 16 MiB per gRPC message, 6 MiB of RuleData, and 1024 files. Acceptance and publication check the applicable limits.
 
 ## ECDS and recovery
 
@@ -79,7 +77,7 @@ The current implementation serves streaming state-of-the-world ECDS using Envoy 
 
 Authorization happens before a snapshot can be returned. Node metadata and the requested resource name are not proof of identity. A missing snapshot must not produce an empty successful response that Envoy could interpret as removal.
 
-Envoy may remember a rejected typed configuration, including after an initial remote-module cache miss. To retry, CKO derives a wire version and VM ID with a `.retryN` suffix without changing the accepted content hash. Resolvable NACKs retry with exponential backoff, starting at two seconds and capped at 30 seconds; there is no attempt or time limit. An ACK clears the stream's retry tracking. A retry does not approve new content or roll back other proxies.
+Envoy remembers the bytes of the last configuration it received, including one it rejected after an initial remote-module cache miss, and accepts the same bytes again without building them. CKO therefore sends every resource under a tag, `<epoch>-<generation>`, in its wire version and VM ID, and never in a content hash. The epoch is random per operator process and the generation advances per Engine whenever a proxy rejects the current tag or would be sent a tag it did not acknowledge, so a retry always carries other bytes. A per-proxy record of the tag last sent, its acknowledgement and the proxy's rejections in a row survives stream resets; a rejection that never reached the process is covered because the record is written when the response is sent. A proxy that reconnects reports the version it last accepted, and the first request of its stream is answered with those bytes again when they are a tag of the Engine's current content from any process, however many tags the Engine's proxies hold. That is one full response, charged to the response budget, and Envoy skips building bytes it already built, so a move between replicas or an operator restart does not rebuild its filter. A tag another process minted carries only the content the proxy reported: new content reaches the proxies that hold one under the operator's own current tag, since the process that minted the tag may send the same bytes under it. The tag is held per publication, so a proxy that reports it after new content was published is replayed those bytes, and a Gateway that moves between replicas builds its filter once for each content, unless it last received other bytes (for example, it rejected newer content before the Engine returned to an earlier version), in which case Envoy builds the earlier content again. The bytes of a tag are produced when they are sent, from the one copy of the configuration the Engine holds, so a tag costs the operator no more than the stream that holds it. Resolvable NACKs retry with exponential backoff per proxy, starting at two seconds and capped at 30 seconds; there is no attempt or time limit. An ACK ends the backoff, and new content ends a wait at once and starts the backoff again, so a rejection of the content that replaced a rejected one waits the first step, not the last. A retry does not approve new content or roll back other proxies.
 
 An established proxy retains its working configuration when an update is rejected. A proxy without one uses its bootstrap policy. NACKs are logged and counted, but an Engine-visible condition for persistent rejection remains follow-up work.
 
@@ -103,7 +101,7 @@ The operator serves ECDS and the bundled module on one TLS listener, port `18080
 
 CKO does not enforce a destination allowlist or block private and cluster-internal destinations. Deployments using custom URLs must restrict Gateway egress to approved destinations, including protection against redirects and DNS rebinding. TLS and digest verification do not replace those controls.
 
-The bundled asset is not secret; RuleData is. Rule content stays behind ECDS authentication and authorization. No rule endpoints are exposed by the asset handler.
+The bundled asset is not secret; RuleData is. Rule content is delivered through authenticated ECDS subscriptions, while the asset handler serves packaged WASM bytes only.
 
 The current chart can regenerate default certificate material and the attachment CA is loaded at startup. Reusing generated Secrets and coordinating CA rotation with overlapping trust are follow-up work; leaf certificate reload alone is not seamless CA rotation. Mixed-release deployments also need a plan for every ready replica to serve the digests referenced by accepted configurations.
 
@@ -140,7 +138,7 @@ Ordinary wait states and aggregate validation failures can retain accepted metad
 
 ## API migration
 
-The WASM driver change is breaking within `waf.k8s.coraza.io/v1alpha1`: `image` and `imagePullSecret` were replaced by `url` and `sha256`. There is no conversion webhook or compatibility bridge for the polling plugin. The implementation does **not** yet provide legacy-field tombstones or a preflight. Applying the new CRD can prune the old fields, causing an Engine without a new override to select the bundled module silently.
+The WASM driver change is breaking within `waf.k8s.coraza.io/v1alpha1`: `image` and `imagePullSecret` were replaced by the paired `url` and `sha256` fields. There is no conversion webhook; applying the new CRD prunes the old fields. An Engine with neither new field selects the bundled module, so inventory and migrate custom module references before upgrading.
 
 Pre-ECDS WasmPlugin resources are not automatically removed and can remain attached alongside the new filter. Inventory old module references and remove legacy attachments as described in the [upgrade guide](../docs/content/howto/upgrading.md). Explicit rejection of legacy fields and a preflight that isolates affected Engines remain proposed follow-up work.
 
@@ -165,7 +163,6 @@ Other follow-ups include upgrade preflight/tombstones, certificate reuse and tru
 
 | Alternative | Reason not selected |
 | --- | --- |
-| Keep HTTP polling active alongside ECDS | Adds a second delivery and authentication path; the old implementation remains disabled. |
 | Put rules in WasmPlugin and let Istiod deliver them | Keeps payloads in Kubernetes extension objects and makes Istiod the serving control plane. |
 | Use WasmPlugin only for OCI code and CKO for ECDS | The inspected Istio flow rewrites OCI references on Istiod's ECDS path; direct CKO ECDS bypasses it. No supported handoff was found. |
 | Add Gateway containers, mounts, or image volumes | Requires pod customization and potentially rollouts. |

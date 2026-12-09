@@ -14,21 +14,6 @@ for counters by Prometheus convention).
 
 ## Control-Plane Metrics (operator /metrics on :8443)
 
-### Cache Server (existing - `internal/rulesets/cache/metrics.go`)
-
-| Metric | Type | Labels | Worst-case series/cluster | Notes |
-|--------|------|--------|--------------------------|-------|
-| `coraza_cache_server_requests_total` | counter | `handler`, `method`, `code` | ~6 | `handler` ∈ {`rules`, `latest`} |
-| `coraza_cache_server_request_duration_seconds` | histogram | `handler`, `method`, `code` | ~6 × 12 buckets (11 + +Inf) | |
-| `coraza_cache_server_in_flight_requests` | gauge | `handler` | ~2 | |
-| `coraza_cache_size_bytes` | gauge | (none) | 1 | |
-| `coraza_cache_instances` | gauge | (none) | 1 | |
-| `coraza_cache_total_entries` | gauge | (none) | 1 | |
-| `coraza_cache_config_max_size_bytes` | gauge | (none) | 1 | |
-| `coraza_cache_gc_pruned_entries_total` | counter | `reason` | 2 | `reason` ∈ {`age`, `size`} |
-| `coraza_cache_gc_size_limit_exceeded_total` | counter | (none) | 1 | |
-| `coraza_cache_server_auth_failures_total` | counter | (none) | 1 | Authentication failures on cache server |
-
 ### Controller Observability (PR #397 - `internal/controller/metrics.go`)
 
 > **Note:** The metrics in this section are defined in `internal/controller/metrics.go` (merged via PR #397).
@@ -50,16 +35,41 @@ for counters by Prometheus convention).
 | `coraza_ruledata_condition` | gauge | `namespace`, `name`, `condition` | 1 per referenced RuleData (Ready) | |
 | `coraza_ruledatas` | gauge | `namespace` | 1 per namespace | Refreshed on RuleSet reconcile and RuleData watch events |
 | `coraza_rulesource_validations_total` | counter | `namespace`, `outcome` | 3 per namespace (valid/invalid/skipped) | Incremented once per status transition, not per informer resync |
-| `coraza_ruleset_validations_total` | counter | `namespace`, `outcome` | 2 per namespace (valid/invalid) | `valid` recorded after successful cache; `invalid` on degrade transition |
+| `coraza_ruleset_validations_total` | counter | `namespace`, `outcome` | 2 per namespace (valid/invalid) | `valid` recorded after successful aggregate validation; `invalid` on degrade transition |
 | `coraza_rulesource_validation_duration_seconds` | histogram | `namespace`, `outcome` | 2 × 13 per namespace (valid/invalid) | `skipped` increments the counter only; 11 buckets + sum + count |
-| `coraza_ruleset_validation_duration_seconds` | histogram | `namespace`, `outcome` | 2 × 13 per namespace | PMFromFile, rule text checks and aggregate parse; excludes status patches and cache writes |
-| `coraza_cache_set_duration_seconds` | histogram | `namespace` | 1 × 10 per namespace | Recorded once per cache transition; excludes resync and unchanged content |
+| `coraza_ruleset_validation_duration_seconds` | histogram | `namespace`, `outcome` | 2 × 13 per namespace | Aggregate validation; excludes status patches and unsupported-rule checks |
 
 ### xDS Serving Plane (`internal/xds/metrics.go`)
 
 | Metric | Type | Labels | Worst-case series/cluster | Notes |
 |--------|------|--------|--------------------------|-------|
+| `coraza_xds_streams_active` | gauge | none | 1 per replica | Registered ECDS streams: streams with an authorized subscription. |
+| `coraza_xds_streams_admitted` | gauge | none | 1 per replica | Streams holding a slot against `--xds-max-streams`, including authenticated streams not yet registered by an authorized subscription. Read at scrape time from the counter the limit is enforced on. |
+| `coraza_xds_max_streams` | gauge | none | 1 per replica | The configured `--xds-max-streams` (default 512). |
+| `coraza_xds_stream_reconnects_total` | counter | none | 1 per replica | Streams registered, reconnects included. |
+| `coraza_xds_stream_limit_rejections_total` | counter | none | 1 per replica | Streams refused because `--xds-max-streams`, the per-pod cap (4 streams), the per-ServiceAccount cap or the per-namespace cap was reached. |
+| `coraza_xds_stream_closes_total` | counter | `cause` | 5 per replica | Registered streams that ended. Every cause is exported at 0 from start. `cause` ∈ {`lifetime_expired` (the stream reached `--xds-stream-max-lifetime`, default 10m, so a rotated token is re-read), `revoked` (no Engine or Gateway authorizes the stream's identity for its resource any more, or its token's ServiceAccount was recreated with a new UID), `revalidate_failed` (its token was rejected on two revalidation passes with no successful review in between, every `--xds-token-review-revalidate`, default 2m), `resubscribe` (the operator reset it so the proxy subscribes again after it rejected a configuration), `other` (the peer closed it or the handler returned, including on a refusal counted in `coraza_xds_refusals_total`, and shutdown closes)}. |
+| `coraza_xds_responses_total` | counter | none | 1 per replica | ECDS discovery responses handed to a stream for sending, counted before the write, so a failed write is counted too. |
+| `coraza_xds_acks_total` | counter | none | 1 per replica | Responses the proxy acknowledged. |
+| `coraza_xds_nacks_total` | counter | `reason` | 2 per replica | Responses the proxy rejected. `reason` ∈ {`rejected` (a new rejection of the last response sent; the operator resets the stream after a back-off), `ignored` (a stale rejection of an earlier response, or a repeat while a retry waits)}. Created on first use. |
+| `coraza_xds_auth_successes_total` | counter | none | 1 per replica | Streams authenticated and admitted. |
+| `coraza_xds_auth_failures_total` | counter | `result` | 2 per replica | `result` ∈ {`error` (missing or malformed bearer token, a rejected token or a failed TokenReview, including on revalidation), `unauthorized` (an authenticated identity no Engine authorizes for the resource it asked for, at subscription or on revalidation, or a token whose ServiceAccount was recreated with a new UID, on revalidation)}. Created on first use. |
+| `coraza_xds_auth_throttled_total` | counter | none | 1 per replica | Authentication attempts refused by the per-peer-IP failure budget (`--xds-auth-failure-rate`, `--xds-auth-failure-burst`). |
+| `coraza_xds_token_review_duration_seconds` | histogram | `result` | 2 × 13 per replica | Each TokenReview API attempt, retries included, at stream admission and on revalidation. `result` ∈ {`success` (the API server answered, whether or not it authenticated the token), `error` (failed, timed out or panicked)}; both exported from start. Buckets 5ms to 5s: 10 buckets + `+Inf` + sum + count. |
 | `coraza_xds_refusals_total` | counter | `reason` | 9 per replica | ECDS requests and streams the listener refused or reset. `reason` ∈ {`method` (a gRPC method other than the ECDS stream), `request_size` (a request above `--xds-max-request-bytes`), `slow_request` (a request that did not arrive in time), `write_timeout` (a client that stopped reading, including WASM asset downloads), `invalid_request` (a discovery request no Envoy sends: another type URL, a malformed or missing subscription, or an oversized field), `response_budget` (one Gateway pod, or one ServiceAccount without pod-bound tokens, asking for full configurations faster than about one per second after a burst of 16), `connection_evicted` (a connection without an admitted ECDS stream closed to make room for a newer one, over `--xds-max-connections-per-source` or the global share), `unauthorized` (a stream whose ServiceAccount no Engine authorizes), `authentication_queue` (a stream that waited longer than the 5s TokenReview timeout for an authentication slot and a review permit)}. Streams over `--xds-max-streams`, the per-pod cap, the per-ServiceAccount cap or the per-namespace cap are counted in `coraza_xds_stream_limit_rejections_total`. |
+| `coraza_xds_publication_lag_seconds` | gauge | none | 1 per replica | Seconds since this replica first saw an accepted configuration it could not reproduce; 0 when every one is published. Computed at scrape time, so a stuck Engine keeps aging. It also grows on every replica while an edited RuleSource or RuleData waits for, or was refused, a new acceptance, while serving stays correct. |
+| `coraza_xds_hash_mismatch_total` | counter | none | 1 per replica | Reconstructions whose locally rendered artifact did not match the Engine's accepted record (rule content, rendering schema, WASM binary URL or digest, failure policy); the replica keeps its previous snapshot. It counts each RuleSource or RuleData edit until the leader accepts it, and version skew between replicas during an upgrade. Unavailable inputs, a replaced RuleSet and limit violations are not counted. |
+| `coraza_xds_cold_reconstruction_failures_total` | counter | none | 1 per replica | Accepted configurations a restarted or new replica could not reconstruct within its 2m readiness deadline; one per configuration, at the deadline. |
+| `coraza_xds_snapshot_version_info` | gauge=1 | `namespace`, `engine` | 1 per published Engine per replica | Info pattern; removed when the Engine has no accepted configuration or is deleted. |
+| `coraza_wasm_asset_requests_total` | counter | `code` | at most 7 per replica | WASM module requests by HTTP status: `200`, `206`, `304`, `404`, `405`, `412` or `416` (`http.ServeContent` plus the handler's own `404` and `405`). |
+| `coraza_bundled_manifest_verified` | gauge | none | 1 per replica | `1` when every bundled WASM manifest entry exists and matches its digest; `0` fails the `xds-assets` readiness check. |
+| `coraza_xds_serving_cert_not_after_seconds` | gauge | none | 1 per replica | See [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}}). |
+| `coraza_xds_ca_not_after_seconds` | gauge | none | 1 per replica | See [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}}). |
+| `coraza_xds_serving_cert_verified` | gauge | none | 1 per replica | See [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}}). |
+
+Per replica, the serving plane exports 67 series that do not grow with the cluster (16 unlabelled
+series, 2 + 2 + 9 + 5 + 7 labelled children, and 26 histogram series), plus 1
+`coraza_xds_snapshot_version_info` series per published Engine.
 
 ### Controller-Runtime Built-ins (not `coraza_` prefixed)
 
@@ -78,6 +88,9 @@ for the full list.
 
 ## Worked Example: 50-engine cluster
 
+Three operator replicas. The Engine, RuleSet and RuleSource controllers run only on the
+leader, so their lines count once; every replica serves ECDS, so the xDS line counts three times.
+
 ```
 50 Engines × (1 info + 4 conditions)                              =  250 Engine series
 50 Engines grouped in 5 namespaces: 5 namespace aggregates         =    5 series
@@ -88,11 +101,13 @@ for the full list.
 50 referenced RuleData × (1 info + 1 condition)                    =  100 RuleData series
 50 RuleData in 5 namespaces: 5 namespace aggregates                =    5 series
 Validation counters: 5 ns × (3 rulesource + 2 ruleset outcomes)    =   25 series
-Validation histograms: 5 ns × (2×13 rulesource + 2×13 ruleset + 10 cache) =  310 series
-Cache server: ~99 series (incl. auth failures counter)
-                                                                   ─────────────────
-Total coraza_* operator series:                                   ~1704
+Validation histograms: 5 ns × (2×13 rulesource + 2×13 ruleset)    =  260 series
+xDS serving plane: 3 replicas × (67 fixed + 50 snapshot info)      =  351 series
+                                                                     ─────────────────
+Total coraza_* operator series:                                   ~1906
 ```
+
+With the default single replica the xDS line is 117 series and the total about 1,672.
 
 Well within the 5,000 series budget.
 
@@ -123,30 +138,30 @@ Use error type or reason codes, never free-form error strings. Free-form strings
 effectively unbounded cardinality (every unique message is a new series) and are
 difficult to query reliably.
 
-## Data-Plane Metrics (coraza_waf_* - WAF driver / collector)
+## Data-Plane Metrics
 
-Data-plane contract metrics are **not** scraped from the operator. Prefer a
-platform-owned OpenTelemetry Collector that materializes them from Istio
-OpenTelemetry access logs (`wasm.io.coraza.waf.*` filter-state attributes).
-Envoy `/stats/prometheus` (and legacy `waf_filter_*`) may be used transitionally.
+Data-plane `coraza_waf_*` metrics are **not** scraped from the operator or from
+the Gateway's Envoy stats. An OpenTelemetry collector builds them from the WAF
+access logs that Gateways send for Engines with observability enabled; see
+[Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}}).
+That collector exports 2 metrics, `coraza_waf_requests_total` and
+`coraza_waf_blocked_requests_total`, and no per-`rule_id` metric: bounding that
+label's cardinality needs a top-N or allow-list the collector pipeline cannot
+express.
 
-For names, labels, and cardinality constraints (including the top-N rule limit),
-see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md).
-
-The baseline collector path does not materialize a per-`rule_id` metric:
-bounding that label's cardinality safely needs a top-N / allow-list the initial
-OpenTelemetry Collector pipeline cannot express. Get per-rule metrics (bounded
-per the top-N contract above) from the WASM driver's structured logs instead.
+The full set of names, labels and cardinality limits that a driver must meet,
+including the top-N rule limit, is in the
+[driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md).
 
 **Key differences from operator metrics:**
 
 | Property | Operator metrics | Data-plane metrics |
 |----------|------------------|--------------------|
-| Source | operator `/metrics` on `:8443` | central ALS -> collector export for baseline metrics; structured logs for per-rule metrics |
-| Scrape target | ServiceMonitor on operator pod | Service/PodMonitor on the platform collector |
-| Per-rule detail | No - operator never sees rule decisions | Not from central ALS; structured logs can provide it, bounded by the top-N limit |
-| Worst-case (10-engine cluster) | ~585 series | ~7,000 series |
-| Label path | CRD labels / controller | Required: `engine`/`namespace`/`driver_type` (see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md)); `gateway` optional |
+| Source | operator `/metrics` on `:8443` | OpenTelemetry collector, built from Gateway WAF access logs |
+| Scrape target | ServiceMonitor on operator pod | ServiceMonitor on the collector Service (port `9090`) |
+| Per-rule detail | No - operator never sees rule decisions | No - `rule_id` is not a metric label |
+| Series | ~585 for a 10-Engine cluster | Per Engine: 2 for `coraza_waf_requests_total` (`outcome` is `pass` or `block`), and 1 per `category` and `severity` pair seen for `coraza_waf_blocked_requests_total` |
+| Label path | CRD labels / controller | Required: `engine`/`namespace`/`driver_type` (see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md)) |
 
 ## ServiceMonitor label handling
 
@@ -197,18 +212,3 @@ metrics:
 
 This is useful when controller-runtime built-ins are already collected by a
 cluster-wide scrape job and you want to avoid duplication.
-
-**Example 3 - drop high-cardinality cache histogram (keep only counter + gauge):**
-
-```yaml
-metrics:
-  serviceMonitor:
-    metricRelabelings:
-      - sourceLabels: [__name__]
-        regex: 'coraza_cache_server_request_duration_seconds.*'
-        action: drop
-```
-
-The histogram generates ~84 series (6 label combinations × 14 series each: n explicit buckets + 1 `+Inf` bucket + `_count` + `_sum`). Dropping it
-reduces operator-side series by ~84 while retaining the counter for request rate
-calculations.

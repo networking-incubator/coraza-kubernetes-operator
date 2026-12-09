@@ -1,0 +1,373 @@
+# promtool unit tests for the xDS alerts in the chart PrometheusRule.
+# hack/test-helm-manifests.sh renders the rules to prometheusrule.yaml next to
+# a copy of this file and runs: promtool test rules prometheusrule_test.yaml
+# time() is 0 at the start of each test, so certificate expiry values are
+# seconds from then.
+rule_files:
+  - prometheusrule.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ── Certificates ──────────────────────────────────────────────────────────
+  - name: certificate expires in 20 days
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_serving_cert_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '1728000x150'
+      - series: 'coraza_xds_ca_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x150'
+      - series: 'coraza_xds_serving_cert_verified{namespace="coraza-system",pod="op-0"}'
+        values: '1x150'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CorazaXDSCertificateExpiringSoon
+      - eval_time: 2h
+        alertname: CorazaXDSCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS certificate expires soon'
+              description: 'An xDS serving certificate or CA of pod op-0 expires in 19d 22h 0m 0s. Rotate it before Gateways stop trusting the operator.'
+      - eval_time: 2h
+        alertname: CorazaXDSCertificateExpired
+      - eval_time: 2h
+        alertname: CorazaXDSServingCertificateUnverified
+
+  - name: valid certificates raise no certificate alert
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_serving_cert_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x150'
+      - series: 'coraza_xds_ca_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x150'
+      - series: 'coraza_xds_serving_cert_verified{namespace="coraza-system",pod="op-0"}'
+        values: '1x150'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: CorazaXDSCertificateExpiringSoon
+      - eval_time: 2h
+        alertname: CorazaXDSCertificateExpired
+      - eval_time: 2h
+        alertname: CorazaXDSServingCertificateUnverified
+
+  - name: serving certificate expired
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_serving_cert_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '600x90'
+      - series: 'coraza_xds_ca_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x90'
+      - series: 'coraza_xds_serving_cert_verified{namespace="coraza-system",pod="op-0"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CorazaXDSCertificateExpired
+      - eval_time: 20m
+        alertname: CorazaXDSCertificateExpired
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS certificate has expired'
+              description: 'An xDS serving certificate or CA of pod op-0 has expired. Gateways cannot receive WAF configuration until it is rotated. If the CA on disk was already rotated, restart the operator Deployment to reload it: the operator caches the CA it first reads.'
+      - eval_time: 20m
+        alertname: CorazaXDSCertificateExpiringSoon
+      # Past "for" of the expiring alert: an expired certificate is left to
+      # CorazaXDSCertificateExpired.
+      - eval_time: 70m
+        alertname: CorazaXDSCertificateExpiringSoon
+
+  - name: unverified serving certificate with valid certificates
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_serving_cert_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x30'
+      - series: 'coraza_xds_ca_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x30'
+      - series: 'coraza_xds_serving_cert_verified{namespace="coraza-system",pod="op-0"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CorazaXDSServingCertificateUnverified
+      - eval_time: 10m
+        alertname: CorazaXDSServingCertificateUnverified
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS CA no longer verifies the serving certificate'
+              description: 'The xDS CA bundle cached by pod op-0 no longer verifies its serving certificate, so Gateways that trust that CA reject it. Restart the operator Deployment to reload the CA on all replicas, for example after the certificate was reissued under a new CA.'
+      - eval_time: 10m
+        alertname: CorazaXDSCertificateExpired
+
+  - name: unverified because the cached CA expired fires only CorazaXDSCertificateExpired
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_serving_cert_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '10000000000x30'
+      - series: 'coraza_xds_ca_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '600x30'
+      - series: 'coraza_xds_serving_cert_verified{namespace="coraza-system",pod="op-0"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CorazaXDSCertificateExpired
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS certificate has expired'
+              description: 'An xDS serving certificate or CA of pod op-0 has expired. Gateways cannot receive WAF configuration until it is rotated. If the CA on disk was already rotated, restart the operator Deployment to reload it: the operator caches the CA it first reads.'
+      - eval_time: 20m
+        alertname: CorazaXDSServingCertificateUnverified
+      - eval_time: 20m
+        alertname: CorazaXDSCertificateExpiringSoon
+
+  - name: certificates not loaded yet raise no certificate alert
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_serving_cert_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '0x150'
+      - series: 'coraza_xds_ca_not_after_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '0x150'
+      - series: 'coraza_xds_serving_cert_verified{namespace="coraza-system",pod="op-0"}'
+        values: '0x150'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: CorazaXDSServingCertificateUnverified
+      - eval_time: 2h
+        alertname: CorazaXDSCertificateExpired
+      - eval_time: 2h
+        alertname: CorazaXDSCertificateExpiringSoon
+
+  # ── Streams ───────────────────────────────────────────────────────────────
+  - name: stream saturation
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_streams_admitted{namespace="coraza-system",pod="op-0"}'
+        values: '450x30'
+      - series: 'coraza_xds_max_streams{namespace="coraza-system",pod="op-0"}'
+        values: '512x30'
+      - series: 'coraza_xds_streams_admitted{namespace="coraza-system",pod="op-1"}'
+        values: '100x30'
+      - series: 'coraza_xds_max_streams{namespace="coraza-system",pod="op-1"}'
+        values: '512x30'
+      # Defensive: the manager never exports a zero limit, but one must not
+      # divide to +Inf.
+      - series: 'coraza_xds_streams_admitted{namespace="coraza-system",pod="op-2"}'
+        values: '5x30'
+      - series: 'coraza_xds_max_streams{namespace="coraza-system",pod="op-2"}'
+        values: '0x30'
+    alert_rule_test:
+      # Pending: "for" has not elapsed.
+      - eval_time: 5m
+        alertname: CorazaXDSStreamSaturation
+      - eval_time: 15m
+        alertname: CorazaXDSStreamSaturation
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS stream limit is nearly reached'
+              description: 'Pod op-0 has admitted 87.89% of its ECDS stream limit. Past the limit, new Gateway streams are refused and counted in coraza_xds_stream_limit_rejections_total, and a refused Gateway pod gets no new WAF configuration until a retry is admitted. Scale out the operator (Helm value replicas), or raise the manager flag --xds-max-streams, which is not a Helm value.'
+
+  - name: stream limit rejections
+    interval: 1m
+    input_series:
+      # Refusals every minute.
+      - series: 'coraza_xds_stream_limit_rejections_total{namespace="coraza-system",pod="op-0"}'
+        values: '0+1x40'
+      # A 3-minute burst during a scale-up.
+      - series: 'coraza_xds_stream_limit_rejections_total{namespace="coraza-system",pod="op-1"}'
+        values: '0 1 2 3 3x40'
+    alert_rule_test:
+      # Pending: "for" has not elapsed for the sustained refusals.
+      - eval_time: 10m
+        alertname: CorazaXDSStreamLimitRejections
+      # Inside the window where a 10m increase held for 10m fired on the burst.
+      - eval_time: 11m
+        alertname: CorazaXDSStreamLimitRejections
+      - eval_time: 12m
+        alertname: CorazaXDSStreamLimitRejections
+      - eval_time: 20m
+        alertname: CorazaXDSStreamLimitRejections
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS keeps refusing ECDS streams over a concurrency limit'
+              description: 'Pod op-0 has refused ECDS streams over a concurrency limit in every 5-minute window for 15 minutes. A refused Gateway pod retries and gets no new WAF configuration until it is admitted. If coraza_xds_streams_admitted is near coraza_xds_max_streams, scale out the operator (Helm value replicas) or raise the manager flag --xds-max-streams, which is not a Helm value; otherwise a Gateway pod, ServiceAccount or namespace is over its own cap. Gateway pods that are not Running, or not owned by a ReplicaSet or Deployment, do not raise the ServiceAccount and namespace caps.'
+
+  # ── ACK/NACK ──────────────────────────────────────────────────────────────
+  - name: most configuration rejected
+    interval: 1m
+    input_series:
+      # Every response rejected.
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-0"}'
+        values: '0+2x40'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-0",reason="rejected"}'
+        values: '0+2x40'
+      # A new Gateway pod rejects every response for 8 minutes, then accepts:
+      # the ratio stays above 0.5 for about 12 minutes, less than "for".
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-1"}'
+        values: '0+1x40'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-1",reason="rejected"}'
+        values: '0+1x8 8x32'
+      # A low ratio of rejections, and many ignored (stale) NACKs.
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-2"}'
+        values: '0+10x40'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-2",reason="rejected"}'
+        values: '0+2x40'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-2",reason="ignored"}'
+        values: '0+20x40'
+      # NACKs with no responses in the window must not divide to +Inf.
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-3"}'
+        values: '5x40'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-3",reason="rejected"}'
+        values: '0+1x40'
+    promql_expr_test:
+      # The new pod's burst does cross the threshold.
+      - expr: >-
+          sum by (pod) (rate(coraza_xds_nacks_total{pod="op-1",reason="rejected"}[10m]))
+          / sum by (pod) (rate(coraza_xds_responses_total{pod="op-1"}[10m]))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{pod="op-1"}'
+            value: 1
+      - expr: >-
+          sum by (pod) (rate(coraza_xds_nacks_total{pod="op-1",reason="rejected"}[10m]))
+          / sum by (pod) (rate(coraza_xds_responses_total{pod="op-1"}[10m])) > 0.5
+        eval_time: 11m
+        exp_samples:
+          - labels: '{pod="op-1"}'
+            value: 0.6666666666666667
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CorazaXDSConfigurationRejected
+      - eval_time: 12m
+        alertname: CorazaXDSConfigurationRejected
+      - eval_time: 14m
+        alertname: CorazaXDSConfigurationRejected
+      - eval_time: 30m
+        alertname: CorazaXDSConfigurationRejected
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Gateways reject most Coraza ECDS configuration'
+              description: 'Gateways connected to pod op-0 rejected 100% of the ECDS responses sent over the last 10 minutes. A rejecting proxy keeps its last accepted WAF configuration, and a new Gateway pod has none. The operator logs "resubscribing proxy after rejected configuration" with the resource and proxy, and the Gateway proxy logs why it rejected it. Check WASM module fetches (coraza_wasm_asset_requests_total by code) and the xDS certificate alerts.'
+
+  - name: configuration rejections stop after an accepted retry
+    interval: 1m
+    input_series:
+      # Rejections for 10 minutes, then one accepted response and no more:
+      # the 10m ratio stays above 0.5 until about 18m, past "for".
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-0"}'
+        values: '0+2x10 21x20'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-0",reason="rejected"}'
+        values: '0+2x10 20x20'
+    promql_expr_test:
+      # The resolved burst still holds the ratio up.
+      - expr: >-
+          sum by (pod) (rate(coraza_xds_nacks_total{reason="rejected"}[10m]))
+          / sum by (pod) (rate(coraza_xds_responses_total[10m])) > bool 0.5
+        eval_time: 17m
+        exp_samples:
+          - labels: '{pod="op-0"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: CorazaXDSConfigurationRejected
+      - eval_time: 18m
+        alertname: CorazaXDSConfigurationRejected
+
+  - name: sustained configuration rejections
+    interval: 1m
+    input_series:
+      # One stuck Gateway (2 rejections a minute) among about 100 healthy
+      # streams: a ratio near 0.01.
+      - series: 'coraza_xds_responses_total{namespace="coraza-system",pod="op-0"}'
+        values: '0+200x70'
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-0",reason="rejected"}'
+        values: '0+2x70'
+      # One new Gateway pod.
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-1",reason="rejected"}'
+        values: '0 1 2 3 3x67'
+      # A new Gateway pod every 15 minutes: each burst leaves the 10m window
+      # before the next, so "for" restarts each time.
+      - series: 'coraza_xds_nacks_total{namespace="coraza-system",pod="op-2",reason="rejected"}'
+        values: '0 1x14 2x14 3x14 4x14 5x9'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CorazaXDSConfigurationRejectedSustained
+      - eval_time: 40m
+        alertname: CorazaXDSConfigurationRejectedSustained
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'A Gateway keeps rejecting Coraza ECDS configuration'
+              description: 'Gateways connected to pod op-0 have rejected ECDS configuration in every 10-minute window for 30 minutes. This is counted per operator replica, not per Engine (per-Engine attribution is tracked in issue #633), so it can also fire in a fleet with constant Gateway pod churn, where every new pod rejects until it has cached the WASM module. The operator logs "resubscribing proxy after rejected configuration" with the resource and proxy; a proxy that appears again and again is stuck, and its logs say why it rejects.'
+      - eval_time: 70m
+        alertname: CorazaXDSConfigurationRejectedSustained
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'A Gateway keeps rejecting Coraza ECDS configuration'
+              description: 'Gateways connected to pod op-0 have rejected ECDS configuration in every 10-minute window for 30 minutes. This is counted per operator replica, not per Engine (per-Engine attribution is tracked in issue #633), so it can also fire in a fleet with constant Gateway pod churn, where every new pod rejects until it has cached the WASM module. The operator logs "resubscribing proxy after rejected configuration" with the resource and proxy; a proxy that appears again and again is stuck, and its logs say why it rejects.'
+      # The ratio alert misses the stuck Gateway.
+      - eval_time: 40m
+        alertname: CorazaXDSConfigurationRejected
+
+  # ── Publication ───────────────────────────────────────────────────────────
+  - name: publication lagging
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_publication_lag_seconds{namespace="coraza-system",pod="op-0"}'
+        values: '0+60x30'
+      # Lag cleared by the next publish.
+      - series: 'coraza_xds_publication_lag_seconds{namespace="coraza-system",pod="op-1"}'
+        values: '0+60x6 0x30'
+    alert_rule_test:
+      # Pending: above 300 since 6m, "for" has not elapsed.
+      - eval_time: 8m
+        alertname: CorazaXDSPublicationLagging
+      - eval_time: 15m
+        alertname: CorazaXDSPublicationLagging
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS publication is lagging'
+              description: 'Pod op-0 has not reproduced an Engine''s accepted configuration for 15m 0s. It keeps serving the snapshot it last published, or none after a restart. Check RuleSet Ready first (CorazaRuleSetNotReady): an edited RuleSource or RuleData that the RuleSet refused, or that waits for acceptance, raises this lag on every replica while they keep serving the accepted configuration correctly; fix or revert the edit. Otherwise set logging.level=debug to see the "Publication:" reason, for example replicas on different operator versions during an upgrade.'
+
+  - name: cold reconstruction failed
+    interval: 1m
+    input_series:
+      - series: 'coraza_xds_cold_reconstruction_failures_total{namespace="coraza-system",pod="op-0"}'
+        values: '0 0 1x40'
+      - series: 'coraza_xds_cold_reconstruction_failures_total{namespace="coraza-system",pod="op-1"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CorazaXDSColdReconstructionFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza xDS could not rebuild accepted configuration at startup'
+              description: 'Restarted or new pod op-0 could not reconstruct accepted Engine configuration within 2 minutes of starting and serves none for those Engines, so Gateways connected to it get no WAF rules for them. The operator logs "accepted configuration was not reconstructed within the readiness deadline" with the Engine and reason; check that the RuleSet, RuleSources and RuleData it accepted still exist.'
+      # Resolves once the failure leaves the window.
+      - eval_time: 30m
+        alertname: CorazaXDSColdReconstructionFailed
+
+  # ── Assets ────────────────────────────────────────────────────────────────
+  - name: bundled WASM manifest unverified
+    interval: 1m
+    input_series:
+      - series: 'coraza_bundled_manifest_verified{namespace="coraza-system",pod="op-0"}'
+        values: '0x10'
+      - series: 'coraza_bundled_manifest_verified{namespace="coraza-system",pod="op-1"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CorazaWASMManifestUnverified
+      - eval_time: 6m
+        alertname: CorazaWASMManifestUnverified
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: coraza-system, pod: op-0}
+            exp_annotations:
+              summary: 'Coraza bundled WASM module failed verification'
+              description: 'Pod op-0 could not verify its bundled WASM module against the manifest digest, so it is not Ready and serves no WAF configuration. The operator logs "Bundled WASM manifest could not be verified"; deploy an intact operator image.'

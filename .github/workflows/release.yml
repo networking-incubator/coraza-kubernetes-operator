@@ -93,21 +93,23 @@ jobs:
       - name: set up docker buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # The image embeds the reviewed coraza-rs envoy-coraza module, built from
-      # the commit pinned in the Makefile (CORAZA_RS_VERSION). The release
-      # build does not embed CRS (WASM_CRS=0). The build links the WASI stubs so
-      # the artifact loads on Envoy <1.40 (Istio 1.31).
+      # The image embeds the published, digest-pinned non-CRS envoy-coraza
+      # module. Pre-copy verification checks digest/tag pins and rejects the
+      # dev fixture; it does not attest the upstream asset's build provenance.
       # The operator serves the module from its own /wasm/<digest>.wasm route;
       # Envoy rejects redirecting asset URLs, so never point an Engine url at a
       # GitHub release asset.
-      - name: build and bundle envoy-coraza module
+      - name: download and verify published envoy-coraza module
         run: |
           set -eu
           mkdir -p dist/wasm
-          make wasm.plugin WASM_MODULE_OUT=dist/wasm/plugin.wasm WASM_CRS=0
-          make wasm.bundle WASM_MODULE=dist/wasm/plugin.wasm WASM_CRS=0
-          make wasm.verify
+          make wasm.release WASM_CRS=0
+          make wasm.verify WASM_CRS=0 WASM_VERIFY_RELEASE=1
+          cp internal/assets/plugin.wasm dist/wasm/
           cp internal/assets/plugin.manifest.yaml dist/wasm/
+          # Keep release assets byte-identical to the verified embedded bundle.
+          cmp internal/assets/plugin.wasm dist/wasm/plugin.wasm
+          cmp internal/assets/plugin.manifest.yaml dist/wasm/plugin.manifest.yaml
           (cd dist/wasm && sha256sum plugin.wasm > plugin.wasm.sha256)
 
       - name: upload wasm artifacts
@@ -128,6 +130,7 @@ jobs:
           registry: ${{ env.QUAY_REGISTRY }}
           username: ${{ vars.QUAY_USERNAME }}
           password: ${{ secrets.QUAY_ROBOT_TOKEN }}
+
       - name: build and push image
         id: push-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -137,7 +140,7 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
             ${{ env.QUAY_REGISTRY }}/${{ env.QUAY_IMAGE_NAME }}:${{ github.ref_name }}
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
 
   build-push-bundle:
     name: build and push bundle image
@@ -223,6 +226,10 @@ jobs:
       - name: install python dependencies
         run: pip install -r hack/requirements.txt
 
+      # The catalog's final stage runs opm, so arm64 is built under emulation.
+      - name: set up qemu
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
       - name: set up docker buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -239,7 +246,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
 
       - name: build and push catalog image
-        run: make catalog.build catalog.push
+        run: make catalog.publish
         env:
           VERSION: ${{ github.ref_name }}
 

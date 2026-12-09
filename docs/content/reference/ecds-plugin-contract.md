@@ -62,8 +62,8 @@ Decoded, the document is:
 
 Rules for both sides:
 
-- No token, token path, polling interval, HTTP rule-server address, TLS material, or
-  per-pod identifier appears in the payload.
+- The payload carries the WAF configuration. Gateway authentication is handled separately
+  on the ECDS stream; credentials and private TLS material are not part of the payload.
 - `envoy-coraza` validates and compiles the configuration in `on_configure`. A
   configuration that fails to parse or compile is rejected; the proxy keeps its
   previous configuration, or its bootstrap policy. The operator republishes NACKed
@@ -83,12 +83,21 @@ Rules for both sides:
   acceptance, not proxy acknowledgement. Check the Gateway
   Envoy logs for NACK/configuration errors and the operator log for
   `ECDS configuration accepted by proxy`.
-- `SecRequestBodyAccess On` needs an explicit `SecRequestBodyLimit` at or below
-  16 MiB: the engine default (128 MiB) exceeds the WASM ceiling and the plugin
-  refuses the configuration. CKO rejects a visible `SecRequestBodyLimit` above the
-  cap, but cannot see directives inside `crs/` includes, so set the limit in your
-  own rule text. If `SecRequestBodyInMemoryLimit` is set, it must be `0` or at
-  least the request limit, or the body would spill to a file.
+- The plugin sets `SecRequestBodyAccess On` and `SecRequestBodyLimit 16777216`
+  (16 MiB, the WASM ceiling) on the parser before it reads the policy's own
+  directives, so a policy without either directive inspects request bodies up
+  to 16 MiB. While request body access is on, the effective `SecRequestBodyLimit`
+  must be above `0` and at most 16 MiB, or the plugin refuses the configuration.
+  With `SecRequestBodyAccess Off` the plugin skips that check, but the core still
+  refuses a limit of `0` or less or above 1 GiB. A non-zero
+  `SecRequestBodyInMemoryLimit` must equal the effective `SecRequestBodyLimit`,
+  with body access on or off: the plugin refuses a lower value, because the body
+  would spill to a file, and the core refuses a higher one. Coraza, which CKO
+  compiles the rules with, also refuses an explicit `0`, so leave the directive
+  out to keep the default. CKO rejects every visible `SecRequestBodyLimit` and
+  `SecRequestBodyInMemoryLimit` outside (0, 16 MiB] whatever
+  `SecRequestBodyAccess` says, and a `SecRequestBodyInMemoryLimit` that differs
+  from the effective limit. It cannot see directives inside `crs/` includes.
 - An explicitly allowed empty ruleset is an intentional no-op WAF, not a missing
   configuration.
 - Release artifacts: raw `plugin.wasm`, `plugin.wasm.sha256` (standard
@@ -106,10 +115,10 @@ references before an Engine accepts the configuration:
   CRS-enabled build (`make wasm.crs`, or the published artifact `make demo` downloads). The release bundle does
   not embed CRS. In a CRS-enabled module, `Include crs/crs-setup.conf`,
   `Include crs/rules/*.conf`, and a literal `crs/rules/<file>.conf` are accepted.
-  The previous Go plugin's `@` aliases (`@recommended-conf`, `@demo-conf`,
-  `@ftw-conf`, `@crs-setup-conf`, `@owasp_crs/...`) are **not** resolved by
-  `envoy-coraza`, and every other glob is rejected before delivery with a clear
-  error. You can also use `kubectl coraza generate coreruleset` to turn a
+  CKO rejects `@` aliases and every other glob before delivery. The pinned
+  `envoy-coraza` module does bundle `@recommended-conf`, but CKO does not accept
+  the alias. Use the [recommended `base-rules` manifest]({{< relref "/howto/creating-firewall-rules#start-with-the-recommended-configuration" >}})
+  instead. You can also use `kubectl coraza generate coreruleset` to turn a
   CoreRuleSet checkout into one RuleSource per file plus a RuleData object for the
   `.data` files; the generated RuleSet concatenates the files and needs no
   includes.
@@ -178,8 +187,15 @@ references before an Engine accepts the configuration:
   `Include` guard, the body-limit checks and these checks run on every reconcile,
   also for content the RuleSet already accepted; the Coraza compile runs when the
   merged content, the generation or readiness changes. Accepted content that fails
-  these checks reports `InvalidRuleSet` and keeps its accepted record, so the Engine
-  keeps its accepted configuration.
+  these checks or the in-memory limit mismatch check reports `InvalidRuleSet`
+  and keeps its accepted record, so the Engine keeps its accepted configuration.
+  That covers a `SecRequestBodyInMemoryLimit` in range that differs from the
+  effective `SecRequestBodyLimit`; an out-of-range value, such as an explicit
+  `0`, a non-integer, or one above 16 MiB, is rejected earlier, by the guard's
+  per-line range check, before parity checking. Content that fails the directive
+  and `Include` guard (including that range check) or the assembled
+  `SecRequestBodyLimit` check reports `RejectedContent` instead, and the Engine
+  clears its accepted configuration.
 - The previous Go plugin's `@owasp_crs` aliases are gone. A CRS-enabled build
   exposes the tree under coraza-rs's native `crs/` namespace (pinned CRS release,
   recorded in the manifest); the release bundle does not. Rules that used
@@ -197,15 +213,19 @@ Known trades of this contract:
 ## Cold start
 
 A proxy caches the module by `sha256` and fetches it only when it first applies a
-configuration. A proxy whose cache is empty rejects that first push and never asks for the
-resource again on its own, so the operator ends the stream with a retryable `Unavailable`
-and republishes a versioned retry. Each resolvable NACK is retried without an attempt or
-time limit; exponential backoff starts at 2 seconds and is capped at 30 seconds. Envoy
-resubscribes after the fetch has finished, applies the same configuration, and acknowledges
-it; the module is not sent again after that. A proxy that keeps rejecting retains its
-previous working configuration, or its bootstrap policy if it never had one. With a
-fail-open bootstrap it may allow traffic without WAF; with fail-closed it denies. Persistent
-NACKs can be diagnosed from the operator retry logs and Gateway Envoy logs.
+configuration. A proxy whose cache is empty rejects that first push, starts the fetch, and
+never asks for the resource again on its own. Envoy also accepts, without building it, a
+configuration whose bytes are those it last received, so the operator never sends a proxy
+the bytes it rejected: it gives them a new tag (see [Versions and hashes](#versions-and-hashes)),
+ends the stream with a retryable `Unavailable`, and sends the configuration again under the
+new tag when the proxy resubscribes, after the fetch has finished. Each resolvable NACK is
+retried without an attempt or time limit. The delay is the proxy's own: it starts at 2
+seconds, doubles with each rejection in a row of the same content, is capped at 30 seconds,
+and ends at the proxy's next acknowledgement. New content ends the delay at once and starts
+it again from 2 seconds. A proxy that keeps rejecting retains its previous working
+configuration, or its bootstrap policy if it never had one. With a fail-open bootstrap it
+may allow traffic without WAF; with fail-closed it denies. Persistent NACKs can be diagnosed
+from the operator retry logs and Gateway Envoy logs.
 
 ## Revocation
 
@@ -254,10 +274,50 @@ scoped to one resource per stream. Delta and ADS are out of scope.
 
 - Resource identity includes the Engine UID, so a recreated Engine never reuses a
   deleted Engine's cached configuration.
-- The accepted ECDS `version_info` is the engine-version hash, not the hash of the
-  rendered resource: `sha256:<64 lowercase hexadecimal characters>`. A NACK retry is
-  scoped to the rejecting proxy: its version becomes `sha256:<hash>.retry<N>`, and the
-  same suffix is appended to its WASM `vm_id` without changing the Engine's accepted hash.
+- The content version of an Engine is the engine-version hash, not the hash of the
+  rendered resource: `sha256:<64 lowercase hexadecimal characters>`. What a proxy is sent
+  carries a tag after it. The ECDS `version_info` is `sha256:<hash>.<epoch>-<generation>`,
+  and the WASM `vm_id` is the rendered `vm_id` with `.<epoch>-<generation>` appended. The
+  epoch is 16 lowercase hexadecimal characters chosen at random when an operator process
+  starts, and the generation is a decimal counter per Engine that starts at 0, so no two
+  processes send the same tag. The tag is never part of a content hash, the accepted
+  configuration, a status field or a readiness check, and the plugin configuration bytes never
+  carry it; `envoy-coraza` reads only those bytes, so it never sees the tag.
+- Envoy builds a filter only from bytes that differ from the bytes it last received, and
+  accepts identical bytes without building them. A rejected configuration is therefore
+  retried under another tag, never resent. The operator records, for each proxy, the tag it
+  sent last, whether the proxy acknowledged it, and how many times in a row the proxy has
+  rejected a configuration. It moves the Engine to the next generation when a proxy rejects
+  the current tag, or would be sent a tag it did not acknowledge, whether or not the
+  rejection reached it. The records are bounded (four per admitted stream) and only a response
+  writes one, so a stream that sends rejections alone fills none. Losing a record restarts
+  that proxy's back-off, and when the record held the Engine's current tag unacknowledged,
+  the Engine moves to its next generation.
+- A proxy that connects again reports the version it last accepted. When that is a tag of
+  the Engine's current content, from any process, the operator answers the first request of
+  the stream with those bytes again. That is one full response, which counts against the
+  response budget, and Envoy skips building bytes it already built, so a Gateway that moves
+  to another replica, or finds the operator restarted, keeps its filter, however many tags
+  the Engine's Gateways hold. Any other version is sent the current tag
+  of the process it connects to: a version not written in the form above (including the
+  bare hashes and `.retry<N>` versions of earlier releases), a version of other content,
+  and a generation this process has not reached.
+- A tag another process minted carries only the content the proxy reported. When the
+  operator publishes new content, the proxies that hold such a tag are sent it under the
+  operator's own current tag, because the process that minted the tag may send the same tag
+  with the same bytes: a proxy that rejected them here would be sent them there again, and
+  Envoy accepts bytes it already received without building them. A proxy that reports such a
+  tag after the new content was published is replayed exactly the bytes it reports, not moved
+  to the operator's own tag with the proxies that held the tag before: Gateways that move
+  between replicas while the content is published build their filter once for each content,
+  also when the content returns to an earlier version, as long as they were not sent other
+  content in between. A Gateway that last received other bytes (for example, it rejected
+  newer content before the Engine returned to an earlier version) builds the earlier
+  content again, because Envoy builds any bytes that differ from the last ones it received.
+- A tag is a few words. The operator holds the rendered configuration of an Engine once,
+  and produces the bytes sent under a tag when it sends them, so the tags in use cost no
+  more than the streams that hold them, and a tag is dropped with its last stream.
+  Publishing new content decodes the configuration once, whatever the number of tags.
 - `ruleSetHash = sha256(canonical(rule text + sorted filename list + raw bytes))`.
 - The Engine version hashes schema and rendering versions, Engine identity, the RuleSet
   UID and content hash, failure and empty-rules policies, observability, binary URL and

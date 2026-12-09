@@ -59,13 +59,13 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "coraza:engines_not_ready:count",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "Engines not ready",
-      "description": "Recording rule from PrometheusRule. Count of Engines where Ready != True.",
+      "description": "Recording rule from PrometheusRule. Count of Engines where Ready != True. Open Resource drill-down to find them.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -73,14 +73,29 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 6,
         "x": 0,
         "y": 4
       },
+      "links": [
+        {
+          "title": "Resource drill-down",
+          "type": "link",
+          "icon": "external link",
+          "tooltip": "",
+          "url": "/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}",
+          "tags": [],
+          "asDropdown": false,
+          "placement": "inControlsMenu",
+          "targetBlank": false,
+          "includeVars": false,
+          "keepTime": false
+        }
+      ],
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -101,7 +116,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "green"
+                "color": "text"
               },
               {
                 "value": 1,
@@ -126,13 +141,13 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "coraza:rulesets_not_ready:count",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "RuleSets not ready",
-      "description": "Recording rule from PrometheusRule.",
+      "description": "Recording rule from PrometheusRule. Count of RuleSets where Ready != True. Open Resource drill-down to find them.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -140,14 +155,29 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
+        "w": 6,
+        "x": 6,
         "y": 4
       },
+      "links": [
+        {
+          "title": "Resource drill-down",
+          "type": "link",
+          "icon": "external link",
+          "tooltip": "",
+          "url": "/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}",
+          "tags": [],
+          "asDropdown": false,
+          "placement": "inControlsMenu",
+          "targetBlank": false,
+          "includeVars": false,
+          "keepTime": false
+        }
+      ],
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -168,7 +198,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "green"
+                "color": "text"
               },
               {
                 "value": 1,
@@ -193,13 +223,13 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "coraza:rulesources_degraded:count",
-          "instant": false,
-          "range": true,
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "RuleSources degraded",
-      "description": "Recording rule from PrometheusRule. RuleSources in Degraded condition.",
+      "description": "Recording rule from PrometheusRule. RuleSources in Degraded condition. Open Resource drill-down to find them.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -207,14 +237,29 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 8,
+        "w": 6,
+        "x": 12,
         "y": 4
       },
+      "links": [
+        {
+          "title": "Resource drill-down",
+          "type": "link",
+          "icon": "external link",
+          "tooltip": "",
+          "url": "/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}",
+          "tags": [],
+          "asDropdown": false,
+          "placement": "inControlsMenu",
+          "targetBlank": false,
+          "includeVars": false,
+          "keepTime": false
+        }
+      ],
       "repeatDirection": "h",
       "options": {
         "graphMode": "none",
-        "colorMode": "background",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -235,7 +280,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "green"
+                "color": "text"
               },
               {
                 "value": 1,
@@ -278,14 +323,14 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 12,
+        "w": 6,
+        "x": 18,
         "y": 4
       },
       "repeatDirection": "h",
       "options": {
-        "graphMode": "none",
-        "colorMode": "background",
+        "graphMode": "area",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -306,7 +351,7 @@
             "steps": [
               {
                 "value": null,
-                "color": "green"
+                "color": "text"
               },
               {
                 "value": 0.01,
@@ -327,21 +372,21 @@
     },
     {
       "type": "stat",
-      "id": 7,
+      "id": 53,
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "(coraza_cache_size_bytes / coraza_cache_config_max_size_bytes) and coraza_cache_config_max_size_bytes \u003e 0",
+          "expr": "sum(coraza_xds_streams_active)",
           "instant": false,
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Cache utilization",
-      "description": "Cache size vs configured maximum.",
+      "title": "Gateway streams",
+      "description": "Registered ECDS streams across all replicas. 0 means no Gateway proxy is subscribed to WAF configuration.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -350,13 +395,76 @@
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 16,
-        "y": 4
+        "x": 0,
+        "y": 8
       },
       "repeatDirection": "h",
       "options": {
-        "graphMode": "none",
-        "colorMode": "background",
+        "graphMode": "area",
+        "colorMode": "value",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "percentChangeColorMode": "standard",
+        "orientation": ""
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "text"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "id": 54,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max(max by (namespace, pod) (coraza_xds_streams_admitted) / max by (namespace, pod) (coraza_xds_max_streams \u003e 0))",
+          "instant": false,
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Stream saturation",
+      "description": "Highest share of --xds-max-streams admitted on any replica. CorazaXDSStreamSaturation fires above 80% for 10m.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 8
+      },
+      "repeatDirection": "h",
+      "options": {
+        "graphMode": "area",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -377,14 +485,14 @@
             "steps": [
               {
                 "value": null,
-                "color": "green"
+                "color": "text"
               },
               {
-                "value": 0.7,
+                "value": 0.8,
                 "color": "yellow"
               },
               {
-                "value": 0.9,
+                "value": 0.95,
                 "color": "red"
               }
             ]
@@ -398,21 +506,21 @@
     },
     {
       "type": "stat",
-      "id": 8,
+      "id": 55,
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "coraza:cache_hit_ratio:rate5m",
+          "expr": "(sum (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum (rate(coraza_xds_responses_total[10m])) * 0) / sum (rate(coraza_xds_responses_total[10m])) and sum (rate(coraza_xds_responses_total[10m])) \u003e 0",
           "instant": false,
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Cache hit ratio",
-      "description": "Recording rule: 200s / (200s + 404s) over 5m. Shows no data when there is no cache traffic.",
+      "title": "NACK ratio",
+      "description": "Rejected NACKs per ECDS response over 10m, all replicas: the window the ECDS NACK ratio graph and CorazaXDSConfigurationRejected use. No data when nothing was sent. The alert fires when a replica stays above 50% for 15m while rejections continue (one in the last 2m), so a high value after rejections stopped does not fire it.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -421,13 +529,13 @@
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 20,
-        "y": 4
+        "x": 8,
+        "y": 8
       },
       "repeatDirection": "h",
       "options": {
-        "graphMode": "none",
-        "colorMode": "background",
+        "graphMode": "area",
+        "colorMode": "value",
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true,
@@ -448,15 +556,250 @@
             "steps": [
               {
                 "value": null,
-                "color": "red"
+                "color": "text"
               },
               {
-                "value": 0.5,
+                "value": 0.1,
                 "color": "yellow"
               },
               {
-                "value": 0.8,
-                "color": "green"
+                "value": 0.5,
+                "color": "red"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "id": 56,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "(min({__name__=~\"coraza_xds_serving_cert_not_after_seconds|coraza_xds_ca_not_after_seconds\"} \u003e 0) - time()) / 86400",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Certificate days to expiry",
+      "description": "Days until the first xDS serving certificate or CA on any replica expires. CorazaXDSCertificateExpiringSoon fires below 30.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 8
+      },
+      "repeatDirection": "h",
+      "options": {
+        "graphMode": "none",
+        "colorMode": "value",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "percentChangeColorMode": "standard",
+        "orientation": ""
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 7,
+                "color": "yellow"
+              },
+              {
+                "value": 30,
+                "color": "text"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "id": 57,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "min(coraza_bundled_manifest_verified)",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "WASM manifest verified",
+      "description": "OK when every replica verified its bundled WASM module against the manifest digest. A replica that did not is not Ready.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 8
+      },
+      "repeatDirection": "h",
+      "options": {
+        "graphMode": "none",
+        "colorMode": "value",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "percentChangeColorMode": "standard",
+        "orientation": ""
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "FAILED",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 1,
+                "color": "text"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "id": 58,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "min(coraza_xds_serving_cert_verified and coraza_xds_ca_not_after_seconds \u003e 0)",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Serving certificate verified",
+      "description": "OK when the CA bundle every replica cached verifies its serving certificate. Replicas that have not loaded both yet are left out, so no data until one has.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 8
+      },
+      "repeatDirection": "h",
+      "options": {
+        "graphMode": "none",
+        "colorMode": "value",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "percentChangeColorMode": "standard",
+        "orientation": ""
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "FAILED",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 1,
+                "color": "text"
               }
             ]
           },
@@ -470,12 +813,604 @@
     {
       "type": "row",
       "collapsed": false,
+      "title": "ECDS delivery",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "id": 41,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "id": 42,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod) (coraza_xds_streams_admitted)",
+          "instant": false,
+          "legendFormat": "{{pod}} admitted",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod) (coraza_xds_streams_active)",
+          "instant": false,
+          "legendFormat": "{{pod}} active",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod) (coraza_xds_max_streams)",
+          "instant": false,
+          "legendFormat": "{{pod}} max",
+          "range": true,
+          "refId": "C"
+        }
+      ],
+      "title": "ECDS streams",
+      "description": "Per replica: streams admitted against --xds-max-streams (including authenticated streams not yet subscribed) and registered active streams. The grey dashed line is the limit.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "repeatDirection": "h",
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "shades",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisSoftMin": 0,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ max$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#8e8e8e",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 43,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod) (rate(coraza_xds_responses_total[5m]))",
+          "instant": false,
+          "legendFormat": "{{pod}} responses",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod) (rate(coraza_xds_acks_total[5m]))",
+          "instant": false,
+          "legendFormat": "{{pod}} ACK",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod, reason) (rate(coraza_xds_nacks_total[5m]))",
+          "instant": false,
+          "legendFormat": "{{pod}} NACK {{reason}}",
+          "range": true,
+          "refId": "C"
+        }
+      ],
+      "title": "ECDS responses, ACKs and NACKs",
+      "description": "Discovery responses sent, and client acknowledgements and rejections. NACK reason=ignored is a stale or repeated rejection.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "repeatDirection": "h",
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "color": {
+            "mode": "shades",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisSoftMin": 0,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 44,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "(sum by (pod) (rate(coraza_xds_nacks_total{reason=\"rejected\"}[10m])) or sum by (pod) (rate(coraza_xds_responses_total[10m])) * 0) / sum by (pod) (rate(coraza_xds_responses_total[10m])) and sum by (pod) (rate(coraza_xds_responses_total[10m])) \u003e 0",
+          "instant": false,
+          "legendFormat": "{{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "ECDS NACK ratio (10m)",
+      "description": "Rejected NACKs per response sent over 10m. The dashed line is the 50% ratio threshold of CorazaXDSConfigurationRejected, which also needs a rejection in the last 2m and holds for 15m, so a high ratio after rejections stopped does not fire it. The ratio can pass 100% when responses sent before the window are rejected inside it. Brief rejections are normal while a new Gateway pod caches the WASM module; a sustained ratio is not.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "repeatDirection": "h",
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "transparent"
+              },
+              {
+                "value": 0.5,
+                "color": "red"
+              }
+            ]
+          },
+          "color": {
+            "mode": "shades",
+            "fixedColor": "red"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisSoftMin": 0,
+            "axisSoftMax": 1,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 49,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (pod) (coraza_xds_publication_lag_seconds)",
+          "instant": false,
+          "legendFormat": "{{pod}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Publication lag",
+      "description": "Age of the oldest accepted configuration each replica has not reproduced; the dashed line is CorazaXDSPublicationLagging's 5m threshold. It also grows, on every replica, while an edit waits for or was refused acceptance; serving stays correct then.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "repeatDirection": "h",
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "transparent"
+              },
+              {
+                "value": 300,
+                "color": "red"
+              }
+            ]
+          },
+          "color": {
+            "mode": "shades",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisSoftMin": 0,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 46,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod) (rate(coraza_xds_stream_reconnects_total[5m]))",
+          "instant": false,
+          "legendFormat": "{{pod}} opened",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (pod, cause) (rate(coraza_xds_stream_closes_total[5m]))",
+          "instant": false,
+          "legendFormat": "{{pod}} closed {{cause}}",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Stream opens and closes by cause",
+      "description": "Registered streams opened, including reconnects, and registered streams that ended, by cause.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "repeatDirection": "h",
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "color": {
+            "mode": "shades",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisSoftMin": 0,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 51,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))",
+          "instant": false,
+          "legendFormat": "{{code}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "WASM asset requests",
+      "description": "WASM module downloads served by the xDS listener, by HTTP status code.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "repeatDirection": "h",
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "color": {
+            "mode": "shades",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisSoftMin": 0,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "row",
+      "collapsed": false,
       "title": "Reconciliation",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 8
+        "y": 37
       },
       "id": 9,
       "panels": []
@@ -507,7 +1442,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 38
       },
       "repeatDirection": "h",
       "options": {
@@ -526,7 +1461,8 @@
         "defaults": {
           "unit": "ops",
           "color": {
-            "mode": "palette-classic"
+            "mode": "shades",
+            "fixedColor": "blue"
           },
           "custom": {
             "drawStyle": "line",
@@ -537,7 +1473,23 @@
             "spanNulls": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -557,7 +1509,7 @@
         }
       ],
       "title": "Reconcile errors",
-      "description": "",
+      "description": "Reconcile errors per second by controller. A sustained rate is a controller that cannot converge; CorazaReconcileErrorRateHigh alerts on it.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -567,7 +1519,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 9
+        "y": 38
       },
       "repeatDirection": "h",
       "options": {
@@ -586,7 +1538,8 @@
         "defaults": {
           "unit": "ops",
           "color": {
-            "mode": "palette-classic"
+            "mode": "shades",
+            "fixedColor": "red"
           },
           "custom": {
             "drawStyle": "line",
@@ -597,7 +1550,23 @@
             "spanNulls": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -627,8 +1596,8 @@
           "refId": "B"
         }
       ],
-      "title": "Reconcile duration p99",
-      "description": "",
+      "title": "Reconcile duration (p50, p99)",
+      "description": "Reconcile latency by controller: median and 99th percentile.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -638,7 +1607,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 17
+        "y": 46
       },
       "repeatDirection": "h",
       "options": {
@@ -657,7 +1626,8 @@
         "defaults": {
           "unit": "s",
           "color": {
-            "mode": "palette-classic"
+            "mode": "shades",
+            "fixedColor": "blue"
           },
           "custom": {
             "drawStyle": "line",
@@ -668,7 +1638,23 @@
             "spanNulls": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -688,7 +1674,7 @@
         }
       ],
       "title": "Workqueue depth",
-      "description": "",
+      "description": "Items waiting in each controller's workqueue. A depth that keeps growing means reconciles fall behind.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -698,7 +1684,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 17
+        "y": 46
       },
       "repeatDirection": "h",
       "options": {
@@ -717,7 +1703,8 @@
         "defaults": {
           "unit": "short",
           "color": {
-            "mode": "palette-classic"
+            "mode": "shades",
+            "fixedColor": "blue"
           },
           "custom": {
             "drawStyle": "line",
@@ -728,1537 +1715,1662 @@
             "spanNulls": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
       }
     },
     {
       "type": "row",
-      "collapsed": false,
+      "collapsed": true,
+      "title": "ECDS security \u0026 internals",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 54
+      },
+      "id": 59,
+      "panels": [
+        {
+          "type": "timeseries",
+          "id": 45,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod, reason) (rate(coraza_xds_refusals_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} refused {{reason}}",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod) (rate(coraza_xds_stream_limit_rejections_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} stream limit",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Refusals and stream-limit rejections",
+          "description": "Requests and streams the listener refused or reset, by reason, and streams refused by a concurrency limit (global, per pod, per ServiceAccount or per namespace).",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 55
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "red"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "timeseries",
+          "id": 47,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod) (rate(coraza_xds_auth_successes_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} success",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod, result) (rate(coraza_xds_auth_failures_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} failure {{result}}",
+              "range": true,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod) (rate(coraza_xds_auth_throttled_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} throttled",
+              "range": true,
+              "refId": "C"
+            }
+          ],
+          "title": "Authentication",
+          "description": "Streams authenticated, authentication and authorization failures by result, and attempts refused by the per-peer failure limit.",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 55
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "timeseries",
+          "id": 48,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.99, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{result}} p99",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.50, sum by (le, result) (rate(coraza_xds_token_review_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{result}} p50",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "TokenReview latency",
+          "description": "Duration of each TokenReview attempt; the dashed line is the fixed 5s TokenReview timeout. The top bucket is 5s, so timed-out attempts land only in +Inf and a quantile that reaches them reads 5s.",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 63
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "transparent"
+                  },
+                  {
+                    "value": 5,
+                    "color": "red"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "thresholdsStyle": {
+                  "mode": "dashed"
+                },
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "timeseries",
+          "id": 50,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod) (increase(coraza_xds_hash_mismatch_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} hash mismatch",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (pod) (increase(coraza_xds_cold_reconstruction_failures_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{pod}} cold reconstruction",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Reconstruction failures",
+          "description": "Hash mismatches: the locally rendered artifact did not match the accepted record (content, rendering schema, binary, failure policy), as while an edit awaits acceptance or replicas run different versions. Cold: accepted configurations a restarted or new replica could not rebuild within its readiness deadline (5m increase).",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 63
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "red"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "timeseries",
+          "id": 52,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "(min by (pod) (coraza_xds_serving_cert_not_after_seconds \u003e 0) - time()) / 86400",
+              "instant": false,
+              "legendFormat": "{{pod}} serving certificate",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "(min by (pod) (coraza_xds_ca_not_after_seconds \u003e 0) - time()) / 86400",
+              "instant": false,
+              "legendFormat": "{{pod}} CA",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "xDS certificate days to expiry",
+          "description": "Days until the loaded serving certificate and the CA chain that verifies it expire, per replica; the dashed line is CorazaXDSCertificateExpiringSoon's 30-day threshold.",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 71
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "d",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "transparent"
+                  },
+                  {
+                    "value": 30,
+                    "color": "orange"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "thresholdsStyle": {
+                  "mode": "dashed"
+                },
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "collapsed": true,
       "title": "Validation",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 24
+        "y": 55
       },
       "id": 14,
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "id": 15,
-      "targets": [
+      "panels": [
         {
+          "type": "timeseries",
+          "id": 15,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (outcome) (rate(coraza_rulesource_validations_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{outcome}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "RuleSource validation rate",
+          "description": "RuleSource validations per second by outcome (valid=Coraza parse succeeded, invalid=parse failed, skipped=annotation or patch-only).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (outcome) (rate(coraza_rulesource_validations_total[5m]))",
-          "instant": false,
-          "legendFormat": "{{outcome}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "RuleSource validation rate",
-      "description": "RuleSource validations per second by outcome (valid=Coraza parse succeeded, invalid=parse failed, skipped=annotation or patch-only).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 25
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 56
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 16,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 16,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (outcome) (rate(coraza_ruleset_validations_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{outcome}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "RuleSet validation rate",
+          "description": "RuleSet aggregate validations per second (valid=Coraza parse succeeded; does not imply Ready).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (outcome) (rate(coraza_ruleset_validations_total[5m]))",
-          "instant": false,
-          "legendFormat": "{{outcome}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "RuleSet validation rate",
-      "description": "RuleSet aggregate validations per second (valid=Coraza parse succeeded; does not imply Ready).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 25
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 56
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 17,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 17,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(coraza_rulesource_validation_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{outcome}} p99",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_rulesource_validation_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{outcome}} p50",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "RuleSource validation duration",
+          "description": "RuleSource validation latency by outcome.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(coraza_rulesource_validation_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{outcome}} p99",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 64
           },
-          "expr": "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_rulesource_validation_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{outcome}} p50",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "RuleSource validation duration",
-      "description": "RuleSource validation latency by outcome.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 33
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 18,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 18,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(coraza_ruleset_validation_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{outcome}} p99",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_ruleset_validation_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{outcome}} p50",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "RuleSet validation duration",
+          "description": "RuleSet aggregate validation latency by outcome.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(coraza_ruleset_validation_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{outcome}} p99",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 64
           },
-          "expr": "histogram_quantile(0.50, sum by (le, outcome) (rate(coraza_ruleset_validation_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{outcome}} p50",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "RuleSet validation duration",
-      "description": "RuleSet aggregate validation latency by outcome.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 33
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
-        },
-        "overrides": []
-      }
+        }
+      ]
     },
     {
       "type": "row",
-      "collapsed": false,
-      "title": "Cache server — RED",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 40
-      },
-      "id": 19,
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "id": 20,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum by (handler, code) (rate(coraza_cache_server_requests_total[5m]))",
-          "instant": false,
-          "legendFormat": "{{handler}} {{code}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Request rate",
-      "description": "",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 41
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 21,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum(rate(coraza_cache_server_requests_total{code=~\"5..\"}[5m]))",
-          "instant": false,
-          "legendFormat": "5xx",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "rate(coraza_cache_server_auth_failures_total[5m])",
-          "instant": false,
-          "legendFormat": "auth failures",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "Errors \u0026 auth failures",
-      "description": "Cache server 5xx error rate and authentication failure rate.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 41
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 22,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "histogram_quantile(0.99, sum by (le, handler) (rate(coraza_cache_server_request_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{handler}} p99",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "histogram_quantile(0.50, sum by (le, handler) (rate(coraza_cache_server_request_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{handler}} p50",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "Request latency",
-      "description": "",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 49
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 23,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "coraza_cache_server_in_flight_requests",
-          "instant": false,
-          "legendFormat": "{{handler}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "In-flight requests",
-      "description": "",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 49
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "row",
-      "collapsed": false,
-      "title": "Cache server — USE",
+      "collapsed": true,
+      "title": "Kubernetes API \u0026 workqueue",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 56
       },
-      "id": 24,
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "id": 25,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "coraza_cache_size_bytes",
-          "instant": false,
-          "legendFormat": "size",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "coraza_cache_config_max_size_bytes",
-          "instant": false,
-          "legendFormat": "max",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "Cache size vs limit",
-      "description": "RuleSet cache payload size vs configured maximum (always emitted by the operator).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 57
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 26,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum by (reason) (rate(coraza_cache_gc_pruned_entries_total[15m]))",
-          "instant": false,
-          "legendFormat": "{{reason}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "GC prune rate",
-      "description": "Entries pruned per second by reason (age/size). Flat at zero until GC runs.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 57
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 27,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "coraza_cache_instances",
-          "instant": false,
-          "legendFormat": "instances",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "coraza_cache_total_entries",
-          "instant": false,
-          "legendFormat": "entries",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "Cache instances \u0026 entries",
-      "description": "Distinct cache keys and total stored revisions.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 65
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 28,
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "histogram_quantile(0.99, sum by (le, namespace) (rate(coraza_cache_set_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{namespace}} p99",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "histogram_quantile(0.50, sum by (le, namespace) (rate(coraza_cache_set_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{namespace}} p50",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "Cache Put duration",
-      "description": "Latency of RuleSet cache Put operations after successful validation.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 65
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "row",
-      "collapsed": false,
-      "title": "Kubernetes API \u0026 workqueue",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 72
-      },
       "id": 29,
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "id": 30,
-      "targets": [
+      "panels": [
         {
+          "type": "timeseries",
+          "id": 30,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (verb, resource) (rate(rest_client_requests_total[5m]))",
+              "instant": false,
+              "legendFormat": "{{verb}} {{resource}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "API request rate",
+          "description": "Kubernetes API request rate by verb and resource (from client-go).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (verb, resource) (rate(rest_client_requests_total[5m]))",
-          "instant": false,
-          "legendFormat": "{{verb}} {{resource}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "API request rate",
-      "description": "Kubernetes API request rate by verb and resource (from client-go).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 73
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 57
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 31,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 31,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (code) (rate(rest_client_requests_total{code!~\"2..\"}[5m]))",
+              "instant": false,
+              "legendFormat": "{{code}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "API errors (non-2xx)",
+          "description": "Non-success API responses by status code.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (code) (rate(rest_client_requests_total{code!~\"2..\"}[5m]))",
-          "instant": false,
-          "legendFormat": "{{code}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "API errors (non-2xx)",
-      "description": "Non-success API responses by status code.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 73
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 57
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "red"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 32,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 32,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.99, sum by (le, verb) (rate(rest_client_request_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{verb}} p99",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.50, sum by (le, verb) (rate(rest_client_request_duration_seconds_bucket[5m])))",
+              "instant": false,
+              "legendFormat": "{{verb}} p50",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "API request latency (p50, p99)",
+          "description": "Kubernetes API call latency by verb: median and 99th percentile.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, verb) (rate(rest_client_request_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{verb}} p99",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 65
           },
-          "expr": "histogram_quantile(0.50, sum by (le, verb) (rate(rest_client_request_duration_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "{{verb}} p50",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "title": "API request latency p99",
-      "description": "Kubernetes API call latency by verb.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 81
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 33,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 33,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (name) (rate(workqueue_retries_total{name=~\"ruleset|engine|rulesource\"}[5m]))",
+              "instant": false,
+              "legendFormat": "{{name}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Workqueue retries",
+          "description": "Workqueue retry rate per controller.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (name) (rate(workqueue_retries_total{name=~\"ruleset|engine|rulesource\"}[5m]))",
-          "instant": false,
-          "legendFormat": "{{name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Workqueue retries",
-      "description": "Workqueue retry rate per controller.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 81
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 65
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "red"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 34,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 34,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "workqueue_longest_running_processor_seconds{name=~\"ruleset|engine|rulesource\"}",
+              "instant": false,
+              "legendFormat": "{{name}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Longest running processor",
+          "description": "Duration of the longest currently-running reconcile per controller.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "workqueue_longest_running_processor_seconds{name=~\"ruleset|engine|rulesource\"}",
-          "instant": false,
-          "legendFormat": "{{name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Longest running processor",
-      "description": "Duration of the longest currently-running reconcile per controller.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 89
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 73
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "id": 35,
-      "targets": [
         {
+          "type": "timeseries",
+          "id": 35,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "workqueue_unfinished_work_seconds{name=~\"ruleset|engine|rulesource\"}",
+              "instant": false,
+              "legendFormat": "{{name}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Unfinished work",
+          "description": "Total seconds of unfinished work in the queue per controller.",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "workqueue_unfinished_work_seconds{name=~\"ruleset|engine|rulesource\"}",
-          "instant": false,
-          "legendFormat": "{{name}}",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Unfinished work",
-      "description": "Total seconds of unfinished work in the queue per controller.",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 89
-      },
-      "repeatDirection": "h",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "palette-classic"
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 73
           },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "axisSoftMin": 0,
-            "spanNulls": true
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "blue"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
           }
-        },
-        "overrides": []
-      }
+        }
+      ]
     },
     {
       "type": "row",
-      "collapsed": false,
+      "collapsed": true,
       "title": "Resource counts by namespace",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 96
+        "y": 57
       },
       "id": 36,
-      "panels": []
-    },
-    {
-      "type": "table",
-      "id": 37,
-      "targets": [
+      "panels": [
         {
+          "type": "table",
+          "id": 37,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "coraza_engines",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Engines",
+          "description": "Current per-namespace engine count (instant; empty when zero).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "coraza_engines",
-          "format": "table",
-          "instant": true,
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Engines",
-      "description": "Current per-namespace engine count (instant; empty when zero).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 6,
-        "w": 12,
-        "x": 0,
-        "y": 97
-      },
-      "repeatDirection": "h",
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true
-            },
-            "indexByName": {
-              "Value": 1,
-              "namespace": 0
-            },
-            "renameByName": {
-              "Value": "Count"
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 0,
+            "y": 58
+          },
+          "repeatDirection": "h",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true
+                },
+                "indexByName": {
+                  "Value": 1,
+                  "namespace": 0
+                },
+                "renameByName": {
+                  "Value": "Count"
+                }
+              }
             }
+          ],
+          "options": {
+            "frameIndex": 0,
+            "showHeader": true,
+            "showTypeIcons": false,
+            "sortBy": [
+              {
+                "displayName": "namespace",
+                "desc": false
+              }
+            ],
+            "footer": {
+              "show": false,
+              "reducer": []
+            },
+            "cellHeight": "sm"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "inspect": false
+              }
+            },
+            "overrides": []
           }
-        }
-      ],
-      "options": {
-        "frameIndex": 0,
-        "showHeader": true,
-        "showTypeIcons": false,
-        "sortBy": [
-          {
-            "displayName": "namespace",
-            "desc": false
-          }
-        ],
-        "footer": {
-          "show": false,
-          "reducer": []
         },
-        "cellHeight": "sm"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "inspect": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "table",
-      "id": 38,
-      "targets": [
         {
+          "type": "table",
+          "id": 38,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "coraza_rulesets",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "RuleSets",
+          "description": "Current per-namespace ruleset count (instant; empty when zero).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "coraza_rulesets",
-          "format": "table",
-          "instant": true,
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "RuleSets",
-      "description": "Current per-namespace ruleset count (instant; empty when zero).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 6,
-        "w": 12,
-        "x": 12,
-        "y": 97
-      },
-      "repeatDirection": "h",
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true
-            },
-            "indexByName": {
-              "Value": 1,
-              "namespace": 0
-            },
-            "renameByName": {
-              "Value": "Count"
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 12,
+            "y": 58
+          },
+          "repeatDirection": "h",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true
+                },
+                "indexByName": {
+                  "Value": 1,
+                  "namespace": 0
+                },
+                "renameByName": {
+                  "Value": "Count"
+                }
+              }
             }
+          ],
+          "options": {
+            "frameIndex": 0,
+            "showHeader": true,
+            "showTypeIcons": false,
+            "sortBy": [
+              {
+                "displayName": "namespace",
+                "desc": false
+              }
+            ],
+            "footer": {
+              "show": false,
+              "reducer": []
+            },
+            "cellHeight": "sm"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "inspect": false
+              }
+            },
+            "overrides": []
           }
-        }
-      ],
-      "options": {
-        "frameIndex": 0,
-        "showHeader": true,
-        "showTypeIcons": false,
-        "sortBy": [
-          {
-            "displayName": "namespace",
-            "desc": false
-          }
-        ],
-        "footer": {
-          "show": false,
-          "reducer": []
         },
-        "cellHeight": "sm"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "inspect": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "table",
-      "id": 39,
-      "targets": [
         {
+          "type": "table",
+          "id": 39,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "coraza_rulesources",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "RuleSources",
+          "description": "Current per-namespace rulesource count (instant; empty when zero).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "coraza_rulesources",
-          "format": "table",
-          "instant": true,
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "RuleSources",
-      "description": "Current per-namespace rulesource count (instant; empty when zero).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 6,
-        "w": 12,
-        "x": 0,
-        "y": 103
-      },
-      "repeatDirection": "h",
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true
-            },
-            "indexByName": {
-              "Value": 1,
-              "namespace": 0
-            },
-            "renameByName": {
-              "Value": "Count"
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 0,
+            "y": 64
+          },
+          "repeatDirection": "h",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true
+                },
+                "indexByName": {
+                  "Value": 1,
+                  "namespace": 0
+                },
+                "renameByName": {
+                  "Value": "Count"
+                }
+              }
             }
+          ],
+          "options": {
+            "frameIndex": 0,
+            "showHeader": true,
+            "showTypeIcons": false,
+            "sortBy": [
+              {
+                "displayName": "namespace",
+                "desc": false
+              }
+            ],
+            "footer": {
+              "show": false,
+              "reducer": []
+            },
+            "cellHeight": "sm"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "inspect": false
+              }
+            },
+            "overrides": []
           }
-        }
-      ],
-      "options": {
-        "frameIndex": 0,
-        "showHeader": true,
-        "showTypeIcons": false,
-        "sortBy": [
-          {
-            "displayName": "namespace",
-            "desc": false
-          }
-        ],
-        "footer": {
-          "show": false,
-          "reducer": []
         },
-        "cellHeight": "sm"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "inspect": false
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "table",
-      "id": 40,
-      "targets": [
         {
+          "type": "table",
+          "id": 40,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "coraza_ruledatas",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "RuleData",
+          "description": "Current per-namespace ruledata count (instant; empty when zero).",
+          "transparent": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "coraza_ruledatas",
-          "format": "table",
-          "instant": true,
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "RuleData",
-      "description": "Current per-namespace ruledata count (instant; empty when zero).",
-      "transparent": false,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "h": 6,
-        "w": 12,
-        "x": 12,
-        "y": 103
-      },
-      "repeatDirection": "h",
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true
-            },
-            "indexByName": {
-              "Value": 1,
-              "namespace": 0
-            },
-            "renameByName": {
-              "Value": "Count"
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 12,
+            "y": 64
+          },
+          "repeatDirection": "h",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true
+                },
+                "indexByName": {
+                  "Value": 1,
+                  "namespace": 0
+                },
+                "renameByName": {
+                  "Value": "Count"
+                }
+              }
             }
+          ],
+          "options": {
+            "frameIndex": 0,
+            "showHeader": true,
+            "showTypeIcons": false,
+            "sortBy": [
+              {
+                "displayName": "namespace",
+                "desc": false
+              }
+            ],
+            "footer": {
+              "show": false,
+              "reducer": []
+            },
+            "cellHeight": "sm"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "inspect": false
+              }
+            },
+            "overrides": []
           }
         }
-      ],
-      "options": {
-        "frameIndex": 0,
-        "showHeader": true,
-        "showTypeIcons": false,
-        "sortBy": [
-          {
-            "displayName": "namespace",
-            "desc": false
-          }
-        ],
-        "footer": {
-          "show": false,
-          "reducer": []
-        },
-        "cellHeight": "sm"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "inspect": false
-          }
-        },
-        "overrides": []
-      }
+      ]
     }
   ],
   "templating": {

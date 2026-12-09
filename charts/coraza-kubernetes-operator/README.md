@@ -42,7 +42,7 @@ helm template coraza-kubernetes-operator \
   -f charts/coraza-kubernetes-operator/examples/openshift-values.yaml
 ```
 
-When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` are omitted from the pod security context so OpenShift can inject its own UID via SCCs.
+When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` are omitted from the pod security context so OpenShift can inject its own UID via SCCs, and the serving certificate comes from the OpenShift service CA (see [Serving certificate](#serving-certificate)).
 
 ## Values
 
@@ -72,7 +72,9 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `logging.level`                                       | string | `info`                                                    | Minimum log level (`debug`, `info`, `error`). Only used when `development=false`                            |
 | `logging.stacktraceLevel`                             | string | `error`                                                   | Minimum level for stack traces (`info`, `error`, `panic`). Only used when `development=false`               |
 | `logging.timeEncoding`                                | string | `rfc3339nano`                                             | Timestamp format (`epoch`, `millis`, `nano`, `iso8601`, `rfc3339`, `rfc3339nano`). Only used when `development=false` |
+| `crdCheckInterval`                                    | string | `10s`                                                     | Interval between API discovery checks while waiting for required CRDs before starting controllers           |
 | `istio.revision`                                      | string | `""`                                                      | Istio control plane revision label; empty means no revision label on managed resources                      |
+| `observability.collectorAddress`                      | string | `""`                                                      | Istio-visible OTLP gRPC Service address (`<service>.<namespace>.svc.<cluster-domain>:<port>`) for WAF access logs |
 | `xds.authFailureRate`                                 | number | `10`                                                      | Failed ECDS authentication attempts allowed per second per peer IP; successful authentication does not consume the bucket |
 | `xds.authFailureBurst`                                | int    | `1024`                                                    | Burst of failed ECDS authentication attempts per peer IP before the rate applies. It also bounds how many new streams from one peer IP can be in token review at once. The budget is per source address, so Gateways that share an address (host-network pods on one node, or pods behind NAT) share it, and a client on that address that sends many invalid tokens can delay those Gateways' reconnects until the budget refills; Gateways whose tokens are already cached are not affected |
 | `xds.maxRequestBytes`                                 | int    | `262144`                                                  | Maximum size of one ECDS request from a Gateway; Envoy node metadata dominates the first request on a stream and grows with Gateway pod labels and annotations |
@@ -80,15 +82,16 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `xds.maxConnectionsPerSource`                         | int    | `0`                                                       | Maximum connections from one source address that carry no admitted ECDS stream, such as module downloads; over it one of them is closed for the newest, one without a request first. 0 means a 16th of the stream limit. Connections that carry an admitted ECDS stream are never closed for room. How fair the rest is depends on how many source addresses hold such connections, Gateways included, not only flooding ones: when sources tie, a newcomer from another source closes the oldest connection without a request, which can be a Gateway's connection still in its handshake or before its first stream; a connection with a request in progress, under token review or downloading the module is closed only after idle ones. Host-network Gateway pods on one node share the node's address |
 | `rulePolicy.deniedOperators`                          | list   | `[]`                                                      | Operator names (without `@`) tenants may not use in new or changed rules; matched case-insensitively, an alias is denied with its operator, an unsupported name fails startup |
 | `rulePolicy.deniedDirectives`                         | list   | `[]`                                                      | Directive names tenants may not use in new or changed rules, and the `ctl` actions with the same effect; matched case-insensitively, an unsupported name fails startup |
-| `rulePolicy.maxRequestBodyLimit`                      | int    | `16777216`                                                | Highest `SecRequestBodyLimit` accepted in new or changed rules, in bytes; at most 16777216 (the `envoy-coraza` ceiling) |
+| `rulePolicy.maxRequestBodyLimit`                      | int    | `16777216`                                                | Highest `SecRequestBodyLimit` accepted in new or changed rules, in bytes; at most 16777216 (the `envoy-coraza` ceiling). Below it, new or changed rule text also needs a `SecRequestBodyLimit` within it or `SecRequestBodyAccess Off` |
 | `rulePolicy.responseBodyAccess`                       | string | `Allowed`                                                 | `Allowed` or `Denied`; `Denied` rejects `SecResponseBodyAccess On` in new or changed rules |
 | `rulePolicy.maxRules`                                 | int    | `20000`                                                   | Most rules one RuleSet may hold (`--rule-max-rules`); applies to every RuleSet |
 | `tls.existingSecret`                                  | string | `""`                                                      | Existing Secret with `ca.crt`, `tls.crt`, and `tls.key` for the ECDS/WASM endpoint. Required for GitOps and static-manifest installs |
 | `tls.generate`                                        | bool   | `true`                                                    | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template` and GitOps (Argo CD, Flux) |
 | `tls.sans`                                            | list   | `[]`                                                      | Extra DNS SANs added when the serving certificate is generated. Changing this list does not update a reused Secret; rotate the certificate and restart the operator before using a newly added hostname. |
+| `tls.serviceCA.enabled`                               | bool   | `null`                                                    | Use the OpenShift service CA for the serving certificate (`serving-cert-secret-name` on the Service, `inject-cabundle` ConfigMap for the CA). `null` follows `openshift.enabled` unless `tls.existingSecret` is set. Takes precedence over `tls.generate` |
 | `defaultWasmImage`                                    | string | `""`                                                      | Deprecated and ignored. Use the bundled module or `spec.driver.wasm.url` with `sha256`. |
 | `createNamespace`                                     | bool   | `true`                                                    | Manage the release namespace with Pod Security Standard labels. Requires `--create-namespace` on first install |
-| `openshift.enabled`                                   | bool   | `false`                                                   | Omit UID/fsGroup from pod security context for OpenShift SCC compatibility                                  |
+| `openshift.enabled`                                   | bool   | `false`                                                   | Omit UID/fsGroup from pod security context for OpenShift SCC compatibility, and default `tls.serviceCA.enabled` on |
 | `podSecurityStandard.version`                         | string | `latest`                                                  | Kubernetes version for Pod Security Standard labels (`latest` or `vX.YZ`)                                    |
 | **Kubernetes version**                                | string | `1.32+`                                                   | Minimum cluster version required by this chart                                                              |
 | `nodeSelector`                                        | object | `{}`                                                      | Node selector constraints                                                                                   |
@@ -99,9 +102,17 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `networkPolicy.egress.apiServer.cidrs`                | list   | `[]`                                                      | API server endpoint addresses in CIDR form (usually `/32` or `/128`); read from the `kubernetes` EndpointSlice when empty |
 | `networkPolicy.egress.apiServer.ports`                | list   | `[6443, 443]`                                             | API server endpoint ports allowed by the egress rule (at least one); the EndpointSlice ports are added when the addresses are read from it |
 
+For per-Engine WAF traffic metrics, deploy an OpenTelemetry collector, set
+`observability.collectorAddress` to its OTLP gRPC Service, and set
+`spec.observability.mode: Enabled` on the Engine. See
+[Monitoring WAF traffic](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/monitoring-waf-traffic.md)
+and the [collector manifest](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/assets/samples/waf-collector.yaml).
+
 ### Serving certificate
 
-The ECDS and WASM asset endpoint is served over TLS. The chart has two modes:
+The ECDS and WASM asset endpoint is served over TLS. The chart has three modes:
+
+- **OpenShift service CA (default with `openshift.enabled=true`, `tls.serviceCA.enabled`):** the operator Service is annotated with `service.beta.openshift.io/serving-cert-secret-name`, so OpenShift issues and renews `tls.crt`/`tls.key` into `<release>-service-ca-cert`; a `<release>-service-ca` ConfigMap annotated `service.beta.openshift.io/inject-cabundle: "true"` provides the CA, mounted at `/etc/coraza-ca`. Helm renders no key material, so this is also safe for `helm template` and GitOps. Restart the operator after the service CA itself rotates. Upgrading an existing OpenShift release switches it to the service CA; set `tls.serviceCA.enabled=false` to keep the generated certificate.
 
 - **`helm install` / `helm upgrade` (default, `tls.generate=true`):** Helm generates a self-signed CA and leaf certificate, both valid for **365 days**, into `<release>-serving-cert`, and reuses that Secret on later upgrades via `lookup`. Reuse — and therefore a stable CA — is a `helm install`/`helm upgrade` behavior only.
 - **`tls.existingSecret` / `tls.generate=false`:** the chart creates no certificate; the named Secret (keys `ca.crt`, `tls.crt`, `tls.key`) must already exist in the release namespace.
@@ -117,7 +128,7 @@ GitOps and static-manifest installs must instead:
 
 #### Rotation
 
-Gateways reject an expired certificate, so rotate before it expires. The operator reports upcoming expiry through the `coraza_xds_serving_cert_not_after_seconds` and `coraza_xds_ca_not_after_seconds` metrics, its logs, and the `CorazaXDSCertificateExpiringSoon` and `CorazaXDSCertificateExpired` alerts (see the monitoring guide in the documentation); expiry does not affect operator readiness.
+Gateways reject an expired certificate, so rotate before it expires. The operator reports upcoming expiry through the `coraza_xds_serving_cert_not_after_seconds` and `coraza_xds_ca_not_after_seconds` metrics, its logs, and the `CorazaXDSCertificateExpiringSoon` and `CorazaXDSCertificateExpired` alerts (see the monitoring guide in the documentation); expiry does not affect operator readiness. The `coraza_xds_serving_cert_verified` metric and the `CorazaXDSServingCertificateUnverified` alert report when the CA bundle a pod cached no longer verifies its serving certificate, for example after the certificate is reissued under a new CA, unless `tls.crt` carries the new CA signed by the old one; restart the operator Deployment to reload the CA. If `CorazaXDSCertificateExpired` fires and the CA on disk was already rotated, restart the operator Deployment to reload it, because the operator caches the CA it first reads.
 
 The generated certificate is reused until the Secret is deleted, so it expires after 365 days even across upgrades. Changing `tls.sans` does not update the reused certificate: to use a newly added hostname, rotate the certificate first. For a Helm-generated certificate, delete `<chart-fullname>-serving-cert` and re-run `helm upgrade`. For `tls.existingSecret`, replace the Secret with a certificate containing the new SAN. Then restart the operator before using the hostname:
 
@@ -194,4 +205,4 @@ Overview** and **Coraza Operator — Resources** dashboards. Health summary pane
 recording rules from the chart PrometheusRule; enabling dashboards without PrometheusRule
 is not supported. Compatible with the kube-prometheus-stack Grafana sidecar.
 
-See [Observability demo on KIND](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/observability-demo.md) for a local walkthrough.
+See [Operator dashboards demo on KIND](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/observability-demo.md) for a local walkthrough.

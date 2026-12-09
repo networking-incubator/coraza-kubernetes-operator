@@ -25,7 +25,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -91,11 +90,6 @@ var (
 	EnvoyFilterGVR = schema.GroupVersionResource{
 		Group: "networking.istio.io", Version: "v1alpha3", Resource: "envoyfilters",
 	}
-
-	// TelemetryGVR is the GroupVersionResource for Istio Telemetry resources.
-	TelemetryGVR = schema.GroupVersionResource{
-		Group: "telemetry.istio.io", Version: "v1", Resource: "telemetries",
-	}
 )
 
 // -----------------------------------------------------------------------------
@@ -113,10 +107,6 @@ type EngineOpts struct {
 	// FailurePolicy determines behavior when the WAF is not ready.
 	// Defaults to wafv1alpha1.FailurePolicyFail.
 	FailurePolicy wafv1alpha1.FailurePolicy
-
-	// PollInterval is the ruleSetCacheServer poll interval in seconds.
-	// Defaults to 5.
-	PollInterval int32
 
 	// EnableObservability sets spec.observability.mode to Enabled.
 	EnableObservability bool
@@ -142,6 +132,15 @@ func defaultConformanceEchoImage() string {
 		return image
 	}
 	return fallbackConformanceImage
+}
+
+const fallbackHTTPBinImage = "ghcr.io/mccutchen/go-httpbin:2.26.0@sha256:873b4fdb27fe7cc66fa12cb9362574e1b0bf31df7ca8a71b2502988327a0b8a4"
+
+func defaultHTTPBinImage() string {
+	if image := os.Getenv("HTTPBIN_IMAGE"); image != "" {
+		return image
+	}
+	return fallbackHTTPBinImage
 }
 
 // SimpleBlockRule generates a SecLang rule that denies requests containing
@@ -241,9 +240,6 @@ func BuildEngine(namespace, name string, opts EngineOpts) *unstructured.Unstruct
 	if opts.FailurePolicy == "" {
 		opts.FailurePolicy = wafv1alpha1.FailurePolicyFail
 	}
-	if opts.PollInterval == 0 {
-		opts.PollInterval = 5
-	}
 	if opts.GatewayName == "" {
 		opts.GatewayName = "gateway"
 	}
@@ -274,9 +270,6 @@ func BuildEngine(namespace, name string, opts EngineOpts) *unstructured.Unstruct
 			},
 			FailurePolicy: opts.FailurePolicy,
 			Observability: observability,
-			RuleSetCacheServer: &wafv1alpha1.RuleSetCacheServerConfig{
-				PollIntervalSeconds: opts.PollInterval,
-			},
 			Driver: wafv1alpha1.DriverConfig{
 				Type: wafv1alpha1.DriverTypeWasm,
 				// Keep the URL and digest empty so the bundled-module default
@@ -381,25 +374,6 @@ func (s *Scenario) CreateRuleData(namespace, name string, files map[string]strin
 			Files: files,
 		},
 	})
-}
-
-// CreateCacheServerToken creates a ServiceAccount token via TokenRequest for the cache server client and returns the token string.
-func (s *Scenario) CreateCacheServerToken(namespace, name, audience string) string {
-	s.T.Helper()
-	ctx := s.T.Context()
-
-	tokenReq := &authv1.TokenRequest{
-		Spec: authv1.TokenRequestSpec{
-			Audiences: []string{audience},
-		},
-	}
-	result, err := s.F.KubeClient.CoreV1().ServiceAccounts(namespace).CreateToken(
-		ctx, name, tokenReq, metav1.CreateOptions{},
-	)
-	require.NoError(s.T, err, "create token for SA %s/%s", namespace, name)
-
-	s.T.Logf("Created token for ServiceAccount: %s/%s", namespace, name)
-	return result.Status.Token
 }
 
 // DeleteRuleSource deletes a RuleSource in the namespace.
@@ -565,6 +539,14 @@ func (s *Scenario) CreateHTTPRoute(namespace, name, gatewayName, backendName str
 // and waits for at least one pod to be Ready. The image is used for FTW tests
 func (s *Scenario) CreateConformanceEcho(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultConformanceEchoImage(), 8080)
+}
+
+// CreateHTTPBinBackend deploys go-httpbin (Deployment + Service) and waits
+// for at least one pod to be Ready. Coraza's upstream e2e suite needs its
+// endpoints (/anything, /response-headers, /sse). HTTPBIN_IMAGE overrides
+// the image.
+func (s *Scenario) CreateHTTPBinBackend(namespace, name string) {
+	s.createEchoBackend(namespace, name, defaultHTTPBinImage(), 8080)
 }
 
 // CreateEchoBackend deploys the Gateway API echo server (Deployment + Service)

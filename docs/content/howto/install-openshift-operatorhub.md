@@ -107,6 +107,8 @@ Add `--version <chart-version>` to any of the install commands above. Replace `<
 
 Setting `openshift.enabled` to `true` omits `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context so that OpenShift can inject its own UID via Security Context Constraints (SCCs).
 
+It also has the OpenShift service CA issue the operator's serving certificate: the chart annotates the operator Service with `service.beta.openshift.io/serving-cert-secret-name` and creates a ConfigMap annotated `service.beta.openshift.io/inject-cabundle: "true"`, whose CA the operator publishes to Gateways. No certificate needs to be created by hand, and the service CA renews it. See [OpenShift service CA]({{< relref "../reference/helm-values#openshift-service-ca" >}}) for rotation and for upgrading an existing release; set `tls.serviceCA.enabled=false` to keep a Helm-generated or supplied certificate.
+
 For more advanced configuration, use a values file:
 
 ```yaml
@@ -133,6 +135,17 @@ helm upgrade --install coraza-kubernetes-operator \
 An example values file is also available in the repository at `charts/coraza-kubernetes-operator/examples/openshift-values.yaml`.
 
 For the complete list of configurable values, see the [Helm Chart Values reference]({{< relref "../reference/helm-values" >}}).
+
+### Enable WAF Traffic Metrics
+
+To get per-Engine request and block metrics, set the address of an OpenTelemetry collector that receives the Gateways' WAF access logs, in your values file or with `--set-string observability.collectorAddress=...`:
+
+```yaml
+observability:
+  collectorAddress: waf-collector.coraza-system.svc.cluster.local:4317
+```
+
+[Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) shows how to deploy that collector and enable metrics on an Engine.
 
 ## Verify the Installation
 

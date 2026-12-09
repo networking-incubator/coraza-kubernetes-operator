@@ -36,7 +36,8 @@ type RulePolicy struct {
 	// DeniedDirectives are directive names, matched case-insensitively.
 	DeniedDirectives []string
 	// MaxRequestBodyLimit is the highest SecRequestBodyLimit accepted. Zero
-	// leaves only the envoy-coraza ceiling.
+	// leaves only the envoy-coraza ceiling. Below the ceiling, rule text that
+	// leaves request body access on also needs a SecRequestBodyLimit.
 	MaxRequestBodyLimit int64
 	// DenyResponseBodyAccess rejects SecResponseBodyAccess On.
 	DenyResponseBodyAccess bool
@@ -168,6 +169,10 @@ func ParseRulePolicy(deniedOperators, deniedDirectives string, maxRequestBodyLim
 	if maxRequestBodyLimit < MaxRequestBodyLimit {
 		p.MaxRequestBodyLimit = maxRequestBodyLimit
 	}
+	if p.MaxRequestBodyLimit > 0 &&
+		slices.Contains(p.DeniedDirectives, "SecRequestBodyLimit") && slices.Contains(p.DeniedDirectives, "SecRequestBodyAccess") {
+		return RulePolicy{}, fmt.Errorf("rule-max-request-body-limit %d needs SecRequestBodyLimit or SecRequestBodyAccess, but rule-denied-directives denies both, so no rule text could be accepted", maxRequestBodyLimit)
+	}
 	switch responseBodyAccess {
 	case ResponseBodyAccessAllowed:
 	case ResponseBodyAccessDenied:
@@ -197,20 +202,26 @@ func splitNames(flag, value string) ([]string, error) {
 // and in every RuleData file they Include. It runs after ValidateIncludes and
 // CheckGatewayParity, so the rule text already meets what envoy-coraza supports.
 // A ctl action is judged like the directive with the same effect.
+//
+// When the request body maximum is below the 16 MiB ceiling, rule text without a
+// visible SecRequestBodyLimit must also leave request body access off, because
+// envoy-coraza turns it on and sets the limit to the ceiling before the policy's
+// own directives, so the body would be inspected up to 16 MiB. ctl actions that
+// turn it on are covered the same way.
 func CheckRulePolicy(rules string, dataFiles map[string][]byte, p RulePolicy) error {
-	// envoy-coraza caps a body that ctl:requestBodyAccess=On enables at the
-	// configured SecRequestBodyLimit, or at its 16 MiB ceiling when none is set.
-	limitCeiling := p.MaxRequestBodyLimit > 0
-	hasLimit := false
+	limitCeiling := p.MaxRequestBodyLimit > 0 && p.MaxRequestBodyLimit < MaxRequestBodyLimit
+	needsLimit, accessOn := false, false
 	if limitCeiling {
-		_ = forEachRuleText(rules, dataFiles, func(_, text string) error {
-			hasLimit = hasLimit || slices.ContainsFunc(directiveLines(text), requestBodyLimitPattern.MatchString)
-			return nil
-		})
+		body := effectiveBodyDirectives(rules, dataFiles)
+		needsLimit, accessOn = !body.limitSet, body.access == "on"
 	}
-	return checkEachText(rules, dataFiles, func(text string) error {
-		return checkPolicyText(text, p, limitCeiling && !hasLimit)
+	err := checkEachText(rules, dataFiles, func(text string) error {
+		return checkPolicyText(text, p, needsLimit)
 	})
+	if err == nil && needsLimit && accessOn {
+		return fmt.Errorf("request body access is on without a SecRequestBodyLimit at or below the cluster rule policy maximum of %d bytes: envoy-coraza enables it by default and then inspects up to %d bytes; set a SecRequestBodyLimit or SecRequestBodyAccess Off", p.MaxRequestBodyLimit, MaxRequestBodyLimit)
+	}
+	return err
 }
 
 func checkPolicyText(rules string, p RulePolicy, needsLimit bool) error {

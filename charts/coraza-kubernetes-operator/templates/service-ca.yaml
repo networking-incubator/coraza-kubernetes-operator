@@ -1,0 +1,37 @@
+{{- if include "coraza-operator.serviceCA" . }}
+{{- /*
+OpenShift service CA. The annotation on the operator Service (service.yaml)
+makes the service-ca-operator issue tls.crt and tls.key into the Secret named
+by coraza-operator.servingCertSecretName; that Secret carries no CA. This
+ConfigMap receives the CA instead, under service-ca.crt, and the Deployment
+mounts it as the bundle the operator publishes to Gateways.
+
+The service CA signs only <service>.<namespace>.svc and
+<service>.<namespace>.svc.cluster.local, and the Secret always uses the default
+key names, so the settings that would change either are rejected here rather
+than producing an operator whose certificate cannot be verified.
+*/}}
+{{- if .Values.tls.existingSecret }}
+{{- fail "tls.serviceCA.enabled=true and tls.existingSecret are mutually exclusive: the service CA issues its own Secret" }}
+{{- end }}
+{{- if or
+      (ne (.Values.tls.certName | default "tls.crt") "tls.crt")
+      (ne (.Values.tls.keyName | default "tls.key") "tls.key")
+      (ne (.Values.tls.caName | default "ca.crt") "ca.crt") }}
+{{- fail "tls.certName, tls.keyName and tls.caName must keep their default names when the OpenShift service CA is used (tls.serviceCA.enabled, on by default with openshift.enabled)" }}
+{{- end }}
+{{- if .Values.tls.sans }}
+{{- fail "tls.sans cannot be honoured by the OpenShift service CA, which only signs the Service's cluster names; set tls.serviceCA.enabled=false to generate or supply the certificate instead" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "coraza-operator.serviceCABundleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "coraza-operator.labels" . | nindent 4 }}
+  annotations:
+    # The service-ca-operator writes the CA bundle under service-ca.crt and
+    # keeps it current across CA rotations. No data here: it owns the key.
+    service.beta.openshift.io/inject-cabundle: "true"
+{{- end }}

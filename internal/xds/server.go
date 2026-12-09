@@ -18,14 +18,11 @@ package xds
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,8 +45,6 @@ import (
 const (
 	authorizationHeader        = "authorization"
 	invalidSubscriptionMessage = "invalid subscription"
-	// retryVersionSuffix marks a republished configuration.
-	retryVersionSuffix = ".retry"
 
 	// nackRetryMaxDelay caps the exponential NACK backoff. The cap exists so
 	// a persistently rejected configuration keeps a steady retry cadence
@@ -71,65 +66,17 @@ const (
 	authenticationShare = 4
 )
 
-// nackState tracks retries for one stream's current version.
-type nackState struct {
-	version  string
-	attempts int
-}
+// parkedNode is the cache node a rejection is parked under. No snapshot is ever
+// published for it, so the cache never answers a request that names it.
+const parkedNode = "\x00parked"
 
-// nackKey scopes a retry budget to one stream. Every replica of a Gateway
-// subscribes to the same resource name, so a budget keyed by resource alone
-// lets one replica's exhausted budget block every other replica's retries.
-func nackKey(resourceName string, sessionID uint64) string {
-	return fmt.Sprintf("%s/%d", resourceName, sessionID)
-}
-
-func proxyCacheKey(engineKey string, identity Identity, proxyID string) string {
-	if proxyID == "" {
-		// shortcut: clients without a stable Node.Id share retries by identity; require Node.Id to isolate them.
-		proxyID = identity.Key() + "/" + identity.UID
+// engineKeyFor returns the key of the Engine a resource name belongs to, or an
+// empty string while no authorization names one.
+func (s *Server) engineKeyFor(entry *serverStream, resourceName string) string {
+	if entry.engineKey == "" {
+		entry.engineKey, _ = s.Authz.EngineKey(resourceName)
 	}
-	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s", engineKey, identity.Key(), identity.UID, proxyID)
-	sum := sha256.Sum256([]byte(key))
-	return engineKey + "\x00proxy:" + hex.EncodeToString(sum[:])
-}
-
-func (s *Server) proxyCacheKeyFor(entry *serverStream, resourceName string) string {
-	engineKey := entry.engineKey
-	if engineKey == "" {
-		var ok bool
-		engineKey, ok = s.Authz.EngineKey(resourceName)
-		if !ok {
-			return ""
-		}
-	}
-	if entry.proxyKey == "" || entry.engineKey != engineKey {
-		entry.engineKey = engineKey
-		entry.proxyKey = proxyCacheKey(engineKey, entry.identity, entry.proxyID)
-	}
-	return entry.proxyKey
-}
-
-// retryBase strips the retry suffix from a version.
-func retryBase(version string) string {
-	if i := strings.Index(version, retryVersionSuffix); i > 0 {
-		return version[:i]
-	}
-	return version
-}
-
-// retryAttempt returns the retry number encoded in a version, or 0 for an
-// accepted version.
-func retryAttempt(version string) int {
-	i := strings.Index(version, retryVersionSuffix)
-	if i <= 0 {
-		return 0
-	}
-	attempt, err := strconv.Atoi(version[i+len(retryVersionSuffix):])
-	if err != nil || attempt < 0 {
-		return 0
-	}
-	return attempt
+	return entry.engineKey
 }
 
 // lifecycleKey carries the stream's cancel function from the interceptor into
@@ -176,21 +123,27 @@ type serverStream struct {
 	resourceName string
 	engineKey    string
 	proxyID      string
-	proxyKey     string
-	proxyBound   bool
+	// proxyKey keys the proxy's delivery record; it is set once engineKey is.
+	proxyKey string
+	// lease is the tag snapshot the stream is served from.
+	lease *tagLease
 	// ackedVersion is the version the proxy last acknowledged on this stream.
 	ackedVersion string
 
 	mu          sync.Mutex
 	lastVersion string
 	lastNonce   string
-	nackKey     string
 	requested   atomic.Bool
 	authTimer   *time.Timer
-	// retryPending is true while a rejected-configuration retry is scheduled.
-	// retryTimer is that retry, kept so ACK and stream close can cancel it.
-	retryPending bool
+	// retryTimer runs the retry of a rejected configuration after its delay,
+	// retryEngine is the Engine it waits on, retryVersion the content version
+	// whose rejection it answers, and nackedNonce the nonce of the last response
+	// sent when it was armed, empty if none was; the timer is nil when no retry
+	// waits.
 	retryTimer   *time.Timer
+	retryEngine  string
+	retryVersion string
+	nackedNonce  string
 	closed       bool
 }
 
@@ -215,9 +168,10 @@ type Server struct {
 
 	srv xdsserver.Server
 
-	streams   sync.Map // int64 -> *serverStream
-	nacks     sync.Map // nackKey(resource, session) -> nackState
-	responses *responseBudget
+	streams sync.Map // int64 -> *serverStream
+	// deliveries records what each proxy was last sent and acknowledged.
+	deliveries *deliveries
+	responses  *responseBudget
 	// authSlots holds one token per request waiting for its token review.
 	authSlots chan struct{}
 	// permits holds one token per token review for a new stream in
@@ -250,6 +204,7 @@ func NewServer(store *SnapshotStore, auth *Authenticator, authz *AuthzIndex, str
 		Logger:       logr.Discard(),
 		RetryDelay:   2 * time.Second,
 		authDeadline: authenticationDeadline,
+		deliveries:   newDeliveries(store, recordsPerStream*limits.MaxStreams),
 		responses:    newResponseBudget(),
 		authSlots:    make(chan struct{}, max(1, limits.MaxStreams/authenticationShare)),
 		permits:      make(chan struct{}, max(1, limits.MaxStreams/authenticationShare)),
@@ -257,6 +212,8 @@ func NewServer(store *SnapshotStore, auth *Authenticator, authz *AuthzIndex, str
 		perNamespace: make(map[string]int),
 		perPod:       make(map[string]int),
 	}
+	store.setOnChange(s.wakeRejected)
+	metrics.SetStreamsAdmittedSource(func() float64 { return float64(s.openStreams.Load()) })
 	s.srv = xdsserver.NewServer(context.Background(), store.cache, xdsserver.CallbackFuncs{
 		StreamOpenFunc:     s.onStreamOpen,
 		StreamRequestFunc:  s.onStreamRequest,
@@ -453,16 +410,30 @@ func requestPeerContext(r *http.Request) context.Context {
 	return peer.NewContext(r.Context(), &peer.Peer{Addr: net.TCPAddrFromAddrPort(address)})
 }
 
+// lifecycleCloses is every lifecycle-owned stream close cause, with the
+// bounded gRPC status returned to the client and its stream_closes_total label.
+var lifecycleCloses = []struct {
+	err     error
+	code    codes.Code
+	message string
+	label   string
+}{
+	{ErrRevoked, codes.PermissionDenied, "resource is not authorized", StreamCloseRevoked},
+	{ErrRevalidateFailed, codes.Unauthenticated, "authentication failed", StreamCloseRevalidateFailed},
+	{ErrLifetimeExpired, codes.Unavailable, "stream must be re-established", StreamCloseLifetimeExpired},
+	// The listener closes connections while the registry cancels streams, so
+	// a shutdown close is not reliably labelled with this cause.
+	{ErrServerShutdown, codes.Unavailable, "stream must be re-established", StreamCloseOther},
+	{ErrResubscribe, codes.Unavailable, "stream must be re-established", StreamCloseResubscribe},
+}
+
 // lifecycleStatus maps a stream close cause to the bounded gRPC status
 // returned to the client, or nil when the cause is not lifecycle-owned.
 func lifecycleStatus(cause error) error {
-	switch cause {
-	case ErrRevoked:
-		return status.Error(codes.PermissionDenied, "resource is not authorized")
-	case ErrRevalidateFailed:
-		return status.Error(codes.Unauthenticated, "authentication failed")
-	case ErrLifetimeExpired, ErrServerShutdown, ErrResubscribe:
-		return status.Error(codes.Unavailable, "stream must be re-established")
+	for _, entry := range lifecycleCloses {
+		if cause == entry.err {
+			return status.Error(entry.code, entry.message)
+		}
 	}
 	return nil
 }
@@ -583,7 +554,7 @@ func (s *Server) onStreamOpen(ctx context.Context, streamID int64, _ string) err
 	return nil
 }
 
-func (s *Server) onStreamRequest(streamID int64, req *discoveryv3.DiscoveryRequest) error {
+func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discoveryv3.DiscoveryRequest) error {
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
 		return status.Error(codes.Unauthenticated, "authentication failed")
@@ -605,10 +576,16 @@ func (s *Server) onStreamRequest(streamID int64, req *discoveryv3.DiscoveryReque
 	pinRequestNode(entry, req)
 
 	if req.GetErrorDetail() != nil {
+		if entry.ignoresRejection(req) {
+			s.Metrics.Nack("ignored")
+			entry.keepWatch(req)
+			return nil
+		}
 		s.Metrics.Nack("rejected")
 		// A proxy that rejects a configuration because the remote module is not
-		// cached yet only re-applies it on a new subscription, so end the
-		// stream with a retryable status. Envoy can send the NACK as the first
+		// cached yet builds only bytes it has not received, and only when it
+		// subscribes again, so end the stream with a retryable status once the
+		// retry delay has passed. Envoy can send the NACK as the first
 		// message of a reconnected stream, before any subscription was recorded
 		// and possibly without resource_names. The resource is still
 		// client-controlled, so authorize it before it can change a retry
@@ -620,14 +597,16 @@ func (s *Server) onStreamRequest(streamID int64, req *discoveryv3.DiscoveryReque
 		if err := s.authorizeStream(entry, rejected); err != nil {
 			return err
 		}
-		if err := s.spendResponse(entry); err != nil {
-			return err
-		}
+		// The cache answers a request whose version differs from its snapshot's
+		// with the full resource, and Envoy accepts the bytes it just rejected
+		// without building them. The request stays parked under the node no
+		// snapshot answers, so a rejection spends none of the response budget,
+		// and the retry resets the stream.
 		req.ResourceNames = []string{rejected}
 		// A NACK's version_info is the last version the proxy ACCEPTED, not the
-		// version it rejected. Prefer the last response on this stream and fall
-		// back to the currently published snapshot.
-		s.resubscribeRejected(entry, rejected, s.rejectedVersion(entry, req, rejected))
+		// version it rejected: the response nonce names the response on this
+		// stream, and a rejection replayed on a new stream names none.
+		s.resubscribeRejected(entry, rejected, entry.answered(req))
 		return nil
 	}
 
@@ -670,25 +649,25 @@ func (s *Server) onStreamRequest(streamID int64, req *discoveryv3.DiscoveryReque
 			s.Metrics.AuthFailure("unauthorized")
 			return status.Error(codes.Unavailable, "authorization is not ready")
 		}
-		req.Node.Id = s.watchNode(entry, name, engineKey, req.GetVersionInfo())
+		req.Node.Id = s.watchNode(entry, engineKey, req.GetVersionInfo())
 		return nil
 	}
 
 	if req.GetResponseNonce() != "" {
 		s.Metrics.Ack()
-		// Do not cancel a pending retry here: Envoy sends an ACK for the last
-		// accepted version immediately after a cold-start NACK, and the retry
-		// has not published its derived version yet. Only stream close cancels
-		// it, so a rejected configuration is still republished.
-		s.clearNack(entry)
-		s.ackProxyRetry(entry, req.GetVersionInfo())
+		// A pending retry is left to run: only stream close or a newer
+		// rejection replaces it.
+		if version, acked, ok := parseWireVersion(entry.answered(req)); ok {
+			s.deliveries.acknowledged(entry.proxyKey, delivered{version: version, tag: acked})
+		}
 		// A proxy may repeat its acknowledgement; log each version once.
 		if req.GetVersionInfo() != entry.ackedVersion {
 			entry.ackedVersion = req.GetVersionInfo()
-			s.Logger.Info("ECDS configuration accepted by proxy", "resource", entry.resourceName, "version", req.GetVersionInfo())
+			s.Logger.Info("ECDS configuration accepted by proxy",
+				"resource", entry.resourceName, "proxy", entry.proxyID, "version", req.GetVersionInfo())
 		}
 	}
-	req.Node.Id = s.watchNode(entry, name, entry.engineKey, req.GetVersionInfo())
+	req.Node.Id = s.watchNode(entry, entry.engineKey, req.GetVersionInfo())
 	return nil
 }
 
@@ -778,8 +757,8 @@ func (s *Server) authorized(entry *serverStream, resourceName string) bool {
 }
 
 // spendResponse charges the stream's identity for a request the cache answers
-// with the full resource: a new subscription, a request before the first
-// response, or a rejection.
+// with the full resource: a new subscription or a request before the first
+// response. A rejection is parked and never answered, so it is not charged.
 func (s *Server) spendResponse(entry *serverStream) error {
 	key, share := "pod/"+entry.identity.PodUID, 1
 	if entry.identity.PodUID == "" {
@@ -812,53 +791,65 @@ func pinRequestNode(entry *serverStream, req *discoveryv3.DiscoveryRequest) {
 		entry.proxyID = truncateUTF8(id, maxNodeIDBytes)
 	}
 	if entry.proxyID == "" {
-		entry.proxyID = entry.identity.Key() + "/" + entry.identity.UID
+		// shortcut: clients that report no Node.Id are told apart by the pod their token is bound to, and share a record by identity when it is not; require Node.Id to isolate them.
+		entry.proxyID = entry.identity.Key() + "/" + entry.identity.UID + "/" + entry.identity.PodUID
 	}
 	if req.Node == nil {
 		req.Node = &corev3.Node{}
 	} else {
 		proto.Reset(req.Node)
 	}
-	req.Node.Id = entry.engineKey
-	if entry.proxyBound {
-		req.Node.Id = entry.proxyKey
-	}
+	// No snapshot answers this node; a request names the node it watches.
+	req.Node.Id = parkedNode
 }
 
-func (s *Server) ackProxyRetry(entry *serverStream, version string) {
-	if entry.proxyBound && s.Store != nil {
-		s.Store.AckRejected(entry.proxyKey, version)
-	}
-}
-
-func (s *Server) watchNode(entry *serverStream, resourceName, engineKey, version string) string {
-	proxyKey := proxyCacheKey(engineKey, entry.identity, entry.proxyID)
-	if entry.proxyKey != proxyKey && entry.proxyBound && s.Store != nil {
-		s.Store.ReleaseRejectedRetry(entry.proxyKey)
-		entry.proxyBound = false
+// watchNode returns the cache node a stream watches its Engine on: the node of
+// the tag snapshot it is served from. The first request of a stream reports the
+// version the proxy last accepted, which the store serves again when it is a tag
+// of the Engine's current content.
+func (s *Server) watchNode(entry *serverStream, engineKey, claim string) string {
+	if lease := entry.lease; lease != nil {
+		if lease.engineKey == engineKey {
+			return lease.node()
+		}
+		s.Store.Release(*lease)
+		entry.lease = nil
 	}
 	entry.engineKey = engineKey
-	entry.proxyKey = proxyKey
-	if entry.proxyBound {
-		return proxyKey
+	entry.proxyKey = proxyCacheKey(engineKey, entry.identity, entry.proxyID)
+	lease, err := s.leaseFor(entry, claim)
+	if err != nil {
+		s.Logger.Error(err, "acquire snapshot", "engine", engineKey)
+		return parkedNode
 	}
-	if s.Store != nil {
-		bound, err := s.Store.BindRejectedRetry(resourceName, proxyKey, version)
-		if err != nil {
-			s.Logger.Error(err, "bind proxy retry snapshot", "resource", resourceName)
-		} else if bound {
-			entry.proxyBound = true
-			return proxyKey
-		}
-	}
-	return engineKey
+	entry.lease = &lease
+	return lease.node()
 }
 
-// resubscribeRejected reports whether the rejected configuration should end the
-// stream so the proxy resubscribes. A cold proxy rejects the first push because
-// the remote module is not cached yet, and Envoy never asks for that resource
-// again on its own; the reconnect gives it the configuration once the fetch has
-// completed.
+// leaseFor holds the tag snapshot the proxy is sent, which is never a tag the
+// proxy was sent and did not acknowledge: Envoy accepts bytes it rejected,
+// when it is sent them again, without building them, and a rejection may never
+// have reached this process. That tag is retired and the proxy gets the next.
+// A tag the proxy reported having accepted, and the Engine serves, is its own
+// word that it built it. Another proxy's response can evict this proxy's record,
+// which advances the Engine in the same step, between the lease and the check of
+// the record, which then finds nothing: the tag must still be the Engine's
+// current one afterwards.
+func (s *Server) leaseFor(entry *serverStream, claim string) (tagLease, error) {
+	for {
+		lease, err := s.Store.Acquire(entry.engineKey, claim)
+		if err != nil || lease.claimed {
+			return lease, err
+		}
+		if !s.deliveries.unacknowledged(entry.proxyKey, lease.tag) && s.Store.isCurrent(entry.engineKey, lease.tag) {
+			return lease, nil
+		}
+		s.Store.Release(lease)
+		s.Store.Advance(entry.engineKey, lease.tag)
+		claim = ""
+	}
+}
+
 // rejectedResourceName returns the resource a NACK refers to. Envoy may send
 // it before the stream recorded its subscription, and a NACK replayed on a
 // reconnected stream may carry no resource_names at all: fall back to the
@@ -877,119 +868,133 @@ func (s *Server) rejectedResourceName(entry *serverStream, req *discoveryv3.Disc
 	return ""
 }
 
-// resubscribeRejected republishes the rejected configuration under a derived
-// version and ends the stream so the proxy resubscribes. A cold proxy rejects
-// the first push because the remote module is not cached yet, and Envoy never
-// asks for that resource again on its own; the reconnect gives it the
-// configuration once the fetch has completed.
+// resubscribeRejected schedules the retry of a rejected configuration: once the
+// delay has passed the stream is reset, so the proxy resubscribes and is sent
+// the Engine's current tag. A cold proxy rejects the first push because the
+// remote module is not cached yet, and Envoy never asks for that resource again
+// on its own; the reconnect gives it the configuration once the fetch has
+// completed. A rejection replaces a retry that still waits: the proxy has
+// rejected newer bytes since, and nothing else would retry them.
 func (s *Server) resubscribeRejected(entry *serverStream, resourceName, rejectedVersion string) {
-	if resourceName == "" || s.Store == nil || entry.session == nil {
+	if entry.session == nil {
 		return
 	}
-	proxyKey := s.proxyCacheKeyFor(entry, resourceName)
-	if proxyKey == "" {
+	engineKey := s.engineKeyFor(entry, resourceName)
+	if engineKey == "" {
 		return
 	}
-	// The retry ladder belongs to this proxy. A reconnect reuses its derived
-	// version without advancing retries for other replicas.
-	version := rejectedVersion
-	if current, err := s.Store.CurrentVersionFor(resourceName, proxyKey); err == nil {
-		version = current
+	entry.proxyKey = proxyCacheKey(engineKey, entry.identity, entry.proxyID)
+
+	// Giving up is not an option: a stranded pod stays fail-closed forever. The
+	// delay grows with the proxy's rejections in a row, across its streams, and
+	// ends with its next acknowledgement or other content than it rejected.
+	// The rejection names the response it answers. One replayed on a new stream
+	// names none: the proxy rejected what it was last sent.
+	version, t, _ := parseWireVersion(rejectedVersion)
+	attempts, rejected := s.deliveries.rejected(entry.proxyKey, delivered{version: version, tag: t})
+	// Envoy accepts the bytes it rejected, when it is sent them again, without
+	// building them: the next generation gives the proxy other bytes. Bytes of
+	// content the Engine has left are not sent again, and burn no generation.
+	if current, ok := s.Store.Get(engineKey); ok && current.Version == rejected.version {
+		s.Store.Advance(engineKey, rejected.tag)
 	}
-	base := retryBase(version)
-	attempt := retryAttempt(version) + 1
-
-	// The budget is per stream: replicas of a Gateway must not spend each
-	// other's attempts. Retries of the same content carry a derived version;
-	// count them against the version the Engine accepted. Giving up is not an
-	// option: a stranded pod stays fail-closed forever, and the entry is
-	// reclaimed on ACK and stream close.
-	key := nackKey(resourceName, entry.session.ID)
-
-	// Envoy never re-applies a version it rejected, and the remote module fetch
-	// it started needs to finish first: publish a derived version and close the
-	// stream so the proxy resubscribes and applies it from the code cache.
-	// Repeated NACKs before the timer fires must not schedule more timers or
-	// advance the proxy's version more than once.
-	entry.mu.Lock()
-	if entry.retryPending || entry.closed {
-		entry.mu.Unlock()
-		return
-	}
-	entry.retryPending = true
-	entry.mu.Unlock()
-
-	// Record the budget before the timer exists: a zero RetryDelay can fire
-	// immediately, and a post-close recordNack would leak a map entry.
-	s.trackNack(entry, key)
-	state := s.recordNack(key, base)
 	s.Logger.Info("resubscribing proxy after rejected configuration",
-		"resource", resourceName, "version", rejectedVersion, "attempt", attempt, "rejections", state.attempts)
+		"resource", resourceName, "proxy", entry.proxyID, "version", rejectedVersion, "rejections", attempts)
 
 	entry.mu.Lock()
-	if entry.closed || !entry.retryPending {
-		entry.cancelRetryLocked()
-		entry.mu.Unlock()
+	defer entry.mu.Unlock()
+	if entry.closed {
 		return
 	}
-	entry.retryTimer = time.AfterFunc(nackDelay(s.RetryDelay, attempt), func() {
-		s.runRejectedRetry(entry, resourceName, proxyKey, base, attempt)
-	})
-	entry.mu.Unlock()
+	entry.cancelRetryLocked()
+	entry.retryEngine, entry.retryVersion, entry.nackedNonce = engineKey, rejected.version, entry.lastNonce
+	entry.retryTimer = time.AfterFunc(nackDelay(s.RetryDelay, attempts), func() { s.runRejectedRetry(entry) })
+	// The Engine may have new content since the response was sent: the proxy is
+	// sent it at once, as when the content changes while the retry waits. Asked
+	// once the retry waits, so that content published at any moment either finds
+	// the retry or is seen here.
+	if current, ok := s.Store.Get(engineKey); ok && rejected.version != "" && current.Version != rejected.version {
+		entry.retryTimer.Reset(0)
+	}
 }
 
-// runRejectedRetry publishes a proxy-scoped retry once the delay elapses. It
-// takes ownership of the pending retry under entry.mu first, so a stream close
-// or ACK can cancel it without publishing after closure.
-func (s *Server) runRejectedRetry(entry *serverStream, resourceName, proxyKey, base string, attempt int) {
+// ignoresRejection reports whether a rejection adds nothing to what the stream
+// has done. A rejection of a response other than the last one sent on the stream
+// is stale, and go-control-plane skips it too: the proxy has been sent other bytes
+// since, which neither a reset of the stream nor a longer back-off should answer.
+// A rejection while a retry waits for the last response sent, or for none, is a
+// repeat of the one that armed it, whatever nonce it carries; it would be counted,
+// logged and rescheduled each time it is sent. The first rejection of a stream, as
+// one replayed from an earlier stream is, is new whatever its nonce.
+func (entry *serverStream) ignoresRejection(req *discoveryv3.DiscoveryRequest) bool {
+	nonce := req.GetResponseNonce()
 	entry.mu.Lock()
-	if entry.closed || !entry.retryPending {
-		entry.mu.Unlock()
-		return
+	defer entry.mu.Unlock()
+	if entry.lastNonce != "" && nonce != entry.lastNonce {
+		return true
 	}
-	entry.retryPending = false
+	return entry.retryTimer != nil && entry.nackedNonce == entry.lastNonce
+}
+
+// keepWatch leaves the stream's subscription as it is for an ignored rejection.
+// go-control-plane replaces the stream's watch with the one the request names,
+// and a watch it created after an acknowledgement does not know the nonce it
+// would otherwise skip the request by. Unless a retry waits for the stream to be
+// reset, the stream keeps its watch on its snapshot, as of the version last sent
+// so that nothing is sent again.
+func (entry *serverStream) keepWatch(req *discoveryv3.DiscoveryRequest) {
+	req.ResourceNames = []string{entry.resourceName}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.retryTimer == nil && entry.lease != nil {
+		req.Node.Id, req.VersionInfo = entry.lease.node(), entry.lastVersion
+	}
+}
+
+// runRejectedRetry resets the stream once the retry delay has elapsed. A stream
+// that closed, or whose retry a newer rejection replaced, has no timer left.
+func (s *Server) runRejectedRetry(entry *serverStream) {
+	entry.mu.Lock()
+	waiting := entry.retryTimer != nil
 	entry.retryTimer = nil
-	// Keep entry.mu while checking registration and bumping. onStreamClosed
-	// takes the same lock before it marks the entry closed and removes it, so a
-	// retry either completes while the stream is still registered or is
-	// cancelled; it cannot mutate a proxy snapshot after closure.
-	if _, ok := s.streams.Load(entry.streamID); !ok {
-		entry.mu.Unlock()
-		return
-	}
-	err := s.Store.BumpRejected(resourceName, proxyKey, base, attempt)
-	if errors.Is(err, errSnapshotAdvanced) {
-		// A newer snapshot supersedes the retry. A stream already sent it
-		// keeps going; another, such as one whose first message was the
-		// rejection, resubscribes to receive it.
-		if current, currentErr := s.Store.CurrentVersionFor(resourceName, proxyKey); currentErr == nil && current == entry.lastVersion {
-			entry.mu.Unlock()
-			return
-		}
-		err = nil
-	}
 	entry.mu.Unlock()
-	if err != nil {
-		s.Logger.Error(err, "republish rejected configuration", "resource", resourceName)
-		return
+	if waiting {
+		s.Streams.ResetStream(entry.session.ID)
 	}
-	s.Streams.ResetStream(entry.session.ID)
 }
 
-// cancelRetryLocked cancels a pending rejected-configuration retry. Caller
+// wakeRejected runs the retry of every stream that waits on a rejection of other
+// content than the Engine has now, so that the proxy resubscribes and receives it
+// instead of waiting out the delay. A stream that rejected the Engine's content
+// keeps its delay, which its module fetch needs: it can receive and reject a
+// publication before the notice of that publication runs.
+func (s *Server) wakeRejected(engineKey string) {
+	current, ok := s.Store.Get(engineKey)
+	if !ok {
+		return
+	}
+	s.streams.Range(func(_, value any) bool {
+		entry := value.(*serverStream)
+		entry.mu.Lock()
+		if entry.retryTimer != nil && entry.retryEngine == engineKey && entry.retryVersion != current.Version {
+			entry.retryTimer.Reset(0)
+		}
+		entry.mu.Unlock()
+		return true
+	})
+}
+
+// cancelRetryLocked cancels a waiting rejected-configuration retry. Caller
 // holds entry.mu.
 func (entry *serverStream) cancelRetryLocked() {
 	if entry.retryTimer != nil {
 		entry.retryTimer.Stop()
 		entry.retryTimer = nil
 	}
-	entry.retryPending = false
 }
 
-// nackDelay doubles the base delay for every retry rung of the same content,
-// starting at the configured RetryDelay. A rung, not the per-stream budget,
-// sets the backoff: each retry closes the stream, so the proxy's published
-// version survives reconnect and records how often the content was rejected.
+// nackDelay doubles the base delay for every rejection in a row after the
+// first, starting at the configured RetryDelay and capped at nackRetryMaxDelay.
 func nackDelay(base time.Duration, attempt int) time.Duration {
 	if base <= 0 || attempt <= 1 {
 		return base
@@ -1004,61 +1009,14 @@ func nackDelay(base time.Duration, attempt int) time.Duration {
 	return delay
 }
 
-// trackNack records the stream's budget entry so its ACK and close can reclaim
-// it. A stream budgets one resource at a time; switching drops the previous
-// entry instead of leaking it.
-func (s *Server) trackNack(entry *serverStream, key string) {
-	entry.mu.Lock()
-	previous := entry.nackKey
-	entry.nackKey = key
-	entry.mu.Unlock()
-	if previous != "" && previous != key {
-		s.nacks.Delete(previous)
-	}
-}
-
-// clearNack drops the stream's budget entry on ACK or stream close so closed
-// streams cannot leak budget entries.
-func (s *Server) clearNack(entry *serverStream) {
-	entry.mu.Lock()
-	key := entry.nackKey
-	entry.nackKey = ""
-	entry.mu.Unlock()
-	if key != "" {
-		s.nacks.Delete(key)
-	}
-}
-
-// recordNack increments the retry attempt for key without losing concurrent
-// updates. Sync.Map has no atomic read-modify-write, so compare and swap in a
-// loop.
-func (s *Server) recordNack(key, version string) nackState {
-	for {
-		prev, ok := s.nacks.Load(key)
-		if !ok {
-			state := nackState{version: version, attempts: 1}
-			actual, loaded := s.nacks.LoadOrStore(key, state)
-			if !loaded {
-				return state
-			}
-			prev = actual
-		}
-		current := prev.(nackState)
-		state := nackState{version: version}
-		if current.version == version {
-			state = current
-		}
-		state.attempts++
-		if s.nacks.CompareAndSwap(key, prev, state) {
-			return state
-		}
-	}
-}
-
-// onStreamResponse records the version and nonce last sent on the stream. A
-// NACK identifies that response by nonce; its version_info is the previously
-// accepted version, so it cannot identify the rejected content by itself.
+// onStreamResponse records the version and nonce last sent on the stream, and
+// the version and tag in the proxy's delivery record. A NACK identifies that
+// response by nonce; its version_info is the previously accepted version, so it
+// cannot identify the rejected content by itself.
 func (s *Server) onStreamResponse(_ context.Context, streamID int64, _ *discoveryv3.DiscoveryRequest, resp *discoveryv3.DiscoveryResponse) {
+	// go-control-plane calls this once per response, just before Send, so a
+	// response whose write then fails is still counted.
+	s.Metrics.Response()
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
 		return
@@ -1068,35 +1026,25 @@ func (s *Server) onStreamResponse(_ context.Context, streamID int64, _ *discover
 	entry.lastVersion = resp.GetVersionInfo()
 	entry.lastNonce = resp.GetNonce()
 	entry.mu.Unlock()
+	if version, sent, ok := parseWireVersion(resp.GetVersionInfo()); ok {
+		s.deliveries.sent(entry.proxyKey, entry.engineKey, version, sent)
+	}
 }
 
-// rejectedVersion returns the version the proxy is rejecting. Envoy sends the
-// previous accepted version in version_info, so use the response nonce first and
-// fall back to the live snapshot for a NACK replayed on a fresh stream.
-func (s *Server) rejectedVersion(entry *serverStream, req *discoveryv3.DiscoveryRequest, resourceName string) string {
+// answered returns the version of the response a request answers: the last one
+// on the stream when the nonce says so. A NACK's version_info is the version the
+// proxy last accepted, so the nonce names the response it rejects; a rejection
+// replayed on a new stream names none, and neither does one with a stale nonce.
+func (entry *serverStream) answered(req *discoveryv3.DiscoveryRequest) string {
 	entry.mu.Lock()
-	lastVersion, lastNonce := entry.lastVersion, entry.lastNonce
-	entry.mu.Unlock()
-	if lastVersion != "" && lastNonce != "" && req.GetResponseNonce() == lastNonce {
-		return lastVersion
+	defer entry.mu.Unlock()
+	if entry.lastNonce != "" && req.GetResponseNonce() == entry.lastNonce {
+		return entry.lastVersion
 	}
-	// This store read on the request path relies on the cache not blocking in a
-	// response send; re-check that assumption when go-control-plane is bumped.
-	if s.Store == nil || resourceName == "" {
-		return ""
-	}
-	proxyKey := s.proxyCacheKeyFor(entry, resourceName)
-	if proxyKey == "" {
-		return ""
-	}
-	version, err := s.Store.CurrentVersionFor(resourceName, proxyKey)
-	if err != nil {
-		return ""
-	}
-	return version
+	return ""
 }
 
-func (s *Server) onStreamClosed(streamID int64, _ *corev3.Node) {
+func (s *Server) onStreamClosed(_ context.Context, streamID int64, _ *corev3.Node) {
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
 		// A refused open also triggers the closed callback; it stored no
@@ -1114,21 +1062,19 @@ func (s *Server) onStreamClosed(streamID int64, _ *corev3.Node) {
 		entry.authTimer.Stop()
 	}
 	entry.cancelRetryLocked()
-	proxyKey, proxyBound := entry.proxyKey, entry.proxyBound
-	entry.proxyBound = false
 	s.streams.Delete(streamID)
 	entry.mu.Unlock()
-	s.clearNack(entry)
-	if proxyBound && s.Store != nil {
-		s.Store.ReleaseRejectedRetry(proxyKey)
+	if entry.lease != nil {
+		s.Store.Release(*entry.lease)
+		entry.lease = nil
 	}
 }
 
 // The operator itself makes a proxy resubscribe at most once per
 // rejected-configuration retry (RetryDelay, 2s at the fastest rung), and each
-// retry costs a rejection plus a new subscription, so a proxy needs about one
-// full response per second at most. The burst absorbs reconnect storms such as
-// an operator restart or stream lifetime expiry.
+// retry costs one new subscription, so a proxy needs about one full response
+// per second at most. The burst absorbs reconnect storms such as an operator
+// restart or stream lifetime expiry.
 const (
 	responseBudgetRate  = 1 // full responses per second
 	responseBudgetBurst = 16

@@ -42,6 +42,20 @@ yaml.add_representer(LiteralBlockStr, _represent_literal_block_str)
 # Resource kinds to include as extra bundle manifests (beyond CRDs and the CSV).
 BUNDLE_RESOURCE_KINDS = {"Service"}
 
+# The bundle is rendered for OpenShift, where the chart takes the xDS serving
+# certificate from the service CA: the Service annotation issues the key pair,
+# and the Deployment mounts this ConfigMap for the CA. It must ship with the
+# bundle or the operator pod never starts. Other ConfigMaps stay out.
+SERVICE_CA_BUNDLE_ANNOTATION = "service.beta.openshift.io/inject-cabundle"
+
+
+def is_bundle_manifest(doc: dict) -> bool:
+    """Report whether a rendered document ships as an extra bundle manifest."""
+    if doc.get("kind") in BUNDLE_RESOURCE_KINDS:
+        return True
+    annotations = doc.get("metadata", {}).get("annotations") or {}
+    return doc.get("kind") == "ConfigMap" and annotations.get(SERVICE_CA_BUNDLE_ANNOTATION) == "true"
+
 # Kinds rendered by Helm that are NOT included in the bundle.
 EXCLUDED_KINDS = {"Namespace", "PodDisruptionBudget", "ServiceMonitor",
                   "ServiceAccount", "ClusterRole", "ClusterRoleBinding",
@@ -431,7 +445,7 @@ def main():
     override_container_image(deployment, args.image)
     sa_name = service_account["metadata"]["name"]
 
-    extra_manifests = [strip_helm_labels(d) for d in docs if d.get("kind") in BUNDLE_RESOURCE_KINDS]
+    extra_manifests = [strip_helm_labels(d) for d in docs if is_bundle_manifest(d)]
 
     alm_examples = load_owned_cr_examples(args.samples_dir)
     print(f"  alm-examples: {len(alm_examples)} owned CR(s) from {args.samples_dir}", file=sys.stderr)

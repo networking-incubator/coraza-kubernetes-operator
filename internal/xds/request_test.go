@@ -74,7 +74,7 @@ func TestStreamRefusesForeignTypeURLs(t *testing.T) {
 	}
 
 	require.Zero(t, fixture.watches(""), "requests with a foreign type URL must not retain watches")
-	require.Zero(t, fixture.watches(testNamespace+"/"+streamEngine))
+	require.Zero(t, fixture.watches(fixture.node(0)))
 	require.Equal(t, float64(requests), testutil.ToFloat64(fixture.metrics.refusals.WithLabelValues(RefusalInvalidRequest)))
 	fixture.requireNoStreams(t)
 }
@@ -98,7 +98,7 @@ func TestStreamAckWithForeignVersionSendsNothing(t *testing.T) {
 	expectNoResult(t, updates)
 
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
-	require.Equal(t, "sha256:v2", expectResult(t, updates).GetVersionInfo())
+	require.Equal(t, fixture.wire("v2", 0), expectResult(t, updates).GetVersionInfo())
 }
 
 // An identity authorized for nothing is refused before it takes a registry
@@ -216,8 +216,8 @@ func TestStreamKeepsOnlyPinnedNode(t *testing.T) {
 	_, err = recvNext()
 	require.NoError(t, err)
 
-	node := fixture.store.cache.GetStatusInfo(testNamespace + "/" + streamEngine).GetNode()
-	require.Equal(t, testNamespace+"/"+streamEngine, node.GetId())
+	node := fixture.store.cache.GetStatusInfo(fixture.node(0)).GetNode()
+	require.Equal(t, fixture.node(0), node.GetId())
 	require.Nil(t, node.GetMetadata())
 	require.Empty(t, node.GetCluster())
 }
@@ -318,7 +318,7 @@ func TestStreamFirstNackRetrySupersededByNewerSnapshot(t *testing.T) {
 	require.Equal(t, codes.Unavailable, recvCode(t, stream), "the stream must be resubscribed")
 
 	resubscribed := fixture.open(t, validToken, fixture.resourceName)
-	require.Equal(t, "sha256:v2", recv(t, resubscribed).GetVersionInfo())
+	require.Equal(t, fixture.wire("v2", 0), recv(t, resubscribed).GetVersionInfo())
 }
 
 // A NACK that names no resource is resolved to the one fresh grant, ignoring
@@ -346,44 +346,4 @@ func TestStreamNamelessNackIgnoresStaleGrants(t *testing.T) {
 	fixture.authz.entries[fresh.ResourceName] = fresh
 	fixture.authz.mu.Unlock()
 	require.Empty(t, fixture.authz.soleResource(fixture.identity), "two fresh grants are ambiguous")
-}
-
-// A stream that rejected a version, then accepted it once resent, keeps going
-// when its retry runs after a newer snapshot was sent to it: that snapshot
-// supersedes the retry.
-func TestStreamNackRetrySupersededOnStreamSentNewerSnapshot(t *testing.T) {
-	fixture := newStreamFixture(t)
-	fixture.server.RetryDelay = 300 * time.Millisecond
-	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
-	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken), 5*time.Second)
-	defer cancel()
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
-	send(t, stream, &discoveryv3.DiscoveryRequest{Node: &corev3.Node{Id: "proxy-nack"}, ResourceNames: []string{fixture.resourceName}})
-	first := recv(t, stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, ResponseNonce: first.GetNonce(),
-		ErrorDetail: status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	})
-	// The rejected version is sent again, and this time accepted.
-	resent := recv(t, stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: resent.GetVersionInfo(), ResponseNonce: resent.GetNonce(),
-	})
-	node := testNamespace + "/" + streamEngine
-	require.Eventually(t, func() bool { return fixture.watches(node) == 1 }, 5*time.Second, time.Millisecond)
-	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
-	require.Equal(t, "sha256:v2", recv(t, stream).GetVersionInfo())
-
-	// Past the retry delay the stream is still open.
-	received := make(chan error, 1)
-	go func() {
-		_, err := stream.Recv()
-		received <- err
-	}()
-	select {
-	case err := <-received:
-		t.Fatalf("the stream ended or answered after its retry: %v", err)
-	case <-time.After(3 * fixture.server.RetryDelay):
-	}
 }

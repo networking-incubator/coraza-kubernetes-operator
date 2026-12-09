@@ -19,7 +19,7 @@ run from the repository root:
 make demo
 ```
 
-By default, `make demo` downloads the published CRS-enabled `coraza-rs` v0.0.2 artifact,
+By default, `make demo` downloads the published CRS-enabled `coraza-rs` v0.0.3-rc.2 artifact,
 verifies its SHA-256 digest, and bundles it into the operator image. It then creates the
 cluster with Istio (Sail operator), installs the operator, applies `config/samples`, and
 asserts that a normal request passes while the demo attacks are blocked:
@@ -28,6 +28,8 @@ asserts that a normal request passes while the demo attacks are blocked:
   allowed  GET /                      -> 200 (want 200)
   blocked  GET /?q=evilmonkey         -> 403 (want 403)
   blocked  GET /?q=evildata           -> 403 (want 403, @pmFromFile RuleData)
+  blocked  GET /?q=select+*+from+users -> 403 (want 403, block action)
+  blocked  GET /?q=<script>alert(1)</script> -> 403 (want 403, block action)
 ```
 
 Requirements: Docker, `kind`, `helm`, `kubectl`, `python3`, `curl`, `sha256sum`, and
@@ -77,6 +79,10 @@ helm upgrade --install coraza-kubernetes-operator \
 
 {{% alert title="Namespace conflict on versions 0.4.0 and earlier" color="warning" %}}
 Versions 0.4.0 and earlier have a bug where the first install fails with `namespaces "coraza-system" already exists`. If you hit this error, run the same command again. The first run creates the namespace and a failed release record; the second run succeeds because Helm treats it as an upgrade, which patches the existing namespace instead of trying to create it.
+{{% /alert %}}
+
+{{% alert title="WAF traffic metrics" color="info" %}}
+To get per-Engine request and block metrics, the operator needs the address of an OpenTelemetry collector. Add `--set-string observability.collectorAddress=waf-collector.coraza-system.svc.cluster.local:4317` to the install command and deploy the collector as described in [Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}}). You can also add it later with `helm upgrade`.
 {{% /alert %}}
 
 For more installation options (version pinning, custom values), see the [Install on Kubernetes with Helm]({{< relref "../howto/install-kubernetes-helm" >}}) how-to guide.
@@ -175,21 +181,15 @@ kubectl wait -n waf-tutorial gateway/waf-gateway \
 
 ## Step 4: Define Firewall Rules
 
-Create **RuleSource** resources with SecLang. The first sets the base Coraza configuration; the second blocks requests whose query string contains the word "attack":
+Apply the recommended Coraza configuration as your `base-rules` **RuleSource**.
+It enables enforcement and adds JSON/XML parsing and rules for malformed requests.
+
+{{< recommended-conf kubectl >}}
+
+Add a second **RuleSource** that blocks requests whose query string contains the word "attack":
 
 ```bash
 kubectl apply -n waf-tutorial -f - <<EOF
-apiVersion: waf.k8s.coraza.io/v1alpha1
-kind: RuleSource
-metadata:
-  name: base-rules
-spec:
-  rules: |
-    SecRuleEngine On
-    SecRequestBodyAccess On
-    SecRequestBodyLimit 13107200
-    SecResponseBodyAccess Off
----
 apiVersion: waf.k8s.coraza.io/v1alpha1
 kind: RuleSource
 metadata:
@@ -304,4 +304,5 @@ kubectl delete namespace waf-tutorial
 
 - Learn how to [create more complex firewall rules]({{< relref "../howto/creating-firewall-rules" >}}).
 - Deploy the [OWASP CoreRuleSet]({{< relref "../howto/using-coreruleset" >}}) for comprehensive protection.
+- Collect [WAF traffic metrics]({{< relref "../howto/monitoring-waf-traffic" >}}): requests passed and blocked per Engine.
 - Read the [Architecture]({{< relref "../explanation/architecture" >}}) overview to understand how the operator works.

@@ -154,8 +154,8 @@ build.binaries:
 build: manifests generate fmt vet lint build.binaries
 
 .PHONY: build.image
-build.image: container-engine-detect
-	$(CONTAINER_TOOL) build $(OCI_LABELS_OPERATOR) -t ${CONTROLLER_MANAGER_CONTAINER_IMAGE} .
+build.image: container-engine-detect ## Build the operator image for the host platform
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py ${CONTROLLER_MANAGER_CONTAINER_IMAGE} $(OCI_LABELS_OPERATOR) .
 
 .PHONY: build.installer
 build.installer: manifests generate helm.sync ## Build a single install manifest (CRDs + operator)
@@ -251,8 +251,15 @@ wasm.bundle: ## Bundle WASM_MODULE=<path> (raw plugin.wasm) and rewrite its mani
 	 hack/wasm.sh bundle
 
 .PHONY: wasm.verify
-wasm.verify: ## Verify the bundled module digest against plugin.manifest.yaml
-	@ASSETS_DIR='$(ASSETS_DIR)' hack/wasm.sh verify
+wasm.verify: ## Verify the bundle digest; use WASM_VERIFY_RELEASE=1 for release pins
+	@ASSETS_DIR='$(ASSETS_DIR)' \
+	 WASM_VERIFY_RELEASE='$(WASM_VERIFY_RELEASE)' \
+	 WASM_CRS='$(WASM_CRS)' \
+	 WASM_RELEASE_SHA256='$(WASM_RELEASE_SHA256)' \
+	 CORAZA_RS_REPO='$(CORAZA_RS_REPO)' \
+	 CORAZA_RS_VERSION='$(CORAZA_RS_VERSION)' \
+	 WASM_RELEASE_VERSION='$(WASM_RELEASE_VERSION)' \
+	 hack/wasm.sh verify
 
 # envoy-coraza built from coraza-rs. The default build has no embedded CRS;
 # wasm.crs adds the pinned CRS tree. `make demo` downloads the published
@@ -267,8 +274,8 @@ wasm.verify: ## Verify the bundled module digest against plugin.manifest.yaml
 # std imports. The artifact is therefore linked with hack/wasi-stub.wat using
 # the pinned Binaryen release; Envoy 1.40+ ignores the stubs.
 CORAZA_RS_REPO ?= https://github.com/networking-incubator/coraza-rs
-# v0.0.2: the commit the published artifacts are built from (WASM_RELEASE_*).
-CORAZA_RS_VERSION ?= 81f0a2b73f53337462368eff590946356e1193bf
+# Coraza-rs commit used by source builds and the release tag parity check.
+CORAZA_RS_VERSION ?= 85dd60b36b7920eea46ce6ae5be1179b8a33da42
 CORAZA_RS_DIR ?= $(CURDIR)/.cache/coraza-rs
 # Raw module produced by wasm.plugin (ignored by git, outside the source repo).
 WASM_MODULE_OUT ?= $(CURDIR)/.cache/wasm/envoy_coraza.wasm
@@ -290,6 +297,13 @@ wasm.plugin: ## Build envoy-coraza from the pinned coraza-rs commit (skipped whe
 	 BINARYEN_DIR='$(BINARYEN_DIR)' \
 	 hack/wasm.sh plugin
 
+.PHONY: generate-recommended-conf verify-recommended-conf
+generate-recommended-conf: ## Regenerate the docs sample from pinned coraza-rs
+verify-recommended-conf: ## Check that the docs sample matches pinned coraza-rs
+generate-recommended-conf verify-recommended-conf: %-recommended-conf:
+	@CORAZA_RS_VERSION='$(CORAZA_RS_VERSION)' \
+	 hack/wasm.sh recommended-conf $*
+
 .PHONY: wasm.crs
 wasm.crs: ## Build and bundle a CRS-enabled module from source (demo only; the release bundle omits CRS)
 	$(MAKE) wasm.plugin WASM_CRS=1
@@ -297,17 +311,19 @@ wasm.crs: ## Build and bundle a CRS-enabled module from source (demo only; the r
 		CORAZA_RS_DIR=$(CORAZA_RS_DIR) CORAZA_RS_VERSION=$(CORAZA_RS_VERSION) \
 		WASM_MODULE=$(if $(WASM_MODULE),$(WASM_MODULE),$(WASM_MODULE_OUT))
 
-# Prebuilt envoy-coraza artifacts published by coraza-rs. The demo downloads
-# these instead of compiling Rust; CI and `make wasm.crs` still build from
-# source. Digests are pinned so a re-uploaded asset fails instead of shipping
-# bytes the release did not publish.
-WASM_RELEASE_VERSION ?= v0.0.2
-WASM_RELEASE_GIT_SHA ?= 81f0a2b73f53337462368eff590946356e1193bf
+# Prebuilt envoy-coraza artifacts published by coraza-rs. The release workflow
+# and demo download these instead of compiling Rust; source-build targets remain
+# available for CI and development. Digests are pinned so a re-uploaded asset
+# fails instead of shipping bytes the release did not publish.
+WASM_RELEASE_VERSION ?= v0.0.3-rc.4
+# Developer override for testing an artifact built from another commit;
+# release verification still requires CORAZA_RS_VERSION.
+WASM_RELEASE_GIT_SHA ?= $(CORAZA_RS_VERSION)
 WASM_RELEASE_BASE ?= https://github.com/networking-incubator/coraza-rs/releases/download/$(WASM_RELEASE_VERSION)
 WASM_RELEASE_DIR ?= $(CURDIR)/.cache/coraza-rs-release/$(WASM_RELEASE_VERSION)
 WASM_RELEASE_ASSET ?= $(if $(filter 1,$(WASM_CRS)),coraza-rs-crs.wasm,coraza-rs.wasm)
-WASM_RELEASE_SHA256 ?= $(if $(filter 1,$(WASM_CRS)),47d107fdc840dd664e89c5d562b031fc7c69598de1a6dfc705018eb98c958485,d3c7e86ab084a4176b6b1c9e1ca0cc46de1f7ed0b9f20e458eb9090aae845473)
-WASM_RELEASE_CRS_VERSION ?= v4.30.0
+WASM_RELEASE_SHA256 ?= $(if $(filter 1,$(WASM_CRS)),3c600aa7b923cedf29fe4bb8aed46071ec01682ba45c11f7701d8ae7ca4b45dc,c96ce542592d52acb4f5f74284f3576918ccb438da77f9f7eeb7257867d50832)
+WASM_RELEASE_CRS_VERSION ?= v4.31.0
 
 .PHONY: wasm.release
 wasm.release: ## Download and bundle the published envoy-coraza artifact (no Rust toolchain)
@@ -461,6 +477,7 @@ test.e2e: container-engine-detect
 test.tools:
 	cd tools/github_project_manager && go test -v ./...
 	cd tools/grafana-dashboards && go test -v ./...
+	cd hack && python3 -m unittest discover -s . -p 'test_*.py' -v
 
 
 # -------------------------------------------------------------------------------
@@ -582,20 +599,53 @@ bundle.validate: operator-sdk ## Validate the staged bundle against the Operator
 bundle.opp: bundle ## Run OPP kiwi tests against staged bundle (needs docker, ansible, jmespath)
 	KIND_KUBE_VERSION=v$(KUBE_VERSION) OPERATOR_VERSION=$(VERSION:v%=%) ./hack/operatorhub_opp_test.sh
 
-.PHONY: bundle.build
-bundle.build: container-engine-detect ## Build the OLM bundle image
-	$(CONTAINER_TOOL) build $(OCI_LABELS_BUNDLE) -f $(BUNDLE_DIR)/bundle.Dockerfile -t $(BUNDLE_IMG) $(BUNDLE_DIR)
+# Extra flags for the bundle's build_image.py call, set only by bundle.publish
+# through a recursive make. Plain `=`, not `?=`, for the same reason as
+# CATALOG_BUILD_FLAGS below: an exported BUNDLE_BUILD_FLAGS=--multi-arch would
+# otherwise reach bundle.build and turn a build into a publish. A makefile
+# assignment beats the environment, so this closes that path while leaving the
+# command line (what the recursive make uses) able to set it.
+BUNDLE_BUILD_FLAGS =
 
+.PHONY: bundle.build
+bundle.build: container-engine-detect ## Build the OLM bundle image for the host platform
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py $(BUNDLE_BUILD_FLAGS) $(BUNDLE_IMG) $(OCI_LABELS_BUNDLE) \
+		-f $(BUNDLE_DIR)/bundle.Dockerfile $(BUNDLE_DIR)
+
+# Publishes a host-platform build, so it must not be pointed at a tag that
+# bundle.publish already published: overwriting a manifest list with a
+# single-architecture image makes the bundle unpullable on every other
+# architecture. Override BUNDLE_IMG_TAG for host-platform pushes.
 .PHONY: bundle.push
-bundle.push: container-engine-detect ## Push the OLM bundle image
+bundle.push: container-engine-detect ## Push a host-platform OLM bundle image built by bundle.build (never over a released multi-arch tag)
 	$(CONTAINER_TOOL) push $(BUNDLE_IMG)
+
+# The bundle image is FROM scratch, so every platform carries identical files.
+# The manifest list is not about the contents but about who pulls the tag: OLM
+# unpacks it on the cluster's nodes, while `operator-sdk run bundle` pulls the
+# same tag onto the maintainer's workstation to render its catalog. A
+# single-architecture bundle fails on whichever of the two does not match.
+# Build and push are fused here for the reason catalog.publish documents: a
+# multi-platform docker build cannot be kept in the local image store.
+.PHONY: bundle.publish
+bundle.publish: container-engine-detect ## Build and push the multi-arch OLM bundle image (needs QEMU/binfmt)
+	$(MAKE) bundle.build BUNDLE_BUILD_FLAGS=--multi-arch
 
 .PHONY: catalog.update
 catalog.update: ## Add the current VERSION to the OLM catalog channel
 	python3 hack/update_catalog.py $(CATALOG_FILE) $(VERSION) coraza-kubernetes-operator $(OLM_CHANNEL)
 
+# Extra flags for the catalog's build_image.py call, set only by catalog.publish
+# through a recursive make. Plain `=`, not `?=`: with `?=` an exported
+# CATALOG_BUILD_FLAGS=--multi-arch would reach catalog.build and turn it into a
+# publish, which is exactly what keeping build and publish in separate targets
+# is meant to prevent. A makefile assignment beats the environment, so this
+# closes that path while leaving the command line (what the recursive make uses)
+# able to set it.
+CATALOG_BUILD_FLAGS =
+
 .PHONY: catalog.build
-catalog.build: container-engine-detect ## Build the OLM catalog image (renders bundles via opm)
+catalog.build: container-engine-detect ## Build the OLM catalog image for the host platform
 	@rm -rf $(CATALOG_DIR)/bundles && mkdir -p $(CATALOG_DIR)/bundles
 	@if [ -z "$${BUNDLE_IMGS}" ] && [ -d "$(BUNDLE_DIR)/manifests" ]; then \
 		cp -r $(BUNDLE_DIR) $(CATALOG_DIR)/bundles/local; \
@@ -607,15 +657,28 @@ catalog.build: container-engine-detect ## Build the OLM catalog image (renders b
 	else \
 		bundle_imgs=$$(python3 hack/list_bundle_images.py $(CATALOG_FILE) $(BUNDLE_IMG_BASE)); \
 	fi && \
-	$(CONTAINER_TOOL) build \
-		$(OCI_LABELS_CATALOG) \
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py $(CATALOG_BUILD_FLAGS) $(CATALOG_IMG) $(OCI_LABELS_CATALOG) \
 		--build-arg OPM_VERSION=$(OPM_VERSION) \
 		--build-arg BUNDLE_IMGS="$$bundle_imgs" \
-		-f $(CATALOG_DIR)/Dockerfile -t $(CATALOG_IMG) $(CATALOG_DIR)
+		-f $(CATALOG_DIR)/Dockerfile $(CATALOG_DIR)
 	@rm -rf $(CATALOG_DIR)/bundles
 
+# Builds every platform in PLATFORMS and pushes them as one manifest list. Under
+# docker the two halves cannot be separated, because its default image store
+# cannot hold a manifest list and `buildx --load` rejects several platforms, so
+# the registry is the only destination; podman could separate them, but this
+# target behaves the same either way. Keeping it apart from catalog.build is
+# what lets catalog.build never push.
+.PHONY: catalog.publish
+catalog.publish: container-engine-detect ## Build and push the multi-arch OLM catalog image (needs QEMU/binfmt)
+	$(MAKE) catalog.build CATALOG_BUILD_FLAGS=--multi-arch
+
+# Publishes a host-platform build, so it must not be pointed at a tag that
+# catalog.publish already published: overwriting a manifest list with a
+# single-architecture image makes the release unpullable on every other
+# architecture. Override CATALOG_IMG_TAG for host-platform pushes.
 .PHONY: catalog.push
-catalog.push: container-engine-detect ## Push the OLM catalog image
+catalog.push: container-engine-detect ## Push a host-platform OLM catalog image built by catalog.build (never over a released multi-arch tag)
 	$(CONTAINER_TOOL) push $(CATALOG_IMG)
 
 CATALOG_NAMESPACE ?= olm
@@ -684,7 +747,7 @@ helm.validate: ## Validate Helm templates render correctly for key flag combinat
 .PHONY: test.metrics
 test.metrics: ## Run metrics integration tests (requires KIND cluster)
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
+	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
 
 # -------------------------------------------------------------------------------
 # Observability demo (KIND + kube-prometheus-stack + Grafana dashboards)
@@ -855,10 +918,13 @@ docs.image: container-engine-detect ## Build the documentation container image
 	$(CONTAINER_TOOL) build -t $(DOCS_IMG) $(DOCS_DIR)
 
 .PHONY: docs.serve
-docs.serve: docs.image container-engine-detect ## Serve documentation locally with live reload
-	$(CONTAINER_TOOL) run --rm -it \
+docs.serve: docs.api ## Serve documentation locally with live reload
+	$(CONTAINER_TOOL) run --rm -it $(if $(filter podman,$(CONTAINER_TOOL)),--userns=keep-id) \
+		--user "$(shell id -u):$(shell id -g)" \
+		-e HOME=/tmp -e GOPATH=/tmp/go -e GOCACHE=/tmp/go-build \
 		-v $(CURDIR)/$(DOCS_DIR):/src:z -p 1313:1313 $(DOCS_IMG) \
-		hugo server --bind 0.0.0.0 --baseURL http://localhost:1313/ --buildDrafts --buildFuture
+		hugo server --config hugo.yaml,hugo.container.yaml \
+		--bind 0.0.0.0 --baseURL http://localhost:1313/ --buildDrafts --buildFuture
 
 .PHONY: docs.api
 docs.api: docs.image container-engine-detect ## Generate CRD API reference from Go types

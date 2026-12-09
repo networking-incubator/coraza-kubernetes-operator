@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
@@ -32,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -59,8 +57,6 @@ import (
 // +kubebuilder:rbac:groups=waf.k8s.coraza.io,resources=rulesets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=waf.k8s.coraza.io,resources=rulesets/status,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=telemetry.istio.io,resources=telemetries,verbs=get;list;watch;create;update;patch;delete
 
 // -----------------------------------------------------------------------------
 // EngineReconciler
@@ -73,7 +69,7 @@ type EngineReconciler struct {
 	Metrics  *CorazaMetrics
 
 	client.Client
-	kubeClient    kubernetes.Interface
+	APIReader     client.Reader
 	istioRevision string
 	// xdsConfig carries the ECDS endpoint and CA material injected into the
 	// EnvoyFilter.
@@ -82,16 +78,11 @@ type EngineReconciler struct {
 	// bundled module is served at <assetBaseURL>/wasm/<sha256>.wasm.
 	assetBaseURL      string
 	operatorNamespace string
+	renderCache       engineRenderCache
+	wafLogCollector   wafLogCollectorConfig
 	// Limits bounds the configuration an Engine may accept. Acceptance must
 	// reject content the ECDS serving plane could not deliver.
 	Limits xds.Limits
-
-	// tokenStore is a thread-safe store for cache client tokens, keyed by
-	// "namespace/engineName/rulesetName". Uses sync.Map for simple concurrent access.
-	// Each Engine+RuleSet pair has its own token (no sharing), so no per-key mutex is needed.
-	// Including the rulesetName in the key ensures that changing an Engine's
-	// spec.ruleSet.name invalidates the cached token (which encodes the audience).
-	tokenStore sync.Map
 }
 
 const (
@@ -144,20 +135,15 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	envoyFilter := &unstructured.Unstructured{}
 	envoyFilter.SetGroupVersionKind(envoyFilterGVK)
-	telemetry := &unstructured.Unstructured{}
-	telemetry.SetGroupVersionKind(telemetryGVK)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&wafv1alpha1.Engine{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A no-op server-side apply does not bump generation, so this reacts
 		// to external spec drift without looping on the operator's own apply.
 		Owns(envoyFilter, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Owns(telemetry, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// GenerationChanged only: status/managedFields updates must not requeue Engines.
 		Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGateway),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&gatewayv1.GatewayClass{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGatewayClass),
-			builder.WithPredicates(gatewayClassWatchPredicate())).
 		Watches(&wafv1alpha1.RuleSet{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForRuleSet)).
 		Watches(&wafv1alpha1.Engine{}, r.competingEngineHandler(), builder.WithPredicates(
 			predicate.Funcs{
@@ -198,22 +184,26 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile handles reconciliation of Engine resources
 func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	var engine wafv1alpha1.Engine
+
+	reconcileAccessLog := func() error {
+		if err := r.reconcileWAFAccessLog(ctx, &engine); err != nil {
+			logError(log, req, "Engine", err, "Failed to reconcile optional WAF access log")
+			return err
+		}
+		return nil
+	}
 
 	logDebug(log, req, "Engine", "Starting reconciliation")
-	var engine wafv1alpha1.Engine
 	if err := r.Get(ctx, req.NamespacedName, &engine); err != nil {
 		if apierrors.IsNotFound(err) {
 			logDebug(log, req, "Engine", "Resource not found")
+			r.renderCache.delete(req.NamespacedName)
 			r.Metrics.ForgetEngine(req.Namespace, req.Name)
 			var list wafv1alpha1.EngineList
 			if listErr := r.List(ctx, &list, client.InNamespace(req.Namespace)); listErr == nil {
 				r.Metrics.SetEnginesTotal(req.Namespace, len(list.Items))
 			}
-
-			// Remove cached tokens for this Engine so a recreated Engine
-			// with the same name does not reuse a token bound to the
-			// now-deleted ServiceAccount.
-			r.deleteTokensByPrefix(req.Namespace + "/" + req.Name + "/")
 
 			// Best-effort cleanup: remove any orphaned NetworkPolicy that may
 			// remain if the Engine was deleted before the finalizer was added
@@ -242,6 +232,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// Handle deletion: clean up cross-namespace NetworkPolicy before removing
 	// the finalizer so the Engine can be garbage-collected.
 	if deleting, err := r.handleNetworkPolicyDeletion(ctx, log, req, &engine); deleting || err != nil {
+		r.renderCache.delete(req.NamespacedName)
 		return ctrl.Result{}, err
 	}
 
@@ -308,19 +299,43 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	logDebug(log, req, "Engine", "Checking referenced RuleSet status")
-	if !observabilityEnabled(&engine) {
-		if err := r.reconcileTelemetry(ctx, &engine); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	if degraded, err := r.isRuleSetDegraded(ctx, log, req, &engine); err != nil {
 		return ctrl.Result{}, err
 	} else if degraded {
-		return ctrl.Result{}, nil
+		return accessLogRetryResult(ctrl.Result{}, reconcileAccessLog()), nil
 	}
 
 	logInfo(log, req, "Engine", "Selecting driver and provisioning")
-	return r.selectDriver(ctx, log, req, &engine)
+	result, reconcileErr := r.selectDriver(ctx, log, req, &engine)
+	if reconcileErr != nil {
+		r.reconcileAccessLogAfterDriverFailure(ctx, log, req, &engine)
+		return result, reconcileErr
+	}
+	accessLogErr := reconcileAccessLog()
+	return accessLogRetryResult(result, accessLogErr), nil
+}
+
+// reconcileAccessLogAfterDriverFailure re-reads the committed Engine and
+// reconciles the optional access log best effort, so an in-memory status
+// mutation never leaks into its configuration.
+func (r *EngineReconciler) reconcileAccessLogAfterDriverFailure(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) {
+	var committed wafv1alpha1.Engine
+	if r.APIReader == nil {
+		logDebug(log, req, "Engine", "Skipping optional WAF access-log reconciliation without an API reader")
+		return
+	}
+	if err := r.APIReader.Get(ctx, req.NamespacedName, &committed); err != nil {
+		logError(log, req, "Engine", err, "Skipping optional WAF access-log reconciliation after API read failure")
+		return
+	}
+	if committed.UID != engine.UID || committed.DeletionTimestamp != nil {
+		logDebug(log, req, "Engine", "Skipping optional WAF access-log reconciliation for replaced or deleting Engine")
+		return
+	}
+	*engine = committed
+	if accessLogErr := r.reconcileWAFAccessLog(ctx, engine); accessLogErr != nil {
+		logError(log, req, "Engine", accessLogErr, "Failed to reconcile optional WAF access log")
+	}
 }
 
 // -----------------------------------------------------------------------------

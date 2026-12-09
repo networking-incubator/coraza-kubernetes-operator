@@ -17,21 +17,26 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
+	"google.golang.org/protobuf/proto"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/managedfields"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -54,7 +59,6 @@ import (
 // -----------------------------------------------------------------------------
 
 const (
-	telemetryRetryAfter         = 30 * time.Second
 	ruleSetAcceptanceRetryAfter = 3 * time.Second
 	bootstrapConvergeRetryAfter = 1 * time.Second
 
@@ -67,6 +71,144 @@ const (
 	// inject into the EnvoyFilter.
 	reasonTLSNotConfigured = "TLSNotConfigured"
 )
+
+type engineRenderCacheKey struct {
+	namespace             string
+	name                  string
+	uid                   types.UID
+	ruleSetUID            types.UID
+	contentHash           string
+	emptyRulesPolicy      string
+	failurePolicy         string
+	enableFilterStateLogs bool
+	driverType            string
+	binary                render.BinaryRef
+	vm                    render.VMSettings
+}
+
+type engineRenderCacheEntry struct {
+	key              engineRenderCacheKey
+	inputFingerprint string
+	// contentLimits comes from content matching key.contentHash.
+	contentLimits contentLimitSummary
+	artifact      render.Artifact
+	payloadSize   int
+	resourceSize  int
+}
+
+// engineRenderCache reuses only successful renders with identical inputs and retains no ECDS payload.
+// It is process-local, so a new binary starts with a miss and runs render.Render again.
+type engineRenderCache struct {
+	mu      sync.Mutex
+	entries map[types.NamespacedName]engineRenderCacheEntry
+}
+
+func (c *engineRenderCache) get(engineKey types.NamespacedName, key engineRenderCacheKey) (engineRenderCacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[engineKey]
+	return entry, ok && entry.key == key
+}
+
+func (c *engineRenderCache) set(engineKey types.NamespacedName, entry engineRenderCacheEntry) {
+	entry.artifact.Payload = nil
+	entry.artifact.Resource = nil
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[types.NamespacedName]engineRenderCacheEntry)
+	}
+	c.entries[engineKey] = entry
+}
+
+func (c *engineRenderCache) rememberInputFingerprint(
+	engineKey types.NamespacedName,
+	key engineRenderCacheKey,
+	inputFingerprint string,
+	limits contentLimitSummary,
+) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[engineKey]
+	if !ok || entry.key != key {
+		return
+	}
+	entry.inputFingerprint = inputFingerprint
+	entry.contentLimits = limits
+	c.entries[engineKey] = entry
+}
+
+// renderEngineArtifact returns metadata-only artifacts on misses and hits. It
+// measures payload/resource on misses, caches only their sizes, and rechecks
+// limits on every call.
+func (r *EngineReconciler) renderEngineArtifact(
+	engineKey types.NamespacedName,
+	input render.EngineInput,
+	contentLimits contentLimitSummary,
+	verifiedEntry *engineRenderCacheEntry,
+) (render.Artifact, string, error) {
+	key := engineRenderCacheKeyFor(input)
+	var entry engineRenderCacheEntry
+	var cacheHit bool
+	if verifiedEntry != nil {
+		if verifiedEntry.key != key {
+			err := errors.New("verified render cache entry no longer matches Engine inputs")
+			return render.Artifact{}, fmt.Sprintf("Failed to render Engine configuration: %v", err), err
+		}
+		entry, cacheHit = *verifiedEntry, true
+	} else {
+		entry, cacheHit = r.renderCache.get(engineKey, key)
+	}
+	if !cacheHit {
+		artifact, err := render.Render(input)
+		if err != nil {
+			return render.Artifact{}, fmt.Sprintf("Failed to render Engine configuration: %v", err), err
+		}
+		entry = engineRenderCacheEntry{
+			key:           key,
+			contentLimits: contentLimits,
+			artifact:      artifact,
+			payloadSize:   len(artifact.Payload),
+			resourceSize:  proto.Size(artifact.Resource),
+		}
+	}
+
+	if err := validateRenderedPayloadSizes(entry.resourceSize, entry.payloadSize, r.Limits.WithDefaults()); err != nil {
+		return render.Artifact{}, fmt.Sprintf("Rendered Engine configuration exceeds delivery limits: %v", err), err
+	}
+	if !cacheHit {
+		r.renderCache.set(engineKey, entry)
+	}
+	artifact := entry.artifact
+	artifact.Payload = nil
+	artifact.Resource = nil
+	return artifact, "", nil
+}
+
+func (c *engineRenderCache) delete(engineKey types.NamespacedName) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, engineKey)
+}
+
+// The key represents RuleSet content by its accepted hash, not rule text;
+// renderEngineArtifact rejects a verified entry whose key no longer matches.
+func engineRenderCacheKeyFor(in render.EngineInput) engineRenderCacheKey {
+	return engineRenderCacheKey{
+		namespace:             in.Namespace,
+		name:                  in.Name,
+		uid:                   in.UID,
+		ruleSetUID:            in.RuleSet.UID,
+		contentHash:           in.RuleSet.ContentHash,
+		emptyRulesPolicy:      in.EmptyRulesPolicy,
+		failurePolicy:         in.FailurePolicy,
+		enableFilterStateLogs: in.EnableFilterStateLogs,
+		driverType:            in.DriverType,
+		binary:                in.Binary,
+		vm:                    in.VMSettings,
+	}
+}
 
 // -----------------------------------------------------------------------------
 // Engine Controller - WASM Driver - Provisioning
@@ -94,7 +236,7 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		return ctrl.Result{}, err
 	}
 
-	accepted, result, err := r.acceptedRuleSetContent(ctx, log, req, engine)
+	accepted, result, err := r.acceptedRuleSetContent(ctx, log, req, engine, binary)
 	if accepted == nil {
 		return result, err
 	}
@@ -104,30 +246,16 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 	contentHash := accepted.contentHash
 
 	failurePolicy := engineFailurePolicy(engine)
-	limits := r.Limits.WithDefaults()
 	logDebug(log, req, "Engine", "Rendering Engine configuration")
-	artifact, err := render.Render(render.EngineInput{
-		Namespace:             engine.Namespace,
-		Name:                  engine.Name,
-		UID:                   engine.UID,
-		RuleSet:               render.RuleSetAccepted{UID: ruleSet.UID, ContentHash: contentHash},
-		Content:               content,
-		EmptyRulesPolicy:      string(ruleSet.Spec.EmptyRulesPolicy),
-		FailurePolicy:         failurePolicy,
-		EnableFilterStateLogs: observabilityEnabled(engine),
-		DriverType:            string(wafv1alpha1.DriverTypeWasm),
-		Binary:                binary,
-	})
-	if err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RenderFailed", fmt.Sprintf("Failed to render Engine configuration: %v", err)); patchErr != nil {
-			return ctrl.Result{}, patchErr
-		}
-		return ctrl.Result{}, err
+	input := engineRenderInput(engine, ruleSet, content, contentHash, binary)
+	engineKey := types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}
+	var verifiedEntry *engineRenderCacheEntry
+	if accepted.hasCachedRender {
+		verifiedEntry = &accepted.cachedRender
 	}
-	if err := validateRenderedPayload(artifact, limits); err != nil {
-		// Keep the accepted configuration: content past a limit never replaces
-		// what the Engine already serves.
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RenderFailed", fmt.Sprintf("Rendered Engine configuration exceeds delivery limits: %v", err)); patchErr != nil {
+	artifact, failureMessage, err := r.renderEngineArtifact(engineKey, input, accepted.contentLimits, verifiedEntry)
+	if err != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RenderFailed", failureMessage); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		return ctrl.Result{}, err
@@ -141,6 +269,14 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		logInfo(log, req, "Engine", "Inputs changed before acceptance; requeueing")
 		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 	}
+	// The limit summary and input fingerprint are verified against this accepted
+	// content; remember them only after the final read-consistency check above.
+	r.renderCache.rememberInputFingerprint(
+		engineKey,
+		engineRenderCacheKeyFor(input),
+		accepted.inputFingerprint,
+		accepted.contentLimits,
+	)
 
 	// Apply NetworkPolicy first: the WAF must never be attached without its
 	// intended network restrictions.
@@ -149,23 +285,6 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 			return ctrl.Result{}, patchErr
 		}
 		return ctrl.Result{}, err
-	}
-
-	// Observability is optional: a missing or temporarily invalid collector
-	// declaration must not block WAF provisioning or traffic handling.
-	telemetryErr := r.reconcileTelemetry(ctx, engine)
-	if observabilityEnabled(engine) {
-		patch := client.MergeFrom(engine.DeepCopy())
-		before := snapshotConditions(engine.Status.Conditions)
-		setObservabilityReady(&engine.Status.Conditions, engine.Generation, telemetryErr)
-		if err := r.Status().Patch(ctx, engine, patch); err != nil {
-			return ctrl.Result{}, err
-		}
-		logConditionTransitions(log, req, "Engine", before, engine.Status.Conditions)
-	}
-	if telemetryErr != nil {
-		logError(log, req, "Engine", telemetryErr, "Failed to reconcile optional Telemetry")
-		r.Recorder.Eventf(engine, nil, "Warning", "TelemetryProvisioningFailed", "Provision", "Failed to reconcile Telemetry: %v", telemetryErr)
 	}
 
 	logDebug(log, req, "Engine", "Applying EnvoyFilter")
@@ -180,30 +299,39 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 	}
 
 	result = ctrl.Result{}
-	if telemetryErr != nil {
-		result.RequeueAfter = telemetryRetryAfter
-	}
 	if applied != failurePolicy {
 		// Status-only updates do not bump the Engine generation, so the
 		// generation-gated watch will not fire. Requeue to converge a deferred
 		// bootstrap weakening after the accepted configuration exists.
-		result.RequeueAfter = bootstrapConvergeRetryAfter
+		result = earlierRequeue(result, bootstrapConvergeRetryAfter)
 	}
 	return result, nil
 }
 
-// acceptedRuleSet is the verified, deliverable content an Engine may render.
+// acceptedRuleSet has verified the RuleSet's accepted content for this Engine.
+// On the fast path, content is zero; inputs remain local for the final race check.
 type acceptedRuleSet struct {
-	ruleSet     wafv1alpha1.RuleSet
-	inputs      assemble.Inputs
-	content     assemble.Content
-	contentHash string
+	ruleSet          wafv1alpha1.RuleSet
+	inputs           assemble.Inputs
+	content          assemble.Content
+	contentHash      string
+	inputFingerprint string
+	contentLimits    contentLimitSummary
+	// A fast-path result must carry its verified cache entry through rendering.
+	cachedRender    engineRenderCacheEntry
+	hasCachedRender bool
 }
 
 // acceptedRuleSetContent waits for the referenced RuleSet to accept the current
 // content and verifies that this replica reconstructs the same, deliverable
 // configuration. A nil result means reconcile should return the given result.
-func (r *EngineReconciler) acceptedRuleSetContent(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine) (*acceptedRuleSet, ctrl.Result, error) {
+func (r *EngineReconciler) acceptedRuleSetContent(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	engine *wafv1alpha1.Engine,
+	binary render.BinaryRef,
+) (*acceptedRuleSet, ctrl.Result, error) {
 	logDebug(log, req, "Engine", "Checking RuleSet acceptance")
 	var ruleSet wafv1alpha1.RuleSet
 	if err := r.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: engine.Spec.RuleSet.Name}, &ruleSet); err != nil {
@@ -224,23 +352,36 @@ func (r *EngineReconciler) acceptedRuleSetContent(ctx context.Context, log logr.
 	}
 	acceptedContentHash := ruleSet.Status.AcceptedContent.ContentHash
 
-	logDebug(log, req, "Engine", "Assembling accepted RuleSet content")
+	cacheKey := engineRenderCacheKeyFor(engineRenderInput(engine, &ruleSet, assemble.Content{}, acceptedContentHash, binary))
+	engineKey := types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}
+	entry, hasRenderEntry := r.renderCache.get(engineKey, cacheKey)
 	inputs, err := loadRuleSetInputs(ctx, r.Client, &ruleSet)
 	if err != nil {
-		var clear []func()
-		// A missing input is a wait state, like the RuleSet controller's: an
-		// Engine reconcile can run before the RuleSet reports the missing
-		// RuleData or RuleSource. Keep the last-known-good configuration
-		// unless the RuleSet no longer justifies it; the readiness deadline
-		// bounds a record that can never be reconstructed.
-		if acceptedRecordUnjustified(engine, &ruleSet) {
-			clear = append(clear, func() { clearAcceptedConfiguration(engine) })
-		}
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetInputsUnavailable", fmt.Sprintf("Failed to load RuleSet inputs: %v", err), clear...); patchErr != nil {
-			return nil, ctrl.Result{}, patchErr
-		}
-		return nil, ctrl.Result{}, err
+		return r.ruleSetInputsUnavailable(ctx, log, req, engine, &ruleSet, err)
 	}
+	inputFingerprint := assemble.Fingerprint(inputs)
+	if hasRenderEntry && entry.inputFingerprint != "" && entry.inputFingerprint == inputFingerprint {
+		// ResourceVersion can change without changing the input spec. This shortcut
+		// relies on assemble.Fingerprint's precondition that each input's
+		// UID+generation matches the spec represented by cached content.
+		if err := validateContentLimitSummary(entry.contentLimits, r.Limits.WithDefaults()); err != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidRuleSet", fmt.Sprintf("RuleSet %s content exceeds delivery limits: %v", ruleSet.Name, err)); patchErr != nil {
+				return nil, ctrl.Result{}, patchErr
+			}
+			return nil, ctrl.Result{}, err
+		}
+		return &acceptedRuleSet{
+			ruleSet:          ruleSet,
+			inputs:           inputs,
+			contentHash:      acceptedContentHash,
+			inputFingerprint: inputFingerprint,
+			contentLimits:    entry.contentLimits,
+			cachedRender:     entry,
+			hasCachedRender:  true,
+		}, ctrl.Result{}, nil
+	}
+
+	logDebug(log, req, "Engine", "Assembling accepted RuleSet content")
 	if err := checkInputsSize(inputs); err != nil {
 		// Content past the limit was never accepted: an input grew after the
 		// RuleSet accepted its content. Wait as for any other unaccepted edit.
@@ -269,14 +410,66 @@ func (r *EngineReconciler) acceptedRuleSetContent(ctx context.Context, log logr.
 	// payloads silently. The RuleSet refuses such content too, so this is
 	// reached when the limits changed or the content changed after the RuleSet
 	// checked it; the accepted configuration keeps serving.
-	if err := validateContentLimits(content, r.Limits.WithDefaults()); err != nil {
+	contentLimits, err := summarizeAndValidateContentLimits(content, r.Limits.WithDefaults())
+	if err != nil {
 		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidRuleSet", fmt.Sprintf("RuleSet %s content exceeds delivery limits: %v", ruleSet.Name, err)); patchErr != nil {
 			return nil, ctrl.Result{}, patchErr
 		}
 		return nil, ctrl.Result{}, err
 	}
 
-	return &acceptedRuleSet{ruleSet: ruleSet, inputs: inputs, content: content, contentHash: contentHash}, ctrl.Result{}, nil
+	return &acceptedRuleSet{
+		ruleSet:          ruleSet,
+		inputs:           inputs,
+		content:          content,
+		contentHash:      contentHash,
+		inputFingerprint: inputFingerprint,
+		contentLimits:    contentLimits,
+	}, ctrl.Result{}, nil
+}
+
+func (r *EngineReconciler) ruleSetInputsUnavailable(
+	ctx context.Context,
+	log logr.Logger,
+	req ctrl.Request,
+	engine *wafv1alpha1.Engine,
+	ruleSet *wafv1alpha1.RuleSet,
+	err error,
+) (*acceptedRuleSet, ctrl.Result, error) {
+	var clear []func()
+	// A missing input is a wait state, like the RuleSet controller's: an
+	// Engine reconcile can run before the RuleSet reports the missing
+	// RuleData or RuleSource. Keep the last-known-good configuration
+	// unless the RuleSet no longer justifies it; the readiness deadline
+	// bounds a record that can never be reconstructed.
+	if acceptedRecordUnjustified(engine, ruleSet) {
+		clear = append(clear, func() { clearAcceptedConfiguration(engine) })
+	}
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetInputsUnavailable", fmt.Sprintf("Failed to load RuleSet inputs: %v", err), clear...); patchErr != nil {
+		return nil, ctrl.Result{}, patchErr
+	}
+	return nil, ctrl.Result{}, err
+}
+
+func engineRenderInput(
+	engine *wafv1alpha1.Engine,
+	ruleSet *wafv1alpha1.RuleSet,
+	content assemble.Content,
+	contentHash string,
+	binary render.BinaryRef,
+) render.EngineInput {
+	return render.EngineInput{
+		Namespace:             engine.Namespace,
+		Name:                  engine.Name,
+		UID:                   engine.UID,
+		RuleSet:               render.RuleSetAccepted{UID: ruleSet.UID, ContentHash: contentHash},
+		Content:               content,
+		EmptyRulesPolicy:      string(ruleSet.Spec.EmptyRulesPolicy),
+		FailurePolicy:         engineFailurePolicy(engine),
+		EnableFilterStateLogs: observabilityEnabled(engine),
+		DriverType:            string(wafv1alpha1.DriverTypeWasm),
+		Binary:                binary,
+	}
 }
 
 // ruleSetAcceptancePending returns a message and false when the RuleSet has no
@@ -370,9 +563,14 @@ func (r *EngineReconciler) applyEnvoyFilter(
 	var existing unstructured.Unstructured
 	existing.SetGroupVersionKind(envoyFilterGVK)
 	previous := ""
+	existingFound := false
+	// This unstructured GET is live with controller-runtime v0.25.3's default
+	// Cache.Unstructured=false. Ownership detection needs its managedFields; the
+	// manager cache transform strips them, so revisit this if either behavior changes.
 	err := r.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: envoyFilterName(engine.Name)}, &existing)
 	switch {
 	case err == nil:
+		existingFound = true
 		previous = existing.GetAnnotations()["waf.k8s.coraza.io/bootstrap-policy"]
 	case !apierrors.IsNotFound(err):
 		logAPIError(log, req, "Engine", err, "Failed to get EnvoyFilter", nil)
@@ -402,6 +600,10 @@ func (r *EngineReconciler) applyEnvoyFilter(
 		return "", err
 	}
 
+	if existingFound && envoyFilterMatches(&existing, envoyFilter) {
+		return applied, nil
+	}
+
 	if err := serverSideApply(ctx, r.Client, envoyFilter); err != nil {
 		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "ProvisioningFailed", fmt.Sprintf("Failed to create or update EnvoyFilter: %v", err)); patchErr != nil {
 			return "", patchErr
@@ -411,6 +613,115 @@ func (r *EngineReconciler) applyEnvoyFilter(
 
 	logInfo(log, req, "Engine", "EnvoyFilter provisioned", "envoyFilter", envoyFilter.GetName(), "bootstrapPolicy", applied)
 	return applied, nil
+}
+
+func envoyFilterMatches(existing, desired *unstructured.Unstructured) bool {
+	if deletionTimestamp := existing.GetDeletionTimestamp(); deletionTimestamp != nil && !deletionTimestamp.IsZero() {
+		return false
+	}
+	if existing.GetAPIVersion() != desired.GetAPIVersion() ||
+		existing.GetKind() != desired.GetKind() ||
+		existing.GetName() != desired.GetName() ||
+		existing.GetNamespace() != desired.GetNamespace() ||
+		!unstructuredJSONEqual(existing.Object["spec"], desired.Object["spec"]) ||
+		!apiequality.Semantic.DeepEqual(existing.GetOwnerReferences(), desired.GetOwnerReferences()) {
+		return false
+	}
+
+	existingLabels := existing.GetLabels()
+	desiredLabels := desired.GetLabels()
+	for key, value := range desiredLabels {
+		if existingLabels[key] != value {
+			return false
+		}
+	}
+	// istio.io/rev is currently the only optional operator-owned label or
+	// annotation. Add an ownership check for any other omitted or conditional
+	// operator metadata, or this path may skip the SSA apply needed to prune it.
+	if _, desiredRevision := desiredLabels[istioRevisionLabel]; !desiredRevision {
+		if _, existingRevision := existingLabels[istioRevisionLabel]; existingRevision {
+			ownsRevision, known := operatorOwnsIstioRevision(existing)
+			if !known || ownsRevision {
+				return false
+			}
+		}
+	}
+
+	existingAnnotations := existing.GetAnnotations()
+	for key, value := range desired.GetAnnotations() {
+		if existingAnnotations[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// operatorOwnsIstioRevision reports whether the operator's main-resource Apply
+// manager owns the revision label. Unknown managedFields must not suppress an
+// apply that may be needed to remove operator-owned drift.
+func operatorOwnsIstioRevision(existing *unstructured.Unstructured) (bool, bool) {
+	managedFields := existing.GetManagedFields()
+	if len(managedFields) == 0 || managedfields.ValidateManagedFields(managedFields) != nil {
+		return false, false
+	}
+
+	ownsRevision := false
+	for _, managed := range managedFields {
+		if managed.Manager == "" || managed.FieldsV1 == nil || len(managed.FieldsV1.Raw) == 0 {
+			return false, false
+		}
+
+		if managed.Manager != fieldManager ||
+			managed.Operation != metav1.ManagedFieldsOperationApply ||
+			managed.Subresource != "" {
+			continue
+		}
+
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(managed.FieldsV1.Raw, &fields); err != nil || fields == nil {
+			return false, false
+		}
+
+		metadataRaw, found := fields["f:metadata"]
+		if !found {
+			continue
+		}
+		var metadataFields map[string]json.RawMessage
+		if err := json.Unmarshal(metadataRaw, &metadataFields); err != nil || metadataFields == nil {
+			return false, false
+		}
+
+		labelsRaw, found := metadataFields["f:labels"]
+		if !found {
+			continue
+		}
+		var labelFields map[string]json.RawMessage
+		if err := json.Unmarshal(labelsRaw, &labelFields); err != nil || labelFields == nil {
+			return false, false
+		}
+
+		revisionRaw, found := labelFields["f:"+istioRevisionLabel]
+		if !found {
+			continue
+		}
+		var revisionField map[string]json.RawMessage
+		if err := json.Unmarshal(revisionRaw, &revisionField); err != nil || revisionField == nil || len(revisionField) != 0 {
+			return false, false
+		}
+		ownsRevision = true
+	}
+
+	return ownsRevision, true
+}
+
+func unstructuredJSONEqual(a, b any) bool {
+	// Generated and API-decoded unstructured numbers can have different Go types.
+	aJSON, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	bJSON, err := json.Marshal(b)
+	return err == nil && bytes.Equal(aJSON, bJSON)
 }
 
 // clearAcceptedConfiguration drops an accepted record the RuleSet can no longer
@@ -461,7 +772,7 @@ func (r *EngineReconciler) patchAcceptedConfiguration(
 			CodeTimeout: artifact.VM.CodeTimeout.String(),
 		},
 	}
-	// Most reconciles are triggered by Pod, RuleSet status, or telemetry
+	// Most reconciles are triggered by Pod, RuleSet status, or access-log
 	// updates that leave the accepted record unchanged; skip the write and the
 	// duplicate event then. applyStatusReady also drops Degraded and
 	// Progressing, so either one still requires the patch.
@@ -497,14 +808,6 @@ func filterStateLogsMode(enabled bool) wafv1alpha1.FilterStateLogsMode {
 		return wafv1alpha1.FilterStateLogsEnabled
 	}
 	return wafv1alpha1.FilterStateLogsDisabled
-}
-
-func setObservabilityReady(conditions *[]metav1.Condition, generation int64, telemetryErr error) {
-	if telemetryErr != nil {
-		setConditionFalse(conditions, generation, conditionObservabilityReady, "TelemetryProvisioningFailed", telemetryErr.Error())
-		return
-	}
-	setConditionTrue(conditions, generation, conditionObservabilityReady, "TelemetryReady", "Telemetry successfully created or updated")
 }
 
 func observabilityEnabled(engine *wafv1alpha1.Engine) bool {

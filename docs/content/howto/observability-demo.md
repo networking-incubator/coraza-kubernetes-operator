@@ -1,12 +1,14 @@
 ---
-title: "Observability demo on KIND"
-linkTitle: "Observability demo"
+title: "Operator Dashboards Demo on KIND"
+linkTitle: "Operator dashboards demo"
 weight: 46
 description: "Run Prometheus, Grafana, and Coraza control-plane dashboards on a local KIND cluster."
 ---
 
 This guide walks through the local observability demo: Prometheus Operator, Grafana,
-Coraza operator metrics scraping, and the bundled control-plane dashboards.
+Coraza operator metrics scraping, and the bundled control-plane dashboards. It covers
+the operator only; for metrics about the traffic the WAF inspects, see
+[Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}).
 
 ## Prerequisites
 
@@ -39,25 +41,30 @@ Open [http://localhost:3000](http://localhost:3000):
 
 Dashboards appear under folder **Coraza WAF**:
 
-- **Coraza Operator — Overview** — health summary, validation rates/latency, reconciliation, cache RED/USE, Kubernetes API & workqueue
+- **Coraza Operator — Overview** — health summary, validation rates/latency, reconciliation, Kubernetes API & workqueue, ECDS serving
 - **Coraza Operator — Resources** — per-namespace CR drill-down with condition tables
 
 Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 
 ### Overview dashboard sections
 
-| Section | What to look for |
-|---------|------------------|
-| Health summary | Recording-rule stats (engines/rulesets not ready, cache hit ratio). **Cache hit ratio** covers the legacy rules cache, which the ECDS path never reads, so it shows no data. |
-| Validation | `coraza_*_validations_total` rates and latency — spikes on bad rule edits |
-| Cache RED / USE | Request rates, auth failures, size vs limit, cache Put duration |
-| Kubernetes API & workqueue | `rest_client_*` pressure and controller queue retries |
+The dashboard reads top to bottom: health stats, then the questions most readers ask first, then collapsed rows with detail. A stat value turns yellow or red only when it needs attention; red and orange lines are problems, blue lines are activity, and dashed lines mark alert thresholds and limits.
+
+| Section | Starts | What to look for |
+|---------|--------|------------------|
+| Health summary | Open | First row: recording-rule counts for not-ready Engines and RuleSets, degraded RuleSources (click a tile for **Resource drill-down**), and the reconcile error ratio. Second row: ECDS serving health (Gateway streams, stream saturation, NACK ratio, certificate days to expiry, WASM manifest and serving certificate verified), colored at the thresholds of the matching alerts. |
+| ECDS delivery | Open | Whether WAF configuration reaches Gateways: streams against the limit, responses and ACK/NACK, the 10m NACK ratio, publication lag, stream churn and WASM downloads; see [ECDS serving plane]({{< relref "monitoring-prometheus#ecds-serving-plane" >}}) |
+| Reconciliation | Open | Whether controllers converge: reconcile rate and errors, latency, workqueue depth |
+| ECDS security & internals | Collapsed | Refusals and stream-limit rejections, authentication, TokenReview latency, reconstruction failures, certificate expiry per replica |
+| Validation | Collapsed | `coraza_*_validations_total` rates and latency — spikes on bad rule edits |
+| Kubernetes API & workqueue | Collapsed | `rest_client_*` pressure and controller queue retries |
+| Resource counts by namespace | Collapsed | Engines, RuleSets, RuleSources and RuleData per namespace |
 
 ## What `make observability.demo` does
 
 1. **`observability.prometheus.deploy`** — installs [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) in `monitoring`, configures Grafana dashboard sidecar (`searchNamespace: ALL`), and grants Prometheus RBAC to scrape the operator's authenticated `/metrics` endpoint.
 2. **`observability.operator.monitoring`** — Helm upgrade enabling `metrics.serviceMonitor`, `metrics.prometheusRule`, and `metrics.grafanaDashboard` with labels matching the Prometheus release.
-3. **`observability.demo.workload`** — applies `config/samples` into `integration-tests` and sends HTTP traffic through `coraza-gateway` to populate cache and CR metrics.
+3. **`observability.demo.workload`** — applies `config/samples` into `integration-tests` and sends HTTP traffic through `coraza-gateway` to exercise the sample WAF and generate metrics.
 
 Prometheus/Grafana config: `config/observability/`. Demo orchestration is `make observability.*`; only traffic seeding uses `hack/observability/seed-traffic.sh`.
 
@@ -80,7 +87,7 @@ metrics:
     folder: "Coraza WAF"
 ```
 
-Ensure Prometheus can authenticate to `/metrics` — see [Monitoring with Prometheus]({{< relref "monitoring-prometheus" >}}).
+Ensure Prometheus can authenticate to `/metrics` — see [Monitoring the operator with Prometheus]({{< relref "monitoring-prometheus" >}}).
 
 Import dashboards manually by copying JSON from
 `charts/coraza-kubernetes-operator/dashboards/` if you do not use the Grafana sidecar.
@@ -166,13 +173,6 @@ EOF
 
 Apply a RuleSource with invalid SecLang syntax (validation may mark it degraded and
 drive reconcile errors depending on timing).
-
-### CorazaCacheSizeHigh
-
-Populate the cache with many distinct RuleSets or temporarily reduce the operator
-`--cache-max-size` manager flag (not yet exposed as a Helm value) to approach the
-configured limit. Monitor `coraza_cache_size_bytes / coraza_cache_config_max_size_bytes`
-on the Overview dashboard.
 
 ## Cleanup
 

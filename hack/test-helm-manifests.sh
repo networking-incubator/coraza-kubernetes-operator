@@ -46,6 +46,37 @@ echo "$out" | grep -q "kind: PrometheusRule" && fail "PrometheusRule should not 
 echo "$out" | grep -q "kind: PodMonitor" && fail "PodMonitor should not be present by default" || pass "PodMonitor absent (correct)"
 echo "$out" | grep -q "kind: ServiceMonitor" && fail "ServiceMonitor should not be present by default" || pass "ServiceMonitor absent when disabled (correct)"
 
+# ── Test 1a: WAF access-log collector address ────────────────────────────────
+section "WAF access-log collector address"
+if echo "$out" | grep -qF -- "--waf-log-collector-address"; then
+  fail "collector address should be omitted by default"
+else
+  pass "collector address omitted by default"
+fi
+out=$(render --set-string observability.collectorAddress=collector.telemetry.svc.cluster.local:4317)
+grep -qxF -- '            - "--waf-log-collector-address=collector.telemetry.svc.cluster.local:4317"' <<<"$out" \
+  && pass "configured collector address is passed as one quoted argument" || fail "configured collector address missing or malformed"
+# helm upgrade --reuse-values from a release predating the observability key
+# leaves it nil; the render must treat that as unset instead of failing.
+if out=$(render --set observability=null); then
+  echo "$out" | grep -qF -- "--waf-log-collector-address" &&
+    fail "null observability should render no collector flag" ||
+    pass "null observability tolerated (reuse-values upgrade path)"
+else
+  fail "render with observability=null should not fail: $out"
+fi
+if out=$(render --set observability.collectorAddress=null); then
+  echo "$out" | grep -qF -- "--waf-log-collector-address" &&
+    fail "null collectorAddress should render no collector flag" ||
+    pass "null collectorAddress tolerated"
+else
+  fail "render with null collectorAddress should not fail: $out"
+fi
+expect_render_fail "observability must be a map" --set observability=false
+expect_render_fail "observability must be a map" --set observability=0
+expect_render_fail "observability must be a map" --set-string observability=
+expect_render_fail "observability.collectorAddress must be a string" --set observability.collectorAddress=4317
+
 # ── Test 1b: operator memory sizing ──────────────────────────────────────────
 section "Operator memory sizing"
 out=$(render -s templates/deployment.yaml)
@@ -67,14 +98,19 @@ echo "$out" | grep -q "monitoring.coreos.com" && pass "monitoring.coreos.com API
 # ── Test 3: PrometheusRule enabled ───────────────────────────────────────────
 section "PrometheusRule enabled"
 out=$(render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true)
-echo "$out" | grep -q "kind: PrometheusRule" && pass "PrometheusRule rendered" || fail "PrometheusRule missing"
-echo "$out" | grep -q "CorazaEngineNotReady" && pass "CorazaEngineNotReady alert present" || fail "CorazaEngineNotReady alert missing"
-echo "$out" | grep -q "coraza:engines_not_ready:count" && pass "Recording rule present" || fail "Recording rule missing"
-for alert in CorazaXDSCertificateExpiringSoon CorazaXDSCertificateExpired; do
-  echo "$out" | grep -q "alert: $alert$" && pass "$alert alert present" || fail "$alert alert missing"
+grep -q "kind: PrometheusRule" <<<"$out" && pass "PrometheusRule rendered" || fail "PrometheusRule missing"
+grep -q "CorazaEngineNotReady" <<<"$out" && pass "CorazaEngineNotReady alert present" || fail "CorazaEngineNotReady alert missing"
+grep -q "coraza:engines_not_ready:count" <<<"$out" && pass "Recording rule present" || fail "Recording rule missing"
+for alert in CorazaXDSCertificateExpiringSoon CorazaXDSCertificateExpired CorazaXDSServingCertificateUnverified \
+  CorazaXDSStreamSaturation CorazaXDSStreamLimitRejections CorazaXDSConfigurationRejected \
+  CorazaXDSConfigurationRejectedSustained CorazaXDSPublicationLagging CorazaXDSColdReconstructionFailed \
+  CorazaWASMManifestUnverified; do
+  grep -q "alert: $alert$" <<<"$out" && pass "$alert alert present" || fail "$alert alert missing"
 done
-echo "$out" | grep -q "coraza_xds_serving_cert_not_after_seconds" && echo "$out" | grep -q "coraza_xds_ca_not_after_seconds" &&
+grep -q "coraza_xds_serving_cert_not_after_seconds" <<<"$out" && grep -q "coraza_xds_ca_not_after_seconds" <<<"$out" &&
   pass "certificate expiry alerts read both gauges" || fail "certificate expiry alerts do not read both gauges"
+grep -q "coraza_xds_serving_cert_verified == 0" <<<"$out" &&
+  pass "certificate verification alert reads its gauge" || fail "certificate verification alert does not read its gauge"
 
 # ── Test 4: PrometheusRule disabled when metrics.enabled=false ───────────────
 section "PrometheusRule respects metrics.enabled gate"
@@ -110,7 +146,7 @@ echo "$out" | grep -q "kind: PodMonitor" && fail "PodMonitor should be gated on 
 section "PrometheusRule additionalLabels"
 out=$(render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --set 'metrics.prometheusRule.additionalLabels.release=kube-prometheus-stack')
-echo "$out" | grep -q "release: kube-prometheus-stack" && pass "additionalLabels merged" || fail "additionalLabels not merged"
+grep -q "release: kube-prometheus-stack" <<<"$out" && pass "additionalLabels merged" || fail "additionalLabels not merged"
 
 # ── Test 9: PodMonitor port name override ────────────────────────────────────
 section "PodMonitor portName override"
@@ -123,7 +159,7 @@ echo "$out" | grep -q "custom-stats-port" && pass "Custom portName rendered" || 
 section "PrometheusRule custom rules"
 out=$(render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --set-json 'metrics.prometheusRule.rules=[{"alert":"CustomAlert","expr":"up == 0","for":"1m","labels":{"severity":"info"},"annotations":{"summary":"custom"}}]')
-echo "$out" | grep -q "CustomAlert" && pass "Custom alert rule injected" || fail "Custom alert rule missing"
+grep -q "CustomAlert" <<<"$out" && pass "Custom alert rule injected" || fail "Custom alert rule missing"
 
 # ── Test 11: PodMonitor additionalLabels ─────────────────────────────────────
 section "PodMonitor additionalLabels"
@@ -162,18 +198,19 @@ echo "$out" | grep -q "release: kube-prometheus-stack" && pass "ServiceMonitor a
 # ── Test 16: Grafana dashboard gated on metrics.enabled ──────────────────────
 section "Grafana dashboard respects metrics.enabled gate"
 out=$(render --set metrics.enabled=false --set metrics.grafanaDashboard.enabled=true)
-echo "$out" | grep -q "coraza-operator-overview.json" && fail "Dashboard should be gated on metrics.enabled" || pass "Dashboard correctly gated"
+grep -q "coraza-operator-overview.json" <<<"$out" && fail "Dashboard should be gated on metrics.enabled" || pass "Dashboard correctly gated"
 
 # ── Test 16b: Grafana dashboard requires PrometheusRule ───────────────────────
 section "Grafana dashboard requires prometheusRule"
 out=$(render --set metrics.enabled=true --set metrics.grafanaDashboard.enabled=true \
   --set metrics.prometheusRule.enabled=false)
-echo "$out" | grep -q "coraza-operator-overview.json" && fail "Dashboard should require prometheusRule.enabled" || pass "Dashboard correctly gated on prometheusRule"
+grep -q "coraza-operator-overview.json" <<<"$out" && fail "Dashboard should require prometheusRule.enabled" || pass "Dashboard correctly gated on prometheusRule"
 
-# ── Test 17: promtool check rules (optional) ─────────────────────────────────
+# ── Test 17: promtool check rules and alert unit tests (optional) ────────────
 if command -v promtool &>/dev/null; then
   section "promtool check rules"
-  tmpfile=$(mktemp /tmp/prometheusrule-XXXXXX.yaml)
+  tmpdir=$(mktemp -d)
+  tmpfile="$tmpdir/prometheusrule.yaml"
   # Render only the PrometheusRule template and extract spec.groups with
   # dedented indentation so promtool sees a valid rules file.
   render --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
@@ -184,7 +221,16 @@ if command -v promtool &>/dev/null; then
   else
     fail "promtool check rules failed"
   fi
-  rm -f "$tmpfile"
+  section "promtool test rules"
+  # The tests name the rendered rules by a path relative to themselves.
+  cp "$(dirname "$0")/prometheusrule_test.yaml" "$tmpdir/"
+  if test_out=$(cd "$tmpdir" && promtool test rules prometheusrule_test.yaml 2>&1); then
+    pass "promtool test rules passed (hack/prometheusrule_test.yaml)"
+  else
+    echo "$test_out"
+    fail "promtool test rules failed (hack/prometheusrule_test.yaml)"
+  fi
+  rm -rf "$tmpdir"
 else
   echo
   echo "SKIP: promtool not found — install prometheus to validate rules"
@@ -294,6 +340,80 @@ else
 fi
 echo "$out" | grep -q "secretName: my-serving-cert" && pass "deployment mounts existingSecret" || fail "deployment does not reference existingSecret"
 
+# ── Test 21b: OpenShift uses the service CA by default ───────────────────────
+# The service CA issues the key pair from the Service annotation and injects
+# its CA into the ConfigMap; Helm must mint nothing and the operator must read
+# the CA from the injected bundle, since the issued Secret holds none.
+section "OpenShift service CA by default"
+SCA_SECRET="${RELEASE}-coraza-kubernetes-operator-service-ca-cert"
+SCA_BUNDLE="${RELEASE}-coraza-kubernetes-operator-service-ca"
+out=$(render --set openshift.enabled=true)
+if echo "$out" | grep -q "^kind: Secret"; then
+  fail "chart should not create a serving Secret with the service CA"
+else
+  pass "no Helm-generated serving Secret with the service CA"
+fi
+echo "$out" | grep -qx "    service.beta.openshift.io/serving-cert-secret-name: ${SCA_SECRET}" \
+  && pass "Service annotated to issue the serving Secret" || fail "Service missing serving-cert-secret-name"
+echo "$out" | grep -qx "    service.beta.openshift.io/inject-cabundle: \"true\"" \
+  && pass "CA bundle ConfigMap annotated for injection" || fail "inject-cabundle ConfigMap missing"
+echo "$out" | grep -qx "            secretName: ${SCA_SECRET}" \
+  && pass "deployment mounts the service CA Secret" || fail "deployment does not mount the service CA Secret"
+echo "$out" | grep -A1 -x "          configMap:" | grep -qx "            name: ${SCA_BUNDLE}" \
+  && pass "deployment mounts the CA bundle ConfigMap" || fail "deployment does not mount the CA bundle ConfigMap"
+echo "$out" | grep -A1 -x "              - key: service-ca.crt" | grep -qx "                path: ca.crt" \
+  && pass "injected CA projected as ca.crt" || fail "service-ca.crt not projected as ca.crt"
+grep -qxE -- " *- --xds-ca-path=/etc/coraza-ca/ca.crt" <<<"$out" \
+  && pass "operator reads the CA from the injected bundle" || fail "--xds-ca-path does not point at the injected bundle"
+
+# ── Test 21c: the service CA stays off outside OpenShift ────────────────────
+section "Service CA off by default outside OpenShift"
+out=$(render)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA annotations rendered without openshift.enabled" || pass "no service CA annotations by default"
+grep -qxE -- " *- --xds-ca-path=/etc/coraza-tls/ca.crt" <<<"$out" \
+  && pass "CA read from the serving Secret by default" || fail "default --xds-ca-path changed"
+
+# ── Test 21d: explicit tls.serviceCA.enabled wins over openshift.enabled ─────
+section "tls.serviceCA.enabled overrides"
+out=$(render --set openshift.enabled=true --set tls.serviceCA.enabled=false)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA rendered with tls.serviceCA.enabled=false" || pass "service CA can be turned off on OpenShift"
+echo "$out" | grep -qE "^  name: .+-serving-cert$" \
+  && pass "falls back to the Helm-generated Secret" || fail "no serving Secret when the service CA is off"
+out=$(render --set tls.serviceCA.enabled=true)
+echo "$out" | grep -q "service.beta.openshift.io/serving-cert-secret-name" \
+  && pass "service CA can be forced on without openshift.enabled" || fail "tls.serviceCA.enabled=true ignored"
+
+# ── Test 21e: existingSecret takes over from the service CA by default ───────
+section "tls.existingSecret on OpenShift"
+out=$(render --set openshift.enabled=true --set tls.existingSecret=my-serving-cert)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA rendered alongside existingSecret" || pass "existingSecret turns the default service CA off"
+echo "$out" | grep -q "secretName: my-serving-cert" && pass "deployment mounts existingSecret" || fail "deployment does not reference existingSecret"
+
+# ── Test 21f: settings the service CA cannot honour are rejected ─────────────
+section "Service CA rejects incompatible settings"
+expect_render_fail "mutually exclusive" --set tls.serviceCA.enabled=true --set tls.existingSecret=my-serving-cert
+expect_render_fail "must keep their default names" --set openshift.enabled=true --set tls.certName=server.pem
+expect_render_fail "must keep their default names" --set openshift.enabled=true --set tls.caName=root.crt
+expect_render_fail "tls.sans cannot be honoured" --set openshift.enabled=true --set 'tls.sans={waf.example.com}'
+
+# ── Test 21g: TLS and OpenShift switches accept only booleans ───────────────
+# Go templates treat every non-empty string as true, so a quoted "false" would
+# switch the feature on instead of off.
+section "TLS and OpenShift switches reject strings"
+expect_render_fail 'tls.generate must be true or false, got "false"' --set-string tls.generate=false
+expect_render_fail 'tls.serviceCA.enabled must be true or false, got "false"' --set openshift.enabled=true --set-string tls.serviceCA.enabled=false
+expect_render_fail 'openshift.enabled must be true or false, got "false"' --set-string openshift.enabled=false
+expect_render_fail 'tls.generate must be true or false' --set-string tls.generate=false --set tls.existingSecret=my-serving-cert
+# helm template skips NOTES.txt; a client-side dry-run install renders it.
+notes() { helm install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --dry-run=client "$@" 2>&1; }
+grep -q "WARNING: a self-signed" <<<"$(notes)" \
+  && pass "NOTES warn about the generated self-signed certificate" || fail "NOTES do not warn about the generated certificate"
+grep -q "WARNING: a self-signed" <<<"$(notes --set openshift.enabled=true)" \
+  && fail "NOTES warn about a self-signed certificate with the service CA" || pass "no self-signed warning with the service CA"
+
 # ── Test 22: operator egress restriction is off by default ───────────────────
 section "NetworkPolicy egress disabled by default"
 out=$(render -s templates/networkpolicy.yaml)
@@ -361,6 +481,24 @@ out=$(render)
 grep -qxE -- " *- --xds-max-connections-per-source=0" <<<"$out" && pass "default per-source connection share passed" || fail "default --xds-max-connections-per-source missing"
 out=$(render --set xds.maxConnectionsPerSource=4096)
 grep -qxE -- " *- --xds-max-connections-per-source=4096" <<<"$out" && pass "per-source connection cap override passed" || fail "--xds-max-connections-per-source override missing"
+
+# ── Test 30: CRD startup check interval ──────────────────────────────────────
+section "CRD startup check interval"
+out=$(render)
+grep -qxE -- ' *- "--crd-check-interval=10s"' <<<"$out" && pass "default CRD check interval passed" || fail "default --crd-check-interval missing"
+out=$(render --set crdCheckInterval=25s)
+grep -qxE -- ' *- "--crd-check-interval=25s"' <<<"$out" && pass "CRD check interval override passed" || fail "--crd-check-interval override missing"
+for valid in "+5s" "1.5s" "1500ms" "1000000μs"; do
+  out=$(render --set "crdCheckInterval=$valid")
+  grep -qxF -- "            - \"--crd-check-interval=$valid\"" <<<"$out" && pass "CRD check interval $valid accepted" || fail "CRD check interval $valid rejected"
+done
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=0
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=0s
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=500ms
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=.5s
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=-5s
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set-string crdCheckInterval=10
+expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set 'crdCheckInterval=10s: broken'
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo

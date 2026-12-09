@@ -27,19 +27,42 @@ make test.e2e \
 GATEWAY_CLASS=openshift-default make test.e2e
 ```
 
+### Coraza upstream e2e suite
+
+`TestE2E_CorazaUpstreamSuite` runs Coraza's connector e2e suite
+(`github.com/corazawaf/coraza/v3/http/e2e`, at the version in `go.mod`)
+against a Gateway whose Engine carries the suite's directives, with
+go-httpbin behind it (`HTTPBIN_IMAGE` overrides the image). CI runs it in
+the integration job, on the same KIND cluster, before the integration tests.
+
+```bash
+make test.e2e TEST_ARGS='-run ^TestE2E_CorazaUpstreamSuite$$'
+```
+
 ### Central Istio ALS metrics
 
 `TestCentralALSMetricsPipeline` validates the complete data-plane path:
-Coraza Engine, WasmPlugin, Istio ALS, central OpenTelemetry Collector, and
+Engine ECDS and access-log EnvoyFilters, Istio access logs, central OpenTelemetry Collector, and
 the collector's Prometheus metrics endpoint. It requires a dedicated KIND
-cluster because it temporarily updates the Istio `MeshConfig` provider.
+cluster with the OpenTelemetry Operator installed. The test applies the
+collector fixture. `make cluster.kind.otel` sets the fixture's collector
+address on the operator. If the collector CRD is present but the manager
+address does not match, the test fails rather than silently skipping.
 
 ```bash
+export KIND_CLUSTER_NAME=coraza-kubernetes-operator-integration
 make cluster.kind.otel
+kubectl config use-context "kind-${KIND_CLUSTER_NAME}"
 
 make test.e2e \
-  TEST_ARGS='-run TestCentralALSMetricsPipeline -count=1 -v'
+  TEST_ARGS='-run ^TestCentralALSMetricsPipeline$$ -count=1 -v'
 ```
 
 The test owns its minimal Kubernetes fixtures under
-`test/e2e/testdata/central-als/`; it does not depend on chart examples.
+`test/e2e/testdata/central-als/`; it does not change MeshConfig, GatewayClass
+annotations, or the operator Deployment. For an already-created cluster where
+you want to run the pipeline test, set the collector address before running it:
+
+```bash
+make deploy HELM_EXTRA_ARGS='--set-string observability.collectorAddress=central-waf-als-collector.coraza-central-waf-telemetry.svc.cluster.local:4317'
+```

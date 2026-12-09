@@ -18,22 +18,6 @@ from lib.error import die
 from lib.run import run
 
 # ---------------------------------------------------------------------------
-# Version Helpers
-# ---------------------------------------------------------------------------
-
-
-def get_versions(args) -> tuple[str, str]:
-    """Resolve Istio and OSSM versions from args/env, ensuring 'v' prefix."""
-    istio = args.istio_version or os.environ.get("ISTIO_VERSION") or "v1.27.5"
-    ossm = args.ossm_version or os.environ.get("OSSM_VERSION") or "v3.2.2"
-    if not istio.startswith("v"):
-        istio = f"v{istio}"
-    if not ossm.startswith("v"):
-        ossm = f"v{ossm}"
-    return istio, ossm
-
-
-# ---------------------------------------------------------------------------
 # Internal Registry
 # ---------------------------------------------------------------------------
 
@@ -108,37 +92,30 @@ items:
 # ---------------------------------------------------------------------------
 
 
-def deploy_gateway_class(args, istio_version, ossm_version):
-    """Create the OpenShift GatewayClass and wait for the OSSM CSV."""
-    if not ossm_version.startswith("servicemeshoperator3."):
-        ossm_version = f"servicemeshoperator3.{ossm_version}"
-
-    print(
-        f"--- Creating GatewayClass "
-        f"(Istio: {istio_version}, OSSM: {ossm_version}) ---"
-    )
-
-    gw_class_yaml = f"""
+def deploy_gateway_class(args):
+    """Create the OpenShift GatewayClass and wait for the Istio control plane."""
+    gw_class_yaml = """
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
 metadata:
   name: openshift-default
-  annotations:
-    unsupported.do-not-use.openshift.io/ossm-channel: stable
-    unsupported.do-not-use.openshift.io/ossm-version: {ossm_version}
-    unsupported.do-not-use.openshift.io/ossm-catalog: redhat-operators
-    unsupported.do-not-use.openshift.io/istio-version: {istio_version}
 spec:
   controllerName: "openshift.io/gateway-controller/v1"
 """
+    # No version annotations: OCP 5.x deploys the Istio version it ships with
+    # (sail-library inside the ingress operator), which is what we test against.
     run("oc apply -f -", input_str=gw_class_yaml)
 
-    # Wait for the servicemeshoperator3 CSV to report Succeeded
+    # OCP 5.x deploys Istio directly (sail-library inside the ingress
+    # operator); poll until its control plane is available. The retry loop is
+    # required because oc wait fails immediately while the deployment does
+    # not exist yet.
     run(
         f"timeout {args.timeout}s bash -c '"
-        "until oc get csv -n openshift-operators 2>/dev/null "
-        "| grep -i servicemeshoperator3 | grep -q Succeeded; "
-        "do echo \"Waiting for operator CSV...\"; sleep 5; done'"
+        "until oc wait --for=condition=Available "
+        "deployment/istiod-openshift-gateway -n openshift-ingress "
+        "--timeout=5s >/dev/null 2>&1; "
+        "do echo \"Waiting for istiod-openshift-gateway...\"; sleep 5; done'"
     )
 
 
@@ -190,6 +167,12 @@ def deploy_coraza_operator(args):
     run(f"{runtime} push {push_image}")
 
     print(f"Deploying operator via Helm (pull: {pull_repo}:{source_tag})...")
+    collector_arg = ""
+    if args.collector_address:
+        collector_arg = (
+            " --set-string "
+            f"observability.collectorAddress={args.collector_address}"
+        )
     run(
         f"helm upgrade --install {HELM_RELEASE_NAME} {HELM_CHART_DIR} "
         f"--namespace {args.coraza_ns} "
@@ -199,6 +182,7 @@ def deploy_coraza_operator(args):
         f"--set openshift.enabled=true "
         f"--set istio.revision=openshift-gateway "
         f"--set createNamespace=false"
+        f"{collector_arg}"
     )
 
     # seccompProfile: RuntimeDefault may conflict with some OCP SCC configs
@@ -294,14 +278,11 @@ def main():
         help="Namespace for the test gateway and sample apps",
     )
     parser.add_argument(
-        "--istio-version",
-        default=os.getenv("ISTIO_VERSION", "v1.27.5"),
-        help="Istio version (must be supported by the Sail catalog)",
-    )
-    parser.add_argument(
-        "--ossm-version",
-        default=os.getenv("OSSM_VERSION", "v3.2.2"),
-        help="OSSM version string",
+        "--collector-address",
+        default=os.getenv("WAF_LOG_COLLECTOR_ADDRESS", ""),
+        help="OTLP collector Service address "
+             "(<service>.<namespace>.svc.<cluster-domain>:<port>) for Engine "
+             "WAF access logs; empty leaves observability unconfigured",
     )
     parser.add_argument(
         "--timeout", type=int,
@@ -333,9 +314,8 @@ def main():
         # use the correct GatewayClass (openshift-default instead of istio)
         os.environ["GATEWAY_CLASS"] = "openshift-default"
 
-        istio_version, ossm_version = get_versions(args)
         setup_internal_registry(args)
-        deploy_gateway_class(args, istio_version, ossm_version)
+        deploy_gateway_class(args)
         deploy_coraza_operator(args)
         print("\nCoraza Operator and Istio are ready on OCP!")
         print("\nTo run integration tests, use:")

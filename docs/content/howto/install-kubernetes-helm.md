@@ -10,7 +10,7 @@ This guide covers installing the Coraza Kubernetes Operator using Helm on a stan
 ## Prerequisites
 
 - Kubernetes cluster running **v1.32 or later**
-- [Istio](https://istio.io/latest/docs/setup/) installed with [Gateway API CRDs](https://gateway-api.sigs.k8s.io/)
+- [Istio](https://istio.io/latest/docs/setup/) installed with [Gateway API CRDs](https://gateway-api.sigs.k8s.io/) (if the operator is installed first, it stays alive with `/readyz` unready and logs `Waiting for required CRDs` until the CRDs are available)
 - [Helm 3](https://helm.sh/docs/intro/install/) installed
 
 ## Install from the Helm Repository
@@ -89,6 +89,17 @@ helm upgrade --install coraza-kubernetes-operator \
 ```
 
 For the complete list of configurable values, see the [Helm Chart Values reference]({{< relref "../reference/helm-values" >}}).
+
+### Enable WAF Traffic Metrics
+
+To get per-Engine request and block metrics, set the address of an OpenTelemetry collector that receives the Gateways' WAF access logs, in your values file or with `--set-string observability.collectorAddress=...`:
+
+```yaml
+observability:
+  collectorAddress: waf-collector.coraza-system.svc.cluster.local:4317
+```
+
+[Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) shows how to deploy that collector and enable metrics on an Engine.
 
 ## Verify the Installation
 
