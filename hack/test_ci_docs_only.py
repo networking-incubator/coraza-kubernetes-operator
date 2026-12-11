@@ -39,6 +39,7 @@ class DocsOnlyClassifierTest(unittest.TestCase):
 
     def test_repository_instructions_run_full_ci(self):
         self.assertFalse(classify("AGENTS.md"))
+        self.assertFalse(classify("docs/AGENTS.md"))
         self.assertFalse(classify(".github/copilot-instructions.md"))
 
 

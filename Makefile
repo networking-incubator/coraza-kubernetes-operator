@@ -456,7 +456,8 @@ test: generate
 	ISTIO_VERSION=${ISTIO_VERSION} go test -v ./...
 
 .PHONY: test.coverage test.coverage.ci
-test.coverage: generate test.coverage.ci
+test.coverage: generate
+	$(MAKE) test.coverage.ci
 test.coverage.ci:
 	@echo "Running tests with coverage..."
 	@ISTIO_VERSION=${ISTIO_VERSION} go test -v ./... -coverprofile=coverage.out -covermode=atomic
@@ -565,7 +566,8 @@ OLM_CHANNEL ?= alpha
 KUBE_VERSION ?= 1.32.0
 
 .PHONY: bundle bundle.from-committed
-bundle: helm.sync bundle.from-committed ## Generate OLM bundle from Helm chart
+bundle: helm.sync ## Generate OLM bundle from Helm chart
+	$(MAKE) bundle.from-committed
 bundle.from-committed: ## Generate OLM bundle from committed Helm and generated files
 	python3 hack/generate_bundle.py \
 		--chart-dir $(HELM_CHART_DIR) \
