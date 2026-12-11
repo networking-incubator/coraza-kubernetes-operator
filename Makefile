@@ -155,10 +155,6 @@ build: manifests generate fmt vet lint build.binaries
 build.image: container-engine-detect ## Build the operator image for the host platform
 	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py ${CONTROLLER_MANAGER_CONTAINER_IMAGE} $(OCI_LABELS_OPERATOR) .
 
-.PHONY: build.image.ci
-build.image.ci: container-engine-detect ## Build and load the operator image with the GitHub Actions BuildKit cache
-	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py --buildx-cache ${CONTROLLER_MANAGER_CONTAINER_IMAGE} $(OCI_LABELS_OPERATOR) .
-
 .PHONY: build.installer
 build.installer: manifests generate helm.sync ## Build a single install manifest (CRDs + operator)
 	mkdir -p dist
