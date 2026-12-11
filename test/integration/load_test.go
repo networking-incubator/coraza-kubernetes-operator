@@ -258,6 +258,10 @@ func TestSustainedLoad(t *testing.T) {
 	s.CreateHTTPRoute(ns, "route", "gw", "echo")
 
 	gw := s.ProxyToGateway(ns, "gw")
+
+	// The fail-closed bootstrap also returns 403, so prove the WAF is active
+	// with a request it must allow before trusting a 403 as a WAF verdict.
+	gw.ExpectAllowed("/?test=safe")
 	gw.ExpectBlocked("/?test=blocked")
 
 	s.Step("send sustained load for 10 seconds")
@@ -265,6 +269,8 @@ func TestSustainedLoad(t *testing.T) {
 	deadline := time.Now().Add(duration)
 
 	var blockedCorrect, allowedCorrect, total, connErrors atomic.Int32
+	var mu sync.Mutex
+	unexpected := map[string]int{} // "path -> status" counts, for the failure message
 	var wg sync.WaitGroup
 
 	// Worker pool of 10 concurrent requesters
@@ -273,22 +279,21 @@ func TestSustainedLoad(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for time.Now().Before(deadline) {
-				total.Add(1)
+				path, want, correct := "/?test=safe", http.StatusOK, &allowedCorrect
+				if total.Add(1)%2 == 0 {
+					path, want, correct = "/?test=blocked", http.StatusForbidden, &blockedCorrect
+				}
 
-				if total.Load()%2 == 0 {
-					result := gw.Get("/?test=blocked")
-					if result.Err != nil {
-						connErrors.Add(1)
-					} else if result.StatusCode == http.StatusForbidden {
-						blockedCorrect.Add(1)
-					}
-				} else {
-					result := gw.Get("/?test=safe")
-					if result.Err != nil {
-						connErrors.Add(1)
-					} else if result.StatusCode == http.StatusOK {
-						allowedCorrect.Add(1)
-					}
+				result := gw.Get(path)
+				switch {
+				case result.Err != nil:
+					connErrors.Add(1)
+				case result.StatusCode == want:
+					correct.Add(1)
+				default:
+					mu.Lock()
+					unexpected[fmt.Sprintf("%s -> %d", path, result.StatusCode)]++
+					mu.Unlock()
 				}
 			}
 		}()
@@ -297,13 +302,10 @@ func TestSustainedLoad(t *testing.T) {
 	wg.Wait()
 
 	correctTotal := blockedCorrect.Load() + allowedCorrect.Load()
-	nonErrorTotal := total.Load() - connErrors.Load()
 	t.Logf("Sustained load: %d total, %d correct, %d errors, blocked=%d, allowed=%d",
 		total.Load(), correctTotal, connErrors.Load(),
 		blockedCorrect.Load(), allowedCorrect.Load())
 
-	if nonErrorTotal > 0 {
-		assert.Equal(t, nonErrorTotal, correctTotal,
-			"all non-error requests must match expected status; WAF enforcement is deterministic")
-	}
+	assert.Empty(t, unexpected,
+		"all non-error requests must match expected status; WAF enforcement is deterministic")
 }
