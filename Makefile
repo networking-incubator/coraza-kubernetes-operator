@@ -6,11 +6,9 @@
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
-ifeq (,$(shell go env GOBIN))
-GOBIN=$(shell go env GOPATH)/bin
-else
-GOBIN=$(shell go env GOBIN)
-endif
+# Resolve the Go binary directory only for targets that actually need it. This
+# keeps shell-only targets usable without eagerly requiring a Go toolchain.
+GOBIN = $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
 
 # Auto-detect the container runtime (docker or podman) unless explicitly set.
 # Deliberately lazy: the detection only runs the first time CONTAINER_TOOL is
@@ -156,6 +154,10 @@ build: manifests generate fmt vet lint build.binaries
 .PHONY: build.image
 build.image: container-engine-detect ## Build the operator image for the host platform
 	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py ${CONTROLLER_MANAGER_CONTAINER_IMAGE} $(OCI_LABELS_OPERATOR) .
+
+.PHONY: build.image.ci
+build.image.ci: container-engine-detect ## Build and load the operator image with the GitHub Actions BuildKit cache
+	CONTAINER_TOOL=$(CONTAINER_TOOL) python3 hack/build_image.py --buildx-cache ${CONTROLLER_MANAGER_CONTAINER_IMAGE} $(OCI_LABELS_OPERATOR) .
 
 .PHONY: build.installer
 build.installer: manifests generate helm.sync ## Build a single install manifest (CRDs + operator)
@@ -453,8 +455,9 @@ clean.cluster.kind: container-engine-detect ## Delete the KIND test cluster
 test: generate
 	ISTIO_VERSION=${ISTIO_VERSION} go test -v ./...
 
-.PHONY: test.coverage
-test.coverage: generate
+.PHONY: test.coverage test.coverage.ci
+test.coverage: generate test.coverage.ci
+test.coverage.ci:
 	@echo "Running tests with coverage..."
 	@ISTIO_VERSION=${ISTIO_VERSION} go test -v ./... -coverprofile=coverage.out -covermode=atomic
 	@echo "Coverage by package:"
@@ -561,8 +564,9 @@ OLM_CHANNEL ?= alpha
 # Bare semver (no v). Keep in sync with DEFAULT_MIN_KUBE_VERSION in hack/generate_bundle.py.
 KUBE_VERSION ?= 1.32.0
 
-.PHONY: bundle
-bundle: helm.sync ## Generate OLM bundle from Helm chart
+.PHONY: bundle bundle.from-committed
+bundle: helm.sync bundle.from-committed ## Generate OLM bundle from Helm chart
+bundle.from-committed: ## Generate OLM bundle from committed Helm and generated files
 	python3 hack/generate_bundle.py \
 		--chart-dir $(HELM_CHART_DIR) \
 		--bundle-dir $(BUNDLE_DIR) \
@@ -738,9 +742,12 @@ observability.dashboard.generate: ## Regenerate Grafana dashboard JSON via Go Fo
 observability.dashboard.test: ## Run grafana-dashboards unit and golden tests
 	cd tools/grafana-dashboards && go test ./...
 
-.PHONY: observability.dashboard.validate
-observability.dashboard.validate: observability.dashboard.test ## Go tests + lint committed chart dashboard JSON
+.PHONY: observability.dashboard.lint
+observability.dashboard.lint: ## Lint committed chart dashboard JSON
 	hack/observability/validate-dashboards.sh
+
+.PHONY: observability.dashboard.validate
+observability.dashboard.validate: observability.dashboard.test observability.dashboard.lint ## Go tests + lint committed chart dashboard JSON
 
 .PHONY: observability.promtool.install
 observability.promtool.install: ## Install promtool (PROM_VERSION) to INSTALL_DIR (default: GOBIN)
@@ -976,7 +983,16 @@ operator-sdk: $(OPERATOR_SDK)
 $(OPERATOR_SDK): $(LOCALBIN)
 	@[ -f "$(OPERATOR_SDK)-$(OPERATOR_SDK_VERSION)" ] || { \
 	set -e; \
-	os=$$(go env GOOS); arch=$$(go env GOARCH); \
+	case "$$(uname -s)" in \
+		Linux) os=linux ;; \
+		Darwin) os=darwin ;; \
+		*) echo "Unsupported operator-sdk OS: $$(uname -s)" >&2; exit 1 ;; \
+	esac; \
+	case "$$(uname -m)" in \
+		x86_64|amd64) arch=amd64 ;; \
+		aarch64|arm64) arch=arm64 ;; \
+		*) echo "Unsupported operator-sdk architecture: $$(uname -m)" >&2; exit 1 ;; \
+	esac; \
 	url=https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION); \
 	echo "Downloading operator-sdk $(OPERATOR_SDK_VERSION)"; \
 	curl -fsSLo "$(OPERATOR_SDK)-$(OPERATOR_SDK_VERSION)" "$${url}/operator-sdk_$${os}_$${arch}"; \
@@ -994,7 +1010,7 @@ $(KUBE_API_LINTER): $(LOCALBIN)
 	$(call go-install-tool,$(KUBE_API_LINTER),sigs.k8s.io/kube-api-linter/cmd/golangci-lint-kube-api-linter,$(KUBE_API_LINTER_VERSION))
 
 define go-install-tool
-@[ -f "$(1)-$(3)" ] && [ "$$(readlink -- "$(1)" 2>/dev/null)" = "$(1)-$(3)" ] || { \
+@[ -f "$(1)-$(3)" ] || { \
 set -e; \
 package=$(2)@$(3) ;\
 echo "Downloading $${package}" ;\

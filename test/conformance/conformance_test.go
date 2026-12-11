@@ -185,24 +185,23 @@ func TestCoreRuleSetConformance(t *testing.T) {
 	logsReady := make(chan struct{}) // Signal when first logs are written
 	go func() {
 		defer close(logDone)
-		buf := make([]byte, 1024)
+		buf := make([]byte, 64*1024)
 		totalBytes := 0
 		firstWrite := true
 		for {
 			n, err := logStream.Read(buf)
 			if n > 0 {
 				totalBytes += n
-				if _, werr := logFile.Write(buf[:n]); werr != nil {
+				written, werr := logFile.Write(buf[:n])
+				if werr != nil {
 					outputErrors = append(outputErrors, werr)
-				}
-				if serr := logFile.Sync(); serr != nil { // Force immediate write to disk
-					outputErrors = append(outputErrors, serr)
-				}
-				// Signal that logs are ready after first successful write+sync
-				if firstWrite {
+				} else if firstWrite && written > 0 {
+					// Direct file writes are immediately visible to the concurrent
+					// FTW reader through the page cache; durability is only needed
+					// once, when the stream finishes.
 					close(logsReady)
 					firstWrite = false
-					t.Logf("log streaming started (wrote %d bytes)", n)
+					t.Logf("log streaming started (wrote %d bytes)", written)
 				}
 			}
 			if err != nil {
