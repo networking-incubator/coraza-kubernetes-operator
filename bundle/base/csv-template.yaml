@@ -47,7 +47,6 @@ spec:
 
     ### Features
     - Declarative WAF configuration via Kubernetes custom resources
-    - Rule set caching for performance
     - Support for OWASP CoreRuleSet
 
     ### Requirements
