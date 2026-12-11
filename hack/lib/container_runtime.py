@@ -60,7 +60,14 @@ def detect_container_runtime() -> str:
 DEFAULT_PLATFORMS = "linux/amd64,linux/arm64"
 
 
-def image_build_commands(runtime: str, image: str, args: list[str], *, multi_arch: bool, platforms: str) -> list[list[str]]:
+def image_build_commands(
+    runtime: str,
+    image: str,
+    args: list[str],
+    *,
+    multi_arch: bool,
+    platforms: str,
+) -> list[list[str]]:
     """Return the commands that build image from args (build flags and context).
 
     Without multi_arch the image is built for the host platform and kept in the

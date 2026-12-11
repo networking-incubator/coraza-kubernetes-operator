@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1.7
+
 # ------------------------------------------------------------------------------
 # Builder
 # ------------------------------------------------------------------------------
@@ -23,7 +25,9 @@ COPY . .
 # The operator runs no WAF transactions, so nothing benefits from the cache.
 # coraza.disabled_operators.validateSchema: envoy-coraza is built without this
 # operator, so the operator does not compile it either.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -a -o manager -tags 'no_fs_access coraza.no_memoize coraza.disabled_operators.validateSchema' ./cmd/manager
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+    go build -o manager -tags 'no_fs_access coraza.no_memoize coraza.disabled_operators.validateSchema' ./cmd/manager
 
 # ------------------------------------------------------------------------------
 # Final

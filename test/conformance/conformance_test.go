@@ -182,27 +182,31 @@ func TestCoreRuleSetConformance(t *testing.T) {
 	// Stream logs to file with immediate writes (no buffering)
 	outputErrors := make([]error, 0)
 	logDone := make(chan struct{})
-	logsReady := make(chan struct{}) // Signal when first logs are written
+	logsReady := make(chan error, 1) // Report the result of the first log write
 	go func() {
 		defer close(logDone)
-		buf := make([]byte, 1024)
+		buf := make([]byte, 64*1024)
 		totalBytes := 0
 		firstWrite := true
 		for {
 			n, err := logStream.Read(buf)
 			if n > 0 {
 				totalBytes += n
-				if _, werr := logFile.Write(buf[:n]); werr != nil {
+				written, werr := logFile.Write(buf[:n])
+				if werr != nil {
 					outputErrors = append(outputErrors, werr)
 				}
-				if serr := logFile.Sync(); serr != nil { // Force immediate write to disk
-					outputErrors = append(outputErrors, serr)
-				}
-				// Signal that logs are ready after first successful write+sync
 				if firstWrite {
-					close(logsReady)
 					firstWrite = false
-					t.Logf("log streaming started (wrote %d bytes)", n)
+					if werr != nil {
+						logsReady <- fmt.Errorf("write first gateway log chunk: %w", werr)
+					} else {
+						// Direct file writes are immediately visible to the concurrent
+						// FTW reader through the page cache; durability is only needed
+						// once, when the stream finishes.
+						logsReady <- nil
+						t.Logf("log streaming started (wrote %d bytes)", written)
+					}
 				}
 			}
 			if err != nil {
@@ -248,7 +252,8 @@ func TestCoreRuleSetConformance(t *testing.T) {
 	// This prevents the "can't find log marker" race condition
 	s.Step("wait for log streaming to start")
 	select {
-	case <-logsReady:
+	case err := <-logsReady:
+		require.NoError(t, err, "start log streaming")
 		t.Log("log streaming confirmed ready")
 	case <-time.After(30 * time.Second):
 		t.Fatal("timeout waiting for log streaming to start - no logs received after 30s")
