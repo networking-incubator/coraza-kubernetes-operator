@@ -50,6 +50,9 @@ import (
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/xds"
 )
 
+// Gateway pods are watched to authorize their ServiceAccounts to subscribe.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+
 // PublicationReconciler publishes the accepted Engine configuration on every
 // replica. It never writes status, never renders desired state, and keeps the
 // previous snapshot whenever its local reconstruction does not reproduce the

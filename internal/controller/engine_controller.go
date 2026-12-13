@@ -23,7 +23,6 @@ import (
 
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -174,12 +173,6 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				},
 				GenericFunc: func(event.GenericEvent) bool { return false },
 			},
-		)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForPod), builder.WithPredicates(
-			predicate.NewPredicateFuncs(func(object client.Object) bool {
-				_, hasGWAPI := object.GetLabels()[gatewayNameLabel]
-				return hasGWAPI
-			}),
 		)).
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForNetworkPolicy), builder.WithPredicates(
 			networkPolicyPredicate(),

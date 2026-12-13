@@ -299,26 +299,3 @@ func (r *EngineReconciler) competingEngineHandler() handler.EventHandler {
 		},
 	}
 }
-
-// findEnginesForPod maps a Pod to the Engines in the same namespace whose
-// workload selector matches the Pod's labels.
-func (r *EngineReconciler) findEnginesForPod(ctx context.Context, pod client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-	gateway, ok := pod.GetLabels()[gatewayNameLabel]
-	if !ok {
-		return nil
-	}
-
-	var engineList wafv1alpha1.EngineList
-	if err := r.List(ctx, &engineList,
-		client.InNamespace(pod.GetNamespace()),
-		client.MatchingFields{engineTargetNameIndex: gateway},
-	); err != nil {
-		log.Error(err, "Engine: Failed to list Engines", "namespace", pod.GetNamespace())
-		return nil
-	}
-
-	return collectRequests(engineList.Items, func(e *wafv1alpha1.Engine) bool {
-		return engineMatchesLabels(e, pod.GetLabels())
-	})
-}

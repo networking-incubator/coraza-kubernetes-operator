@@ -1292,7 +1292,6 @@ func TestPublicationMappersUseFieldIndexes(t *testing.T) {
 	gatewayEngineNames := []string{"engine-a", "engine-b", "engine-c"}
 	require.ElementsMatch(t, gatewayEngineNames, requestNames(publication.mapGateway(ctx, gateway)))
 	require.ElementsMatch(t, gatewayEngineNames, requestNames(publication.mapPod(ctx, pod)))
-	require.ElementsMatch(t, gatewayEngineNames, requestNames(engineReconciler.findEnginesForPod(ctx, pod)))
 
 	engineB.Spec.RuleSet.Name = otherRuleSet.Name
 	require.NoError(t, baseClient.Update(ctx, engineB))
