@@ -23,8 +23,8 @@ import (
 
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -115,6 +115,24 @@ func engineTargetNameIndexValues(obj client.Object) []string {
 	return []string{engine.Spec.Target.Name}
 }
 
+// ownedObjectDriftPredicate passes the updates of an object the Engine applies
+// that can undo what it applied: a change of spec (generation), labels,
+// annotations or owner references. A no-op server-side apply changes none of
+// them, and status or managedFields updates do not either, so the operator's
+// own apply cannot loop. Finalizers are left out: the Engine sets none on these
+// objects and leaves those of others in place.
+func ownedObjectDriftPredicate() predicate.Predicate {
+	return predicate.Or(
+		predicate.GenerationChangedPredicate{},
+		predicate.LabelChangedPredicate{},
+		predicate.AnnotationChangedPredicate{},
+		predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld != nil && e.ObjectNew != nil &&
+				!apiequality.Semantic.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
+		}},
+	)
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineTargetIndex, func(obj client.Object) []string {
@@ -138,9 +156,7 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&wafv1alpha1.Engine{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		// A no-op server-side apply does not bump generation, so this reacts
-		// to external spec drift without looping on the operator's own apply.
-		Owns(envoyFilter, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(envoyFilter, builder.WithPredicates(ownedObjectDriftPredicate())).
 		// GenerationChanged only: status/managedFields updates must not requeue Engines.
 		Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForGateway),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -157,12 +173,6 @@ func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				},
 				GenericFunc: func(event.GenericEvent) bool { return false },
 			},
-		)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForPod), builder.WithPredicates(
-			predicate.NewPredicateFuncs(func(object client.Object) bool {
-				_, hasGWAPI := object.GetLabels()[gatewayNameLabel]
-				return hasGWAPI
-			}),
 		)).
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.findEnginesForNetworkPolicy), builder.WithPredicates(
 			networkPolicyPredicate(),

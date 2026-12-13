@@ -52,7 +52,6 @@ import (
 // -----------------------------------------------------------------------------
 
 // +kubebuilder:rbac:groups=networking.istio.io,resources=envoyfilters,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
 // -----------------------------------------------------------------------------
 // Engine Controller - Istio Consts
@@ -772,7 +771,7 @@ func (r *EngineReconciler) patchAcceptedConfiguration(
 			CodeTimeout: artifact.VM.CodeTimeout.String(),
 		},
 	}
-	// Most reconciles are triggered by Pod, RuleSet status, or access-log
+	// Most reconciles are triggered by RuleSet status or access-log
 	// updates that leave the accepted record unchanged; skip the write and the
 	// duplicate event then. applyStatusReady also drops Degraded and
 	// Progressing, so either one still requires the patch.

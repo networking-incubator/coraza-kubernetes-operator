@@ -104,8 +104,8 @@ type EngineSpec struct {
 	// failurePolicy determines the behavior when the WAF is not ready or
 	// encounters errors. Valid values are:
 	//
-	// - "Fail": Block traffic when the WAF is not ready or encounters errors
-	// - "Allow": Allow traffic through when the WAF is not ready or encounters errors
+	// - "fail": Block traffic when the WAF is not ready or encounters errors
+	// - "allow": Allow traffic through when the WAF is not ready or encounters errors
 	//
 	// When omitted, this means the user has no opinion and the platform
 	// will choose a reasonable default, which is subject to change over time.

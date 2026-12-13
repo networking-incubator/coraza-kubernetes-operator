@@ -26,13 +26,15 @@ container-engine-detect:
 		docker|podman) ;; \
 		*) echo "CONTAINER_TOOL must be 'docker' or 'podman', got '$(CONTAINER_TOOL)'" >&2; exit 1 ;; \
 	esac
-	export CONTAINER_TOOL=$(CONTAINER_TOOL)
 
 # Derive the kind provider from the container runtime so callers only need to
 # set CONTAINER_TOOL. The kind binary (used directly by the Go test targets via
-# `kind get kubeconfig`, and by hack/kind_cluster.py) reads this from the
-# environment. An explicit value wins.
-	export KIND_EXPERIMENTAL_PROVIDER=$(filter podman,$(CONTAINER_TOOL))
+# `kind get kubeconfig`, and by cluster.load-images) reads this from the
+# environment. An explicit value wins. Prefixed on the recipes that run kind:
+# a make-level export would run the runtime detection for every target. Empty
+# without KIND_CLUSTER_NAME (an external cluster), so the prefix looks for no
+# runtime there.
+KIND_ENV = $(if $(KIND_CLUSTER_NAME),$(if $(filter podman,$(CONTAINER_TOOL)),KIND_EXPERIMENTAL_PROVIDER=$${KIND_EXPERIMENTAL_PROVIDER:-podman}))
 
 # KIND_CLUSTER_NAME is used to detect if tests are running locally via kind.
 # Use a non-empty default for kind-based integration tests; override or clear
@@ -436,7 +438,7 @@ cluster.kind.otel: container-engine-detect
 cluster.load-images: container-engine-detect ## Load the operator image into the KIND test cluster
 	@$(CONTAINER_TOOL) exec ${KIND_CLUSTER_NAME}-control-plane crictl rmi ${CONTROLLER_MANAGER_CONTAINER_IMAGE} 2>/dev/null || true
 	@if [ "$(strip $(CONTAINER_TOOL))" = "podman" ]; then \
-		$(CONTAINER_TOOL) save ${CONTROLLER_MANAGER_CONTAINER_IMAGE} | $(KIND) load image-archive /dev/stdin --name ${KIND_CLUSTER_NAME}; \
+		$(CONTAINER_TOOL) save ${CONTROLLER_MANAGER_CONTAINER_IMAGE} | $(KIND_ENV) $(KIND) load image-archive /dev/stdin --name ${KIND_CLUSTER_NAME}; \
 	else \
 		set -x; $(KIND) load docker-image ${CONTROLLER_MANAGER_CONTAINER_IMAGE} --name ${KIND_CLUSTER_NAME}; \
 	fi
@@ -466,12 +468,12 @@ test.coverage: generate
 .PHONY: test.integration
 test.integration: container-engine-detect
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration ./test/integration/... -v
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration ./test/integration/... -v
 
 .PHONY: test.e2e
 test.e2e: container-engine-detect
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=e2e ./test/e2e/... -v $(TEST_ARGS)
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=e2e ./test/e2e/... -v $(TEST_ARGS)
 
 .PHONY: test.tools
 test.tools:
@@ -538,7 +540,7 @@ test.conformance: coreruleset.verify-parity
 		FTW_OVERRIDES=$(FTW_OVERRIDES) \
 		TESTMANIFESTS_PATH=$(CORERULESET_DIR)/tests/tests \
 		RULESET_PATH=$(LOCALRULES)/rules.yaml \
-		KIND_CLUSTER_NAME=${KIND_CLUSTER_NAME} \
+		$(KIND_ENV) KIND_CLUSTER_NAME=${KIND_CLUSTER_NAME} \
 		ISTIO_VERSION=${ISTIO_VERSION} \
 		ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} \
 		go test -tags=conformance ./... -v
@@ -724,7 +726,7 @@ helm.validate: ## Validate Helm templates render correctly for key flag combinat
 .PHONY: test.metrics
 test.metrics: ## Run metrics integration tests (requires KIND cluster)
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
 
 # -------------------------------------------------------------------------------
 # Observability demo (KIND + kube-prometheus-stack + Grafana dashboards)
