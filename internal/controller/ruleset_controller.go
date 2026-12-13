@@ -384,7 +384,7 @@ func (r *RuleSetReconciler) reconcileRuleDataMetrics(ctx context.Context, ns str
 		return
 	}
 	var rsList wafv1alpha1.RuleSetList
-	if err := r.List(ctx, &rsList, client.InNamespace(ns)); err != nil {
+	if err := r.List(ctx, &rsList, client.InNamespace(ns), readOnlyList); err != nil {
 		return
 	}
 	r.Metrics.SetRuleSetsTotal(ns, len(rsList.Items))
@@ -401,7 +401,7 @@ func (r *RuleSetReconciler) reconcileRuleDataMetrics(ctx context.Context, ns str
 	// RuleData objects referenced by at least one RuleSet. The raw total is
 	// useful for detecting unreferenced (orphaned) RuleData objects.
 	var rdList wafv1alpha1.RuleDataList
-	if err := r.List(ctx, &rdList, client.InNamespace(ns)); err != nil {
+	if err := r.List(ctx, &rdList, client.InNamespace(ns), readOnlyList); err != nil {
 		return
 	}
 	r.Metrics.SetRuleDatasTotal(ns, len(rdList.Items))

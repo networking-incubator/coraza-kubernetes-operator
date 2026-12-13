@@ -211,7 +211,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			r.renderCache.delete(req.NamespacedName)
 			r.Metrics.ForgetEngine(req.Namespace, req.Name)
 			var list wafv1alpha1.EngineList
-			if listErr := r.List(ctx, &list, client.InNamespace(req.Namespace)); listErr == nil {
+			if listErr := r.List(ctx, &list, client.InNamespace(req.Namespace), readOnlyList); listErr == nil {
 				r.Metrics.SetEnginesTotal(req.Namespace, len(list.Items))
 			}
 
@@ -234,7 +234,7 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		r.Metrics.RecordEngine(&engine)
 		var list wafv1alpha1.EngineList
-		if err := r.List(ctx, &list, client.InNamespace(req.Namespace)); err == nil {
+		if err := r.List(ctx, &list, client.InNamespace(req.Namespace), readOnlyList); err == nil {
 			r.Metrics.SetEnginesTotal(req.Namespace, len(list.Items))
 		}
 	}()

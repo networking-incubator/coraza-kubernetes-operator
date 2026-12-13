@@ -37,6 +37,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+// readOnlyList lists objects the caller only counts or reads, such as for a
+// metric. The cache does not deep-copy them: each item is a shallow copy whose
+// maps, slices and pointers are the cache's own, so nothing reached through an
+// item may be modified, sorted in place or kept. It saves copying every object
+// of a namespace, with its rule text or data files, on each reconcile.
+var readOnlyList = client.UnsafeDisableDeepCopy
+
 // -----------------------------------------------------------------------------
 // Logging Helpers
 // -----------------------------------------------------------------------------

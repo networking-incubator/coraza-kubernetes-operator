@@ -82,7 +82,7 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if apierrors.IsNotFound(err) {
 			r.Metrics.ForgetRuleSource(req.Namespace, req.Name)
 			var list wafv1alpha1.RuleSourceList
-			if listErr := r.List(ctx, &list, client.InNamespace(req.Namespace)); listErr == nil {
+			if listErr := r.List(ctx, &list, client.InNamespace(req.Namespace), readOnlyList); listErr == nil {
 				r.Metrics.SetRuleSourcesTotal(req.Namespace, len(list.Items))
 			}
 			return ctrl.Result{}, nil
@@ -97,7 +97,7 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		r.Metrics.RecordRuleSource(&rs)
 		var list wafv1alpha1.RuleSourceList
-		if err := r.List(ctx, &list, client.InNamespace(req.Namespace)); err == nil {
+		if err := r.List(ctx, &list, client.InNamespace(req.Namespace), readOnlyList); err == nil {
 			r.Metrics.SetRuleSourcesTotal(req.Namespace, len(list.Items))
 		}
 	}()
