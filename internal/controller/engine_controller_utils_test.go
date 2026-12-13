@@ -20,8 +20,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
@@ -244,5 +248,91 @@ func TestCollectRequests(t *testing.T) {
 			{NamespacedName: types.NamespacedName{Name: "a", Namespace: "ns1"}},
 			{NamespacedName: types.NamespacedName{Name: "b", Namespace: "ns1"}},
 		}, got)
+	})
+}
+
+// The Engine repairs the metadata of the objects it applies only when it
+// reconciles, so a change of it must reach the Engine. Updates that leave spec,
+// labels, annotations and owner references alone (status, managedFields, a
+// finalizer of another controller) must not.
+func TestOwnedObjectDriftPredicate(t *testing.T) {
+	owner := []metav1.OwnerReference{{APIVersion: "waf.k8s.coraza.io/v1alpha1", Kind: "Engine", Name: "engine", UID: "uid"}}
+	type shape struct {
+		generation  int64
+		labels      map[string]string
+		annotations map[string]string
+		owners      []metav1.OwnerReference
+		finalizers  []string
+		rv          string
+	}
+	owned := map[string]string{engineNameLabel: "engine"}
+	base := shape{generation: 1, labels: owned, annotations: map[string]string{"a": "1"}, owners: owner, rv: "1"}
+	with := func(change func(*shape)) shape {
+		changed := base
+		change(&changed)
+		return changed
+	}
+
+	tests := []struct {
+		name string
+		new  shape
+		want bool
+	}{
+		{name: "spec changed", new: with(func(s *shape) { s.generation = 2 }), want: true},
+		{name: "label changed", new: with(func(s *shape) {
+			s.labels = map[string]string{engineNameLabel: "engine", istioRevisionLabel: "other"}
+		}), want: true},
+		{name: "label removed", new: with(func(s *shape) { s.labels = nil }), want: true},
+		{name: "annotation changed", new: with(func(s *shape) { s.annotations = map[string]string{"a": "2"} }), want: true},
+		{name: "annotation removed", new: with(func(s *shape) { s.annotations = nil }), want: true},
+		{name: "owner references removed", new: with(func(s *shape) { s.owners = nil }), want: true},
+		{name: "resourceVersion only", new: with(func(s *shape) { s.rv = "2" })},
+		{name: "finalizer of another controller", new: with(func(s *shape) { s.finalizers = []string{"other/finalizer"}; s.rv = "2" })},
+	}
+
+	meta := func(s shape) metav1.ObjectMeta {
+		return metav1.ObjectMeta{
+			Name: "object", Generation: s.generation, Labels: s.labels, Annotations: s.annotations,
+			OwnerReferences: s.owners, Finalizers: s.finalizers, ResourceVersion: s.rv,
+		}
+	}
+	policy := func(s shape) client.Object { return &networkingv1.NetworkPolicy{ObjectMeta: meta(s)} }
+	envoyFilter := func(s shape) client.Object {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(envoyFilterGVK)
+		object.SetName("object")
+		object.SetGeneration(s.generation)
+		object.SetLabels(s.labels)
+		object.SetAnnotations(s.annotations)
+		object.SetOwnerReferences(s.owners)
+		object.SetFinalizers(s.finalizers)
+		object.SetResourceVersion(s.rv)
+		return object
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ownedObjectDriftPredicate().Update(
+				event.UpdateEvent{ObjectOld: envoyFilter(base), ObjectNew: envoyFilter(tt.new)}), "EnvoyFilter")
+			update := event.UpdateEvent{ObjectOld: policy(base), ObjectNew: policy(tt.new)}
+			assert.Equal(t, tt.want, ownedObjectDriftPredicate().Update(update), "NetworkPolicy")
+			assert.Equal(t, tt.want, networkPolicyPredicate().Update(update), "the Engine's NetworkPolicy")
+		})
+	}
+
+	t.Run("creation and deletion of an applied object reach the Engine", func(t *testing.T) {
+		assert.True(t, ownedObjectDriftPredicate().Create(event.CreateEvent{Object: envoyFilter(base)}))
+		assert.True(t, ownedObjectDriftPredicate().Delete(event.DeleteEvent{Object: envoyFilter(base)}))
+		assert.True(t, networkPolicyPredicate().Create(event.CreateEvent{Object: policy(base)}))
+		assert.True(t, networkPolicyPredicate().Delete(event.DeleteEvent{Object: policy(base)}))
+	})
+
+	t.Run("a policy that never carried the Engine label is not the operator's", func(t *testing.T) {
+		other := with(func(s *shape) { s.labels = nil })
+		changed := with(func(s *shape) { s.labels = nil; s.generation = 2 })
+		predicate := networkPolicyPredicate()
+		assert.False(t, predicate.Update(event.UpdateEvent{ObjectOld: policy(other), ObjectNew: policy(changed)}))
+		assert.False(t, predicate.Create(event.CreateEvent{Object: policy(other)}))
+		assert.False(t, predicate.Delete(event.DeleteEvent{Object: policy(other)}))
 	})
 }

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -171,6 +172,13 @@ func (r *EngineReconciler) applyNetworkPolicy(ctx context.Context, log logr.Logg
 		desired.Name = existing.Name
 		desired.GenerateName = ""
 		desired.ResourceVersion = existing.ResourceVersion
+		// Metadata another writer set is kept: removing it would have the
+		// Engine and that writer undo each other's update. The Engine sets no
+		// owner reference or finalizer on the policy.
+		desired.Labels = withForeignMetadata(desired.Labels, existing.Labels)
+		desired.Annotations = withForeignMetadata(desired.Annotations, existing.Annotations)
+		desired.OwnerReferences = existing.OwnerReferences
+		desired.Finalizers = existing.Finalizers
 		if networkPolicyMatches(existing, desired) {
 			return nil
 		}
@@ -190,6 +198,16 @@ func (r *EngineReconciler) applyNetworkPolicy(ctx context.Context, log logr.Logg
 	}
 	logInfo(log, req, "Engine", "NetworkPolicy created", "networkPolicyName", desired.Name, "networkPolicyNamespace", desired.Namespace)
 	return nil
+}
+
+// withForeignMetadata returns desired with the keys of existing it does not set.
+func withForeignMetadata(desired, existing map[string]string) map[string]string {
+	if len(existing) == 0 {
+		return desired
+	}
+	merged := maps.Clone(existing)
+	maps.Copy(merged, desired)
+	return merged
 }
 
 func networkPolicyMatches(existing, desired *networkingv1.NetworkPolicy) bool {
@@ -293,28 +311,30 @@ func (r *EngineReconciler) buildNetworkPolicy(engine *wafv1alpha1.Engine) *netwo
 
 // networkPolicyPredicate filters NetworkPolicy watch events to reconcile on:
 //   - Create and Delete of operator-managed policies
-//   - Update when the spec changes (generation increments), enabling drift detection
+//   - Update of one when ownedObjectDriftPredicate passes it, enabling drift
+//     detection. The policy may carry the Engine label before or after the
+//     update, so that the removal of the label is seen too.
 //
-// Managedfields-only updates (from server-side-apply) don't increment generation,
-// so they won't trigger reconciles, preventing reconcile loops.
+// Managedfields-only updates (from server-side-apply) are not passed, so they
+// won't trigger reconciles, preventing reconcile loops.
 func networkPolicyPredicate() predicate.Predicate {
 	hasLabel := func(obj client.Object) bool {
+		if obj == nil {
+			return false
+		}
 		_, ok := obj.GetLabels()[engineNameLabel]
 		return ok
 	}
+	drift := ownedObjectDriftPredicate()
 
-	return predicate.And(
-		predicate.NewPredicateFuncs(hasLabel),
-		predicate.Or(
-			predicate.Funcs{
-				CreateFunc:  func(event.CreateEvent) bool { return true },
-				DeleteFunc:  func(event.DeleteEvent) bool { return true },
-				UpdateFunc:  func(event.UpdateEvent) bool { return false },
-				GenericFunc: func(event.GenericEvent) bool { return false },
-			},
-			predicate.GenerationChangedPredicate{},
-		),
-	)
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return hasLabel(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return hasLabel(e.Object) },
+		GenericFunc: func(e event.GenericEvent) bool { return hasLabel(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return (hasLabel(e.ObjectOld) || hasLabel(e.ObjectNew)) && drift.Update(e)
+		},
+	}
 }
 
 // -----------------------------------------------------------------------------

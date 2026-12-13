@@ -132,6 +132,8 @@ predicate.And(
 )
 ```
 
+The Engine controller's own EnvoyFilters (server-side apply) and NetworkPolicy (`Update`) are the exception: it repairs their metadata, so their watches use `ownedObjectDriftPredicate()` (spec, labels, annotations or owner references changed). That is safe only because a write that changes nothing emits no event and the Engine keeps the metadata other writers set (their labels, annotations, owner references and finalizers); do not add a field to the predicate that the Engine rewrites on every reconcile, or have the Engine remove metadata it did not set.
+
 ### TLS: two listeners with different rules
 
 The manager's metrics server disables HTTP/2 via `NextProtos: []string{"http/1.1"}` to mitigate CVE-2023-44487 (HTTP/2 Rapid Reset). Preserve that when modifying TLS in `cmd/manager/main.go`; the health-probe server is separate and plaintext.

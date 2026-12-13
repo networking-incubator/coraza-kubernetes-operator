@@ -828,7 +828,12 @@ func TestEngineReconciler_UpdatesLegacyNetworkPolicy(t *testing.T) {
 			Labels: map[string]string{
 				engineNameLabel:                   engine.Name,
 				networkPolicyEngineLabelNamespace: engine.Namespace,
+				"other-writer/label":              "kept",
 			},
+			Annotations: map[string]string{"other-writer/annotation": "kept"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "v1", Kind: "ConfigMap", Name: "other-writer", UID: "other-writer-uid",
+			}},
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, legacyPolicy))
@@ -860,6 +865,25 @@ func TestEngineReconciler_UpdatesLegacyNetworkPolicy(t *testing.T) {
 	require.Len(t, policies.Items[0].Spec.Ingress, 1)
 	require.Len(t, policies.Items[0].Spec.Ingress[0].Ports, 1)
 	assert.Equal(t, ecdsPort, policies.Items[0].Spec.Ingress[0].Ports[0].Port.IntVal)
+	// Another writer's metadata is kept, or the two would undo each other's
+	// update for as long as both run.
+	assert.Equal(t, "kept", policies.Items[0].Labels["other-writer/label"])
+	assert.Equal(t, "kept", policies.Items[0].Annotations["other-writer/annotation"])
+	require.Len(t, policies.Items[0].OwnerReferences, 1)
+	assert.Equal(t, "other-writer", policies.Items[0].OwnerReferences[0].Name)
+	assert.Equal(t, "coraza-kubernetes-operator", policies.Items[0].Labels["app.kubernetes.io/managed-by"])
+	updated := policies.Items[0].ResourceVersion
+	require.Eventually(t, func() bool {
+		existing, err := reconciler.findNetworkPolicyForEngine(ctx, engine.Namespace, engine.Name)
+		return err == nil && existing != nil && existing.ResourceVersion == updated
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, reconciler.applyNetworkPolicy(ctx, log, req, engine))
+	require.NoError(t, directClient.List(ctx, &policies,
+		client.InNamespace(ns),
+		engineNetworkPolicyLabels(engine.Namespace, engine.Name),
+	))
+	require.Len(t, policies.Items, 1)
+	assert.Equal(t, updated, policies.Items[0].ResourceVersion, "a policy that matches is not written again")
 
 	require.NoError(t, reconciler.cleanupNetworkPolicy(ctx, log, req))
 	require.NoError(t, directClient.List(ctx, &policies,
