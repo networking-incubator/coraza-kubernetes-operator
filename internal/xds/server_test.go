@@ -1213,6 +1213,27 @@ func TestResubscribeRejectedReplacesThePendingRetry(t *testing.T) {
 	entry.mu.Unlock()
 }
 
+// A closed stream has no timer left to fire, and a rejection handled after it
+// closed arms none.
+func TestClosedStreamStopsItsTimersAndArmsNoRetry(t *testing.T) {
+	entry := &serverStream{}
+	fired := make(chan struct{}, 2)
+	fire := func() { fired <- struct{}{} }
+	entry.startIdleDeadline(time.Hour, fire)
+	entry.armRetry("engine", "v1", time.Hour, fire, func() bool { return false })
+	idle, retry := entry.authTimer, entry.retryTimer
+
+	require.True(t, entry.markClosed())
+	require.False(t, entry.markClosed(), "a stream closes once")
+	require.False(t, idle.Stop(), "the idle deadline must be stopped")
+	require.False(t, retry.Stop(), "the waiting retry must be stopped")
+
+	entry.armRetry("engine", "v2", 0, fire, func() bool { return true })
+	require.Nil(t, entry.retryTimer, "a closed stream must not arm a retry")
+	require.False(t, entry.takeRetry())
+	require.Empty(t, fired)
+}
+
 // A retry resets the stream it was scheduled for while the stream is open, and
 // does nothing once the stream has closed. The test runs the retry itself, where
 // its timer would, so that the stream is closed or open when it does.

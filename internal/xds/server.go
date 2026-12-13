@@ -541,14 +541,7 @@ func (s *Server) onStreamOpen(ctx context.Context, streamID int64, _ string) err
 		deadline = authenticationDeadline
 	}
 	if cancel, ok := ctx.Value(lifecycleKey{}).(context.CancelCauseFunc); ok {
-		entry.authTimer = time.AfterFunc(deadline, func() {
-			entry.mu.Lock()
-			idle := !entry.requested.Load()
-			entry.mu.Unlock()
-			if idle {
-				cancel(ErrRevalidateFailed)
-			}
-		})
+		entry.startIdleDeadline(deadline, func() { cancel(ErrRevalidateFailed) })
 	}
 	s.streams.Store(streamID, entry)
 	return nil
@@ -561,15 +554,7 @@ func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discove
 	}
 	entry := raw.(*serverStream)
 
-	if !entry.requested.Load() {
-		// The deadline bounds a stream that never sends a request: one arrived.
-		entry.mu.Lock()
-		if entry.authTimer != nil {
-			entry.authTimer.Stop()
-		}
-		entry.requested.Store(true)
-		entry.mu.Unlock()
-	}
+	entry.markRequested()
 	if err := s.checkRequest(req); err != nil {
 		return err
 	}
@@ -612,12 +597,7 @@ func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discove
 
 	// An ACK of the last response must not make the cache resend it, whatever
 	// version_info the client claims.
-	entry.mu.Lock()
-	lastVersion := entry.lastVersion
-	if nonce := req.GetResponseNonce(); nonce != "" && nonce == entry.lastNonce {
-		req.VersionInfo = lastVersion
-	}
-	entry.mu.Unlock()
+	lastVersion := entry.pinAcknowledged(req)
 
 	// Before a subscription exists only a named subscription is accepted; later
 	// requests may omit the name they already subscribed to.
@@ -901,21 +881,14 @@ func (s *Server) resubscribeRejected(entry *serverStream, resourceName, rejected
 	s.Logger.Info("resubscribing proxy after rejected configuration",
 		"resource", resourceName, "proxy", entry.proxyID, "version", rejectedVersion, "rejections", attempts)
 
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if entry.closed {
-		return
-	}
-	entry.cancelRetryLocked()
-	entry.retryEngine, entry.retryVersion, entry.nackedNonce = engineKey, rejected.version, entry.lastNonce
-	entry.retryTimer = time.AfterFunc(nackDelay(s.RetryDelay, attempts), func() { s.runRejectedRetry(entry) })
 	// The Engine may have new content since the response was sent: the proxy is
-	// sent it at once, as when the content changes while the retry waits. Asked
-	// once the retry waits, so that content published at any moment either finds
-	// the retry or is seen here.
-	if current, ok := s.Store.Get(engineKey); ok && rejected.version != "" && current.Version != rejected.version {
-		entry.retryTimer.Reset(0)
-	}
+	// sent it at once, as when the content changes while the retry waits.
+	entry.armRetry(engineKey, rejected.version, nackDelay(s.RetryDelay, attempts),
+		func() { s.runRejectedRetry(entry) },
+		func() bool {
+			current, ok := s.Store.Get(engineKey)
+			return ok && rejected.version != "" && current.Version != rejected.version
+		})
 }
 
 // ignoresRejection reports whether a rejection adds nothing to what the stream
@@ -954,11 +927,7 @@ func (entry *serverStream) keepWatch(req *discoveryv3.DiscoveryRequest) {
 // runRejectedRetry resets the stream once the retry delay has elapsed. A stream
 // that closed, or whose retry a newer rejection replaced, has no timer left.
 func (s *Server) runRejectedRetry(entry *serverStream) {
-	entry.mu.Lock()
-	waiting := entry.retryTimer != nil
-	entry.retryTimer = nil
-	entry.mu.Unlock()
-	if waiting {
+	if entry.takeRetry() {
 		s.Streams.ResetStream(entry.session.ID)
 	}
 }
@@ -974,14 +943,107 @@ func (s *Server) wakeRejected(engineKey string) {
 		return
 	}
 	s.streams.Range(func(_, value any) bool {
-		entry := value.(*serverStream)
-		entry.mu.Lock()
-		if entry.retryTimer != nil && entry.retryEngine == engineKey && entry.retryVersion != current.Version {
-			entry.retryTimer.Reset(0)
-		}
-		entry.mu.Unlock()
+		value.(*serverStream).wakeRetry(engineKey, current.Version)
 		return true
 	})
+}
+
+// startIdleDeadline runs expire after deadline unless a request arrived first.
+// It is called before the stream is visible to any other goroutine.
+func (entry *serverStream) startIdleDeadline(deadline time.Duration, expire func()) {
+	entry.authTimer = time.AfterFunc(deadline, func() {
+		entry.mu.Lock()
+		idle := !entry.requested.Load()
+		entry.mu.Unlock()
+		if idle {
+			expire()
+		}
+	})
+}
+
+// markRequested ends the idle deadline once the stream's first request arrives.
+func (entry *serverStream) markRequested() {
+	if entry.requested.Load() {
+		return
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.authTimer != nil {
+		entry.authTimer.Stop()
+	}
+	entry.requested.Store(true)
+}
+
+// pinAcknowledged returns the version last sent on the stream, and sets it on a
+// request that answers the last response.
+func (entry *serverStream) pinAcknowledged(req *discoveryv3.DiscoveryRequest) string {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if nonce := req.GetResponseNonce(); nonce != "" && nonce == entry.lastNonce {
+		req.VersionInfo = entry.lastVersion
+	}
+	return entry.lastVersion
+}
+
+// recordResponse records the version and nonce last sent on the stream.
+func (entry *serverStream) recordResponse(version, nonce string) {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	entry.lastVersion, entry.lastNonce = version, nonce
+}
+
+// armRetry replaces a waiting retry with one that runs fire after delay, or at
+// once when superseded reports that the Engine has other content than version.
+// superseded is asked once the retry waits and before the lock is released, so
+// that content published at any moment either finds the retry or is seen here.
+// superseded runs with entry.mu held: it may take the store's lock, and must
+// not call back into the stream. A closed stream arms nothing.
+func (entry *serverStream) armRetry(engineKey, version string, delay time.Duration, fire func(), superseded func() bool) {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.closed {
+		return
+	}
+	entry.cancelRetryLocked()
+	entry.retryEngine, entry.retryVersion, entry.nackedNonce = engineKey, version, entry.lastNonce
+	entry.retryTimer = time.AfterFunc(delay, fire)
+	if superseded() {
+		entry.retryTimer.Reset(0)
+	}
+}
+
+// takeRetry clears the waiting retry and reports whether there was one.
+func (entry *serverStream) takeRetry() bool {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	waiting := entry.retryTimer != nil
+	entry.retryTimer = nil
+	return waiting
+}
+
+// wakeRetry runs a retry that waits on engineKey for other content than version.
+func (entry *serverStream) wakeRetry(engineKey, version string) {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.retryTimer != nil && entry.retryEngine == engineKey && entry.retryVersion != version {
+		entry.retryTimer.Reset(0)
+	}
+}
+
+// markClosed stops the stream's timers and keeps new retries from being armed.
+// It reports false when the stream was already closed.
+func (entry *serverStream) markClosed() bool {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.closed {
+		return false
+	}
+	entry.closed = true
+	if entry.authTimer != nil {
+		entry.authTimer.Stop()
+	}
+	entry.cancelRetryLocked()
+	return true
 }
 
 // cancelRetryLocked cancels a waiting rejected-configuration retry. Caller
@@ -1022,10 +1084,7 @@ func (s *Server) onStreamResponse(_ context.Context, streamID int64, _ *discover
 		return
 	}
 	entry := raw.(*serverStream)
-	entry.mu.Lock()
-	entry.lastVersion = resp.GetVersionInfo()
-	entry.lastNonce = resp.GetNonce()
-	entry.mu.Unlock()
+	entry.recordResponse(resp.GetVersionInfo(), resp.GetNonce())
 	if version, sent, ok := parseWireVersion(resp.GetVersionInfo()); ok {
 		s.deliveries.sent(entry.proxyKey, entry.engineKey, version, sent)
 	}
@@ -1052,18 +1111,10 @@ func (s *Server) onStreamClosed(_ context.Context, streamID int64, _ *corev3.Nod
 		return
 	}
 	entry := raw.(*serverStream)
-	entry.mu.Lock()
-	if entry.closed {
-		entry.mu.Unlock()
+	if !entry.markClosed() {
 		return
 	}
-	entry.closed = true
-	if entry.authTimer != nil {
-		entry.authTimer.Stop()
-	}
-	entry.cancelRetryLocked()
 	s.streams.Delete(streamID)
-	entry.mu.Unlock()
 	if entry.lease != nil {
 		s.Store.Release(*entry.lease)
 		entry.lease = nil
