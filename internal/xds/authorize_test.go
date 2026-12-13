@@ -135,6 +135,26 @@ func newAuthorizationClient(t *testing.T, objects ...client.Object) client.Clien
 	return fake.NewClientBuilder().WithScheme(authorizationScheme(t)).WithObjects(objects...).Build()
 }
 
+// newClient is a fake client that holds the fixture's objects.
+func (f authorizationFixture) newClient(t *testing.T) client.Client {
+	t.Helper()
+	return newAuthorizationClient(t, f.engine, f.gateway, f.pod, f.account)
+}
+
+// resource is the ECDS resource name of the fixture's Engine.
+func (f authorizationFixture) resource() string {
+	return ResourceName(testNamespace, testEngineName, f.engine.UID)
+}
+
+// gatewayIdentity is the ServiceAccount the fixture's Gateway pod runs as.
+var gatewayIdentity = Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+
+// mustRefresh refreshes the index for engine and fails the test on an error.
+func mustRefresh(t *testing.T, index *AuthzIndex, engine *wafv1alpha1.Engine) {
+	t.Helper()
+	require.NoError(t, index.Refresh(context.Background(), engine), "Refresh()")
+}
+
 func TestGatewayPodSelector(t *testing.T) {
 	selector := GatewayPodSelector()
 	if !selector.Matches(labels.Set{GatewayNameLabel: "gw"}) {
@@ -219,22 +239,18 @@ func (r *recordingRevoker) revoked(name string) bool {
 
 func TestAuthzIndexAuthorizesOnlyGatewayServiceAccounts(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account), nil, time.Hour, nil)
-	ctx := context.Background()
+	index := NewAuthzIndex(fixture.newClient(t), nil, time.Hour, nil)
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
+	mustRefresh(t, index, fixture.engine)
 
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
-	if !index.Authorize(resource, granted) {
+	resource := fixture.resource()
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize(gateway SA) = false, want true")
 	}
 	if index.Authorize(resource, Identity{Namespace: testNamespace, Name: "other", UID: "sa-uid"}) {
 		t.Fatal("Authorize(other SA) = true, want false")
 	}
-	if index.Authorize(ResourceName(testNamespace, "other-engine", "uid"), granted) {
+	if index.Authorize(ResourceName(testNamespace, "other-engine", "uid"), gatewayIdentity) {
 		t.Fatal("Authorize(unknown resource) = true, want false")
 	}
 	if index.Authorize(resource, Identity{Namespace: testNamespace, Name: "gateway", UID: "stale-uid"}) {
@@ -281,14 +297,11 @@ func TestAuthzIndexIgnoresSpoofedGatewayPods(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture := newAuthorizationFixture()
 			spoof(fixture.pod)
-			index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account), nil, time.Hour, nil)
+			index := NewAuthzIndex(fixture.newClient(t), nil, time.Hour, nil)
 
-			if err := index.Refresh(context.Background(), fixture.engine); err != nil {
-				t.Fatalf("Refresh() error = %v", err)
-			}
-			resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-			granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
-			if index.Authorize(resource, granted) {
+			mustRefresh(t, index, fixture.engine)
+			resource := fixture.resource()
+			if index.Authorize(resource, gatewayIdentity) {
 				t.Fatalf("Authorize() = true for a spoofed pod (%s)", name)
 			}
 		})
@@ -296,50 +309,41 @@ func TestAuthzIndexIgnoresSpoofedGatewayPods(t *testing.T) {
 
 	// The unspoofed fixture stays authorized.
 	fixture := newAuthorizationFixture()
-	index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account), nil, time.Hour, nil)
-	if err := index.Refresh(context.Background(), fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	if !index.Authorize(resource, Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}) {
+	index := NewAuthzIndex(fixture.newClient(t), nil, time.Hour, nil)
+	mustRefresh(t, index, fixture.engine)
+	resource := fixture.resource()
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false for a managed Running Gateway pod")
 	}
 }
 
 func TestAuthzIndexRevokesDeletedPodAndEngine(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	fakeClient := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	fakeClient := fixture.newClient(t)
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(fakeClient, nil, time.Hour, revoker.RevokeResource)
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false before pod deletion")
 	}
 
 	if err := fakeClient.Delete(ctx, fixture.pod); err != nil {
 		t.Fatal(err)
 	}
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true after the only Gateway pod was deleted")
 	}
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
+	mustRefresh(t, index, fixture.engine)
 	index.RevokeEngine(testNamespace, testEngineName)
 	if !revoker.revoked(resource) {
 		t.Fatal("RevokeEngine() did not revoke the live resource")
 	}
-	if index.Authorize(resource, granted) {
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true after RevokeEngine()")
 	}
 }
@@ -348,22 +352,18 @@ func TestAuthzIndexRevokesUnacceptedEngine(t *testing.T) {
 	fixture := newAuthorizationFixture()
 
 	revoker := newRecordingRevoker()
-	index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account), nil, time.Hour, revoker.RevokeResource)
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
+	index := NewAuthzIndex(fixture.newClient(t), nil, time.Hour, revoker.RevokeResource)
+	resource := fixture.resource()
 
-	if err := index.Refresh(context.Background(), fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !index.Authorize(resource, Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false for an accepted Engine")
 	}
 
 	fixture.engine.Status.Conditions[0].Status = metav1.ConditionFalse
 	fixture.engine.Status.Conditions[0].Reason = "TargetConflict"
-	if err := index.Refresh(context.Background(), fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if index.Authorize(resource, Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}) {
+	mustRefresh(t, index, fixture.engine)
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true for an Engine with Accepted=False")
 	}
 	if !revoker.revoked(resource) {
@@ -373,27 +373,22 @@ func TestAuthzIndexRevokesUnacceptedEngine(t *testing.T) {
 
 func TestAuthzIndexRevokesDeletedGateway(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	base := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	base := fixture.newClient(t)
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(base, nil, time.Hour, revoker.RevokeResource)
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false before Gateway deletion")
 	}
 
 	if err := base.Delete(ctx, fixture.gateway); err != nil {
 		t.Fatal(err)
 	}
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true after the Gateway was deleted")
 	}
 	if !revoker.revoked(resource) {
@@ -420,22 +415,18 @@ func TestAuthzIndexRebindingRevokesLiveStreams(t *testing.T) {
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(fakeClient, nil, time.Hour, revoker.RevokeResource)
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
+	mustRefresh(t, index, fixture.engine)
 	if err := fakeClient.Delete(ctx, fixture.pod); err != nil {
 		t.Fatal(err)
 	}
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
+	mustRefresh(t, index, fixture.engine)
 
 	if !revoker.revoked(resource) {
 		t.Fatal("removing an authorized ServiceAccount did not revoke live streams")
 	}
-	if index.Authorize(resource, Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}) {
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("authorization for the removed ServiceAccount survived")
 	}
 	if !index.Authorize(resource, Identity{Namespace: testNamespace, Name: "gateway-v2", UID: "sa-uid-v2"}) {
@@ -445,21 +436,17 @@ func TestAuthzIndexRebindingRevokesLiveStreams(t *testing.T) {
 
 func TestAuthzIndexStalenessRejectsOldMapping(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account), nil, time.Minute, nil)
+	index := NewAuthzIndex(fixture.newClient(t), nil, time.Minute, nil)
 	now := time.Unix(1_000_000, 0)
 	index.now = func() time.Time { return now }
-	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false while fresh")
 	}
 	now = now.Add(2 * time.Minute)
-	if index.Authorize(resource, granted) {
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true for a mapping older than the staleness bound")
 	}
 }
@@ -496,7 +483,7 @@ func (r *gatingReader) Get(ctx context.Context, key client.ObjectKey, object cli
 // the stale iteration must not re-insert what the revoke deleted.
 func TestAuthzIndexRefreshAllDoesNotResurrectRevocation(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	base := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	base := fixture.newClient(t)
 	gated := &gatingReader{
 		Reader:  base,
 		entered: make(chan struct{}),
@@ -506,13 +493,10 @@ func TestAuthzIndexRefreshAllDoesNotResurrectRevocation(t *testing.T) {
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(gated, base, time.Hour, revoker.RevokeResource)
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false before the race")
 	}
 
@@ -532,7 +516,7 @@ func TestAuthzIndexRefreshAllDoesNotResurrectRevocation(t *testing.T) {
 	close(release) // the stale iteration resumes with the Engine still readable
 	<-done
 
-	if index.Authorize(resource, granted) {
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("a stale RefreshAll pass resurrected a revoked Engine")
 	}
 	if _, ok := index.EngineKey(resource); ok {
@@ -545,19 +529,16 @@ func TestAuthzIndexRefreshAllDoesNotResurrectRevocation(t *testing.T) {
 // refresh's write, and a refresh with fresh evidence re-authorizes.
 func TestAuthzIndexRefreshLosesToConcurrentRevocation(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	base := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	base := fixture.newClient(t)
 	gated := &gatingReader{
 		Reader: base,
 		match:  func(object client.Object) bool { _, ok := object.(*corev1.ServiceAccount); return ok },
 	}
 	index := NewAuthzIndex(base, gated, time.Hour, newRecordingRevoker().RevokeResource)
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
+	mustRefresh(t, index, fixture.engine)
 
 	done := make(chan error, 1)
 	entered, release := gated.Arm()
@@ -569,16 +550,14 @@ func TestAuthzIndexRefreshLosesToConcurrentRevocation(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Refresh() error = %v", err)
 	}
-	if index.Authorize(resource, granted) {
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("a refresh lost the race against an explicit revocation")
 	}
 
 	// A refresh with fresh evidence re-authorizes: an Engine that is
 	// re-accepted must not stay locked out.
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false for a fresh refresh of a live Engine")
 	}
 }
@@ -605,24 +584,21 @@ func (r erroringReader) List(ctx context.Context, list client.ObjectList, opts .
 
 func TestAuthzIndexStalenessBoundOnRefreshFailure(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	base := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	base := fixture.newClient(t)
 	reader := &erroringReader{Reader: base}
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(reader, nil, time.Minute, revoker.RevokeResource)
 	now := time.Unix(1_000_000, 0)
 	index.now = func() time.Time { return now }
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
+	mustRefresh(t, index, fixture.engine)
 	reader.failList = true
 	if err := index.Refresh(ctx, fixture.engine); err == nil {
 		t.Fatal("Refresh() error = nil, want failure")
 	}
-	if !index.Authorize(resource, granted) {
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false while the last good mapping is still fresh")
 	}
 
@@ -630,7 +606,7 @@ func TestAuthzIndexStalenessBoundOnRefreshFailure(t *testing.T) {
 	if err := index.Refresh(ctx, fixture.engine); err == nil {
 		t.Fatal("Refresh() error = nil, want failure")
 	}
-	if index.Authorize(resource, granted) {
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true after the mapping exceeded the staleness bound")
 	}
 	if !revoker.revoked(resource) {
@@ -640,17 +616,14 @@ func TestAuthzIndexStalenessBoundOnRefreshFailure(t *testing.T) {
 
 func TestAuthzIndexRefreshAllRemovesDeletedEngine(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	base := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	base := fixture.newClient(t)
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(base, base, time.Hour, revoker.RevokeResource)
 	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false before deleting the Engine")
 	}
 	if err := base.Delete(ctx, fixture.engine); err != nil {
@@ -700,27 +673,21 @@ func TestEngineAcceptanceState(t *testing.T) {
 func TestAuthzIndexKeepsMappingWhileAcceptedGenerationIsStale(t *testing.T) {
 	fixture := newAuthorizationFixture()
 	revoker := newRecordingRevoker()
-	index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account),
+	index := NewAuthzIndex(fixture.newClient(t),
 		nil, time.Minute, revoker.RevokeResource)
 	now := time.Unix(1_000_000, 0)
 	index.now = func() time.Time { return now }
-	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false for an accepted Engine")
 	}
 
 	// A spec update bumps the generation before Accepted is republished.
 	fixture.engine.Generation++
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("a lagging Accepted generation must keep the mapping")
 	}
 	if revoker.revoked(resource) {
@@ -729,10 +696,8 @@ func TestAuthzIndexKeepsMappingWhileAcceptedGenerationIsStale(t *testing.T) {
 
 	// If the Engine never catches up, the staleness bound still expires it.
 	now = now.Add(2 * time.Minute)
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true after the mapping exceeded the staleness bound")
 	}
 	if !revoker.revoked(resource) {
@@ -745,16 +710,12 @@ func TestAuthzIndexKeepsMappingWhileAcceptedGenerationIsStale(t *testing.T) {
 func TestAuthzIndexRevokesExplicitRejectionDespiteStaleGeneration(t *testing.T) {
 	fixture := newAuthorizationFixture()
 	revoker := newRecordingRevoker()
-	index := NewAuthzIndex(newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account),
+	index := NewAuthzIndex(fixture.newClient(t),
 		nil, time.Hour, revoker.RevokeResource)
-	ctx := context.Background()
-	resource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
+	resource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if !index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = false for an accepted Engine")
 	}
 
@@ -763,10 +724,8 @@ func TestAuthzIndexRevokesExplicitRejectionDespiteStaleGeneration(t *testing.T) 
 		Type: conditionAccepted, Status: metav1.ConditionTrue, Reason: "TargetNotFound",
 		ObservedGeneration: fixture.engine.Generation - 1,
 	})
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatal(err)
-	}
-	if index.Authorize(resource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if index.Authorize(resource, gatewayIdentity) {
 		t.Fatal("Authorize() = true for a rejected Engine")
 	}
 	if !revoker.revoked(resource) {
@@ -779,17 +738,14 @@ func TestAuthzIndexRevokesExplicitRejectionDespiteStaleGeneration(t *testing.T) 
 // it instead of re-authorizing the stale name with the new Engine.
 func TestAuthzIndexRefreshAllRevokesRecreatedEngineName(t *testing.T) {
 	fixture := newAuthorizationFixture()
-	base := newAuthorizationClient(t, fixture.engine, fixture.gateway, fixture.pod, fixture.account)
+	base := fixture.newClient(t)
 	revoker := newRecordingRevoker()
 	index := NewAuthzIndex(base, base, time.Hour, revoker.RevokeResource)
 	ctx := context.Background()
-	granted := Identity{Namespace: testNamespace, Name: "gateway", UID: "sa-uid"}
-	oldResource := ResourceName(testNamespace, testEngineName, fixture.engine.UID)
+	oldResource := fixture.resource()
 
-	if err := index.Refresh(ctx, fixture.engine); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !index.Authorize(oldResource, granted) {
+	mustRefresh(t, index, fixture.engine)
+	if !index.Authorize(oldResource, gatewayIdentity) {
 		t.Fatal("Authorize() = false before the recreate")
 	}
 
@@ -805,7 +761,7 @@ func TestAuthzIndexRefreshAllRevokesRecreatedEngineName(t *testing.T) {
 
 	index.RefreshAll(ctx)
 
-	if index.Authorize(oldResource, granted) {
+	if index.Authorize(oldResource, gatewayIdentity) {
 		t.Fatal("RefreshAll() kept the previous UID-based resource name authorized")
 	}
 	if _, ok := index.EngineKey(oldResource); ok {
