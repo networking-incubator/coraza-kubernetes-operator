@@ -220,16 +220,13 @@ func TestEngineReconciler_EngineInputsChangedDetectsSourceUpdate(t *testing.T) {
 	ns := setupTestNamespace(t, ctx)
 
 	source := utils.NewTestRuleSource("changed-src", ns, testAcceptRuleText)
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "changed-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-
 	engine := utils.NewTestEngine(utils.EngineOptions{Name: "changed-engine", Namespace: ns})
-	require.NoError(t, k8sClient.Create(ctx, engine))
+	createAll(t, ctx, source, ruleSet, engine)
 
 	inputs, err := loadRuleSetInputs(ctx, k8sClient, ruleSet)
 	require.NoError(t, err)
@@ -253,14 +250,11 @@ func TestEngineReconciler_AwaitingRuleSetAcceptance(t *testing.T) {
 	createTestGateway(t, ctx, k8sClient, "awaiting-gw", ns)
 
 	source := utils.NewTestRuleSource("awaiting-src", ns, testAcceptRuleText)
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "awaiting-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "awaiting-engine",
 		Namespace:   ns,
@@ -269,7 +263,7 @@ func TestEngineReconciler_AwaitingRuleSetAcceptance(t *testing.T) {
 		WasmURL:     utils.DefaultTestWasmURL,
 		WasmSHA256:  utils.DefaultTestWasmSHA256,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
+	createAll(t, ctx, source, ruleSet, engine)
 
 	result := reconcileEngine(t, ctx, newAcceptedEngineTestReconciler(), engine)
 	assert.Equal(t, ruleSetAcceptanceRetryAfter, result.RequeueAfter)
@@ -279,10 +273,7 @@ func TestEngineReconciler_AwaitingRuleSetAcceptance(t *testing.T) {
 	require.NotNil(t, updated.Status)
 	assert.Nil(t, updated.Status.AcceptedConfiguration, "nothing may be accepted before RuleSet acceptance")
 
-	progressing := apimeta.FindStatusCondition(updated.Status.Conditions, conditionProgressing)
-	require.NotNil(t, progressing)
-	assert.Equal(t, metav1.ConditionTrue, progressing.Status)
-	assert.Equal(t, reasonAwaitingRuleSetAcceptance, progressing.Reason)
+	requireCondition(t, updated.Status.Conditions, conditionProgressing, metav1.ConditionTrue, reasonAwaitingRuleSetAcceptance)
 
 	ready := apimeta.FindStatusCondition(updated.Status.Conditions, conditionReady)
 	require.NotNil(t, ready)
@@ -322,10 +313,7 @@ func TestEngineReconciler_TLSNotConfiguredFailsClosed(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(engine), &updated))
 	require.NotNil(t, updated.Status)
 	assert.Nil(t, updated.Status.AcceptedConfiguration)
-	degraded := apimeta.FindStatusCondition(updated.Status.Conditions, conditionDegraded)
-	require.NotNil(t, degraded)
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, reasonTLSNotConfigured, degraded.Reason)
+	requireCondition(t, updated.Status.Conditions, conditionDegraded, metav1.ConditionTrue, reasonTLSNotConfigured)
 	requireNoEnvoyFilter(t, ctx, engine.Name, engine.Namespace)
 }
 
@@ -378,10 +366,7 @@ func expectAcceptanceDegraded(t *testing.T, ctx context.Context, reconciler *Eng
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(engine), &updated))
 	require.NotNil(t, updated.Status)
 	assert.Nil(t, updated.Status.AcceptedConfiguration, "oversized content must not be accepted")
-	degraded := apimeta.FindStatusCondition(updated.Status.Conditions, conditionDegraded)
-	require.NotNil(t, degraded)
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, reason, degraded.Reason)
+	degraded := requireCondition(t, updated.Status.Conditions, conditionDegraded, metav1.ConditionTrue, reason)
 	requireNoEnvoyFilter(t, ctx, engine.Name, engine.Namespace)
 	return degraded
 }
@@ -528,10 +513,7 @@ func TestEngineReconciler_ClearsAcceptedConfigurationWhenRuleSetDeleted(t *testi
 	var updated wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, request.NamespacedName, &updated))
 	assert.Nil(t, updated.Status.AcceptedConfiguration, "the stale accepted record must be cleared")
-	degraded := apimeta.FindStatusCondition(updated.Status.Conditions, conditionDegraded)
-	require.NotNil(t, degraded)
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, "RuleSetNotFound", degraded.Reason)
+	requireCondition(t, updated.Status.Conditions, conditionDegraded, metav1.ConditionTrue, "RuleSetNotFound")
 	ready := apimeta.FindStatusCondition(updated.Status.Conditions, conditionReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
@@ -606,11 +588,7 @@ func TestEngineReconciler_KeepsAcceptedConfigurationWhenRuleDataIsMissing(t *tes
 	require.NoError(t, k8sClient.Delete(ctx, &data))
 
 	// The RuleSet enters its RuleData wait state.
-	ruleSetReconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	ruleSetReconciler := newTestRuleSetReconciler()
 	_, err := ruleSetReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&ruleSet)})
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(&ruleSet), &ruleSet))
@@ -701,10 +679,7 @@ func TestEngineReconciler_KeepsAcceptedConfigurationWhenRuleDataIsGone(t *testin
 	require.NoError(t, k8sClient.Get(ctx, request.NamespacedName, &updated))
 	assert.NotNil(t, updated.Status.AcceptedConfiguration,
 		"a missing input is a wait state; the last-known-good record must stay")
-	degraded := apimeta.FindStatusCondition(updated.Status.Conditions, conditionDegraded)
-	require.NotNil(t, degraded)
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, "RuleSetInputsUnavailable", degraded.Reason)
+	requireCondition(t, updated.Status.Conditions, conditionDegraded, metav1.ConditionTrue, "RuleSetInputsUnavailable")
 
 	readiness := xds.NewPublicationReadiness()
 	readiness.Initialize([]*wafv1alpha1.Engine{&updated})
@@ -753,13 +728,12 @@ func TestEngineReconciler_KeepsAcceptedConfigurationOnInvalidEdit(t *testing.T) 
 			createTestGateway(t, ctx, k8sClient, "invalid-edit-gw", ns)
 
 			source := utils.NewTestRuleSource("invalid-edit-src", ns, testAcceptRuleText)
-			require.NoError(t, k8sClient.Create(ctx, source))
 			ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 				Name:      "invalid-edit-ruleset",
 				Namespace: ns,
 				Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 			})
-			require.NoError(t, k8sClient.Create(ctx, ruleSet))
+			createAll(t, ctx, source, ruleSet)
 			acceptTestRuleSet(t, ctx, ruleSet, testAcceptRuleText)
 
 			engine := utils.NewTestEngine(utils.EngineOptions{
@@ -781,8 +755,7 @@ func TestEngineReconciler_KeepsAcceptedConfigurationOnInvalidEdit(t *testing.T) 
 
 			source.Spec.Rules = tt.invalidRules
 			require.NoError(t, k8sClient.Update(ctx, source))
-			_, err := (&RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}).
-				Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(source)})
+			_, err := ruleSourceTestReconciler().Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(source)})
 			require.NoError(t, err)
 			_, err = (&RuleSetReconciler{
 				Client:     k8sClient,
@@ -846,15 +819,11 @@ func TestEngineReconciler_ClearsAcceptedConfigurationWhenRecreatedRuleSetIsDegra
 	source.Spec.Rules = `SecInvalidDirective "bad"`
 	require.NoError(t, k8sClient.Update(ctx, &source))
 
-	sourceReconciler := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+	sourceReconciler := ruleSourceTestReconciler()
 	_, err := sourceReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&source)})
 	require.NoError(t, err)
 
-	ruleSetReconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	ruleSetReconciler := newTestRuleSetReconciler()
 	_, err = ruleSetReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(recreated)})
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(recreated), recreated))
@@ -924,10 +893,7 @@ func TestEngineReconciler_AcceptsConfigurationAndAttachesEnvoyFilter(t *testing.
 	assert.Equal(t, "coraza-"+string(engine.UID), accepted.VM.VMID)
 	assert.Equal(t, (10 * time.Second).String(), accepted.VM.CodeTimeout)
 
-	ready := apimeta.FindStatusCondition(updated.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, reasonConfigurationAccepted, ready.Reason)
+	ready := requireCondition(t, updated.Status.Conditions, conditionReady, metav1.ConditionTrue, reasonConfigurationAccepted)
 	assert.Contains(t, ready.Message, accepted.Version)
 
 	envoyFilter := requireEnvoyFilterExists(t, ctx, engine.Name, engine.Namespace)
@@ -1041,10 +1007,7 @@ func TestEngineReconciler_CleanupNotAcceptedDeletesEnvoyFilter(t *testing.T) {
 
 	var updated wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(engine), &updated))
-	accepted := apimeta.FindStatusCondition(updated.Status.Conditions, conditionAccepted)
-	require.NotNil(t, accepted)
-	assert.Equal(t, metav1.ConditionFalse, accepted.Status)
-	assert.Equal(t, "TargetNotFound", accepted.Reason)
+	requireCondition(t, updated.Status.Conditions, conditionAccepted, metav1.ConditionFalse, "TargetNotFound")
 }
 
 func TestEngineReconciler_DeferredBootstrapWeakening(t *testing.T) {

@@ -155,14 +155,7 @@ func benchmarkPublicationReconcileEnvtest(b *testing.B, cold, updateMetadata boo
 	})
 	require.NoError(b, k8sClient.Create(ctx, engine))
 
-	engineReconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		Recorder:          utils.NewTestRecorder(),
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		operatorNamespace: testNamespace,
-	}
+	engineReconciler := newTestEngineReconciler(testNamespace)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: engine.Name, Namespace: engine.Namespace}}
 	result, err := engineReconciler.Reconcile(ctx, req)
 	require.NoError(b, err)
