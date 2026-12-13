@@ -30,7 +30,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,9 +42,8 @@ func (f *streamFixture) openRequest(t *testing.T, req *discoveryv3.DiscoveryRequ
 
 func (f *streamFixture) openRequestAs(t *testing.T, token string, req *discoveryv3.DiscoveryRequest) (context.CancelFunc, func() (*discoveryv3.DiscoveryResponse, error)) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+token))
-	stream, err := f.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := f.dialContext(ctx, t, token)
 	send(t, stream, req)
 	return cancel, stream.Recv
 }
@@ -88,11 +86,7 @@ func TestStreamAckWithForeignVersionSendsNothing(t *testing.T) {
 	first := recv(t, stream)
 
 	for i := range 50 {
-		send(t, stream, &discoveryv3.DiscoveryRequest{
-			ResourceNames: []string{fixture.resourceName},
-			VersionInfo:   fmt.Sprintf("sha256:foreign-%d", i),
-			ResponseNonce: first.GetNonce(),
-		})
+		send(t, stream, ackRequest(fixture.resourceName, fmt.Sprintf("sha256:foreign-%d", i), first.GetNonce()))
 	}
 	updates := startRecv(stream)
 	expectNoResult(t, updates)
@@ -195,10 +189,8 @@ func TestStreamAuthorizesEveryRequest(t *testing.T) {
 	delete(fixture.authz.entries, fixture.resourceName)
 	fixture.authz.mu.Unlock()
 
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
-	require.Equal(t, codes.Unavailable, recvCode(t, stream))
+	send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
+	requireCode(t, codes.Unavailable, stream)
 }
 
 // The stream keeps only the pinned node ID, not the client's node metadata.
@@ -237,9 +229,7 @@ func TestStreamResponseBudgetChargesForeignVersions(t *testing.T) {
 	responses := 1
 	var err error
 	for err == nil && responses <= 2*responseBudgetBurst*share {
-		send(t, stream, &discoveryv3.DiscoveryRequest{
-			ResourceNames: []string{fixture.resourceName}, VersionInfo: response.GetVersionInfo(), ResponseNonce: response.GetNonce(),
-		})
+		send(t, stream, ackRequest(fixture.resourceName, response.GetVersionInfo(), response.GetNonce()))
 		send(t, stream, &discoveryv3.DiscoveryRequest{VersionInfo: "x", ResponseNonce: "bogus"})
 		if response, err = stream.Recv(); err == nil {
 			responses++
@@ -279,9 +269,7 @@ func TestStreamRepeatedAcknowledgementIsLoggedOnce(t *testing.T) {
 	fixture.server.Logger = funcr.New(func(_, _ string) { lines.Add(1) }, funcr.Options{})
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	response := recv(t, stream)
-	ack := &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: response.GetVersionInfo(), ResponseNonce: response.GetNonce(),
-	}
+	ack := ackRequest(fixture.resourceName, response.GetVersionInfo(), response.GetNonce())
 	for range 500 {
 		send(t, stream, ack)
 	}
@@ -291,9 +279,7 @@ func TestStreamRepeatedAcknowledgementIsLoggedOnce(t *testing.T) {
 
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
 	next := expectResult(t, updates)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: next.GetVersionInfo(), ResponseNonce: next.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, next.GetVersionInfo(), next.GetNonce()))
 	require.Eventually(t, func() bool { return lines.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
 }
 
@@ -303,19 +289,15 @@ func TestStreamFirstNackRetrySupersededByNewerSnapshot(t *testing.T) {
 	fixture := newStreamFixture(t)
 	fixture.server.RetryDelay = 300 * time.Millisecond
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
-	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		Node:          &corev3.Node{Id: "proxy-nack-first"},
-		ResourceNames: []string{fixture.resourceName},
-		ResponseNonce: "7",
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	})
+	stream := fixture.dialContext(ctx, t, validToken)
+	nack := rejectionRequest(fixture.resourceName, "7")
+	nack.Node = &corev3.Node{Id: "proxy-nack-first"}
+	send(t, stream, nack)
 	require.Eventually(t, func() bool { return fixture.registeredStreams() == 1 }, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
-	require.Equal(t, codes.Unavailable, recvCode(t, stream), "the stream must be resubscribed")
+	requireCode(t, codes.Unavailable, stream, "the stream must be resubscribed")
 
 	resubscribed := fixture.open(t, validToken, fixture.resourceName)
 	require.Equal(t, fixture.wire("v2", 0), recv(t, resubscribed).GetVersionInfo())

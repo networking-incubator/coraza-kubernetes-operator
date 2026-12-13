@@ -534,9 +534,7 @@ func TestListenerKeepsAdmittedConnectionsUnderFlood(t *testing.T) {
 		require.NoError(t, err)
 		send(t, stream, &discoveryv3.DiscoveryRequest{ResourceNames: []string{fixture.resourceName}})
 		first := recv(t, stream)
-		send(t, stream, &discoveryv3.DiscoveryRequest{
-			ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-		})
+		send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 		streams = append(streams, stream)
 	}
 
@@ -563,9 +561,7 @@ func TestListenerClosesConnectionWithoutStream(t *testing.T) {
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 
 	idle, err := tls.Dial("tcp", fixture.listener.Addr().String(), &tls.Config{
 		RootCAs: fixture.pool, ServerName: "localhost", NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS13,

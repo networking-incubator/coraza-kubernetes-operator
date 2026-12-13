@@ -462,9 +462,7 @@ func TestListenerResetsPeerThatStopsReading(t *testing.T) {
 
 	healthy := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, healthy)
-	send(t, healthy, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
+	send(t, healthy, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 
 	stalled := dialRawH2(t, fixture.listenerFixture, 0)
 	id := stalled.openGRPC(ecdsStreamMethod, validToken)
@@ -573,7 +571,7 @@ func TestListenerClosesConnectionThatStopsReading(t *testing.T) {
 	// Engine has moved on to later generations: the new stream is sent the
 	// current one.
 	stream := fixture.open(t, validToken, fixture.resourceName)
-	require.Equal(t, fixture.wire("v1", fixture.generation(testNamespace+"/"+streamEngine)), recv(t, stream).GetVersionInfo())
+	require.Equal(t, fixture.wire("v1", fixture.generation(streamEngineKey)), recv(t, stream).GetVersionInfo())
 }
 
 // largeSnapshot is fixture's snapshot carrying size bytes of plugin
@@ -811,14 +809,8 @@ func TestListenerRevocationEndsResponseInFlight(t *testing.T) {
 				// Acknowledge v1 so a watch opens, then publish v2: the watch
 				// answers and v2 waits behind v1.
 				node := fixture.node(0)
-				watches := func() int64 {
-					if info := fixture.store.cache.GetStatusInfo(node); info != nil {
-						return int64(info.GetNumWatches())
-					}
-					return 0
-				}
-				client.data(id, grpcFrame(t, &discoveryv3.DiscoveryRequest{ResourceNames: []string{fixture.resourceName}, VersionInfo: fixture.wire("v1", 0), ResponseNonce: "1"}), h2MaxReadFrameSize)
-				require.Eventually(t, func() bool { return watches() == 1 }, 5*time.Second, time.Millisecond, "the acknowledgement must open a watch")
+				client.data(id, grpcFrame(t, ackRequest(fixture.resourceName, fixture.wire("v1", 0), "1")), h2MaxReadFrameSize)
+				require.Eventually(t, func() bool { return fixture.watches(node) == 1 }, 5*time.Second, time.Millisecond, "the acknowledgement must open a watch")
 				require.NoError(t, fixture.store.Replace(fixture.largeSnapshot(t, "v2", 4<<20)))
 				// The server records a response just before sending it, so v2
 				// is on its way to the stream, behind v1 still being written.
@@ -941,7 +933,7 @@ func TestListenerBoundsMessagesAheadOfHandler(t *testing.T) {
 	// written; the handler blocks sending the second.
 	// The server answers an acknowledgement by its nonce, whatever version it
 	// reports; a short one keeps the repeated messages within the window.
-	ack := grpcFrame(t, &discoveryv3.DiscoveryRequest{ResourceNames: []string{fixture.resourceName}, VersionInfo: "sha256:v1", ResponseNonce: "1"})
+	ack := grpcFrame(t, ackRequest(fixture.resourceName, "sha256:v1", "1"))
 	client.data(id, ack, h2MaxReadFrameSize)
 	time.Sleep(200 * time.Millisecond)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))

@@ -28,7 +28,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	authv1 "k8s.io/api/authentication/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -113,13 +112,13 @@ func TestStreamClosesTrackRegisteredStreams(t *testing.T) {
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
 
 	refused := fixture.open(t, otherToken, fixture.resourceName)
-	require.Equal(t, codes.Unauthenticated, recvCode(t, refused))
+	requireCode(t, codes.Unauthenticated, refused)
 
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	_ = recv(t, stream)
 	fixture.awaitWritten(t)
 	fixture.authz.RevokeAndNotify(fixture.resourceName)
-	require.Equal(t, codes.PermissionDenied, recvCode(t, stream))
+	requireCode(t, codes.PermissionDenied, stream)
 
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(fixture.metrics.streamsActive) == 0
@@ -165,10 +164,9 @@ func TestStreamsAdmittedTracksStreamLimitSlots(t *testing.T) {
 	fixture := newStreamFixture(t)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
 
-	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken))
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
+	stream := fixture.dialContext(ctx, t, validToken)
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(fixture.metrics.streamsAdmitted) == 1
 	}, 5*time.Second, 10*time.Millisecond, "an admitted stream holds a slot before it is authorized")
