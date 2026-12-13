@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -86,8 +85,7 @@ func TestIncludedRuleDataIsAcceptedAndDelivered(t *testing.T) {
 		"an Include of a RuleData name must be deferred, not rejected")
 	assert.Nil(t, apimeta.FindStatusCondition(source.Status.Conditions, conditionDegraded))
 
-	metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-	require.NoError(t, err)
+	metrics, _ := newTestMetrics(t)
 	ruleSetReconciler := &RuleSetReconciler{
 		Client:   c,
 		Scheme:   scheme,
@@ -95,7 +93,7 @@ func TestIncludedRuleDataIsAcceptedAndDelivered(t *testing.T) {
 		Metrics:  metrics,
 	}
 	rulesetReq := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleset)}
-	_, err = ruleSetReconciler.Reconcile(ctx, rulesetReq)
+	_, err := ruleSetReconciler.Reconcile(ctx, rulesetReq)
 	require.NoError(t, err)
 
 	var updatedRuleSet wafv1alpha1.RuleSet
@@ -243,8 +241,7 @@ func TestInvalidIncludedRuleDataIsDegraded(t *testing.T) {
 				reconcileTestRuleSource(t, ctx, c, source)
 			}
 
-			metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-			require.NoError(t, err)
+			metrics, _ := newTestMetrics(t)
 			ruleSetReconciler := &RuleSetReconciler{
 				Client:     c,
 				Scheme:     scheme,
@@ -253,7 +250,7 @@ func TestInvalidIncludedRuleDataIsDegraded(t *testing.T) {
 				RulePolicy: tt.policy,
 			}
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: ruleset.Name, Namespace: ruleset.Namespace}}
-			_, err = ruleSetReconciler.Reconcile(ctx, req)
+			_, err := ruleSetReconciler.Reconcile(ctx, req)
 			require.NoError(t, err)
 
 			var updated wafv1alpha1.RuleSet
@@ -339,8 +336,7 @@ SecRule ARGS "@pmFromFile crs/restricted-files.data" "id:1,phase:1,pass"`,
 				WithStatusSubresource(&wafv1alpha1.RuleSet{}, &wafv1alpha1.RuleData{}, &wafv1alpha1.Engine{}, &wafv1alpha1.RuleSource{}).
 				WithObjects(ruleset, source).
 				Build()
-			metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-			require.NoError(t, err)
+			metrics, _ := newTestMetrics(t)
 			reconciler := &RuleSetReconciler{
 				Client:   c,
 				Scheme:   scheme,
@@ -348,7 +344,7 @@ SecRule ARGS "@pmFromFile crs/restricted-files.data" "id:1,phase:1,pass"`,
 				Metrics:  metrics,
 			}
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleset)}
-			_, err = reconciler.Reconcile(ctx, req)
+			_, err := reconciler.Reconcile(ctx, req)
 			require.NoError(t, err)
 
 			var updated wafv1alpha1.RuleSet
@@ -399,8 +395,7 @@ func TestRuleSetValidationRejectsCRSWithoutBundledCRS(t *testing.T) {
 		WithStatusSubresource(&wafv1alpha1.RuleSet{}, &wafv1alpha1.RuleData{}, &wafv1alpha1.Engine{}, &wafv1alpha1.RuleSource{}).
 		WithObjects(ruleset, source).
 		Build()
-	metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-	require.NoError(t, err)
+	metrics, _ := newTestMetrics(t)
 	reconciler := &RuleSetReconciler{
 		Client:   c,
 		Scheme:   scheme,
@@ -408,7 +403,7 @@ func TestRuleSetValidationRejectsCRSWithoutBundledCRS(t *testing.T) {
 		Metrics:  metrics,
 	}
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleset)}
-	_, err = reconciler.Reconcile(ctx, req)
+	_, err := reconciler.Reconcile(ctx, req)
 	require.NoError(t, err)
 
 	var updated wafv1alpha1.RuleSet

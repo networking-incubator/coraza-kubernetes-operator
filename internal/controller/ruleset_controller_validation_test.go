@@ -22,9 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -107,9 +105,7 @@ func TestRuleSetValidationErrorClassification(t *testing.T) {
 }
 
 func TestRuleSetValidationMetricsOnlyOnSentinel(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
 	patchErr := apierrors.NewConflict(
 		schema.GroupResource{Group: "waf.k8s.coraza.io", Resource: "rulesets"},
@@ -140,15 +136,10 @@ func newRuleSetWithPolicy(namespace, name string, policy wafv1alpha1.EmptyRulesP
 
 func TestRuleSetEmptyRulesPolicyRejectsUnknownValue(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 	name := "policy-invalid"
-	t.Cleanup(func() {
-		rs := &wafv1alpha1.RuleSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}
-		if err := k8sClient.Delete(ctx, rs); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete RuleSet: %v", err)
-		}
-	})
 
-	err := k8sClient.Create(ctx, newRuleSetWithPolicy(testNamespace, name, "Deny"))
+	err := k8sClient.Create(ctx, newRuleSetWithPolicy(ns, name, "Deny"))
 	if err == nil {
 		t.Fatal("Create() error = nil, want rejection")
 	}

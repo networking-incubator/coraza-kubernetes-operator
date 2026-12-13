@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,41 +36,34 @@ import (
 
 func TestRuleSourceReconciler_Validated(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-valid", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-valid", ns,
 		`SecRule REQUEST_URI "@contains /x" "id:1,phase:1,pass,nolog"`)
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+	rec := ruleSourceTestReconciler()
 	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ruleSourceReadyReasonValidated, ready.Reason)
+	requireCondition(t, rs.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSourceReadyReasonValidated)
 }
 
 func TestRuleSourceReconciler_InvalidRules(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-bad", testNamespace, `SecDefaultActionXPTO "INVALID"`)
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-bad", ns, `SecDefaultActionXPTO "INVALID"`)
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder(), Metrics: m}
-	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
+	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	deg := apimeta.FindStatusCondition(rs.Status.Conditions, conditionDegraded)
-	require.NotNil(t, deg)
-	assert.Equal(t, metav1.ConditionTrue, deg.Status)
-	assert.Equal(t, ruleSourceDegradedReasonInvalidRules, deg.Reason)
+	requireCondition(t, rs.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSourceDegradedReasonInvalidRules)
 	assert.Equal(t, float64(1), gatherValidationCounter(t, reg, "invalid"))
 }
 
@@ -98,11 +90,11 @@ func TestRuleSourceReconciler_GatewayUnsupportedRules(t *testing.T) {
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			rs := utils.NewTestRuleSource(fmt.Sprintf("rs-ctrl-gateway-%d", i), testNamespace, tt.rules)
+			ns := setupTestNamespace(t, ctx)
+			rs := utils.NewTestRuleSource(fmt.Sprintf("rs-ctrl-gateway-%d", i), ns, tt.rules)
 			require.NoError(t, k8sClient.Create(ctx, rs))
-			t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-			rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+			rec := ruleSourceTestReconciler()
 			_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rs)})
 			require.NoError(t, err)
 
@@ -117,13 +109,13 @@ func TestRuleSourceReconciler_GatewayUnsupportedRules(t *testing.T) {
 
 func TestRuleSourceReconciler_AuditLogTargets(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	valid := utils.NewTestRuleSource("rs-ctrl-audit-stream", testNamespace,
+	valid := utils.NewTestRuleSource("rs-ctrl-audit-stream", ns,
 		"SecRuleEngine On\nSecAuditEngine On\nSecAuditLogType Serial\nSecAuditLogFormat JSON")
 	require.NoError(t, k8sClient.Create(ctx, valid))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, valid) })
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+	rec := ruleSourceTestReconciler()
 	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: valid.Name, Namespace: valid.Namespace}})
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: valid.Name, Namespace: valid.Namespace}, valid))
@@ -131,10 +123,9 @@ func TestRuleSourceReconciler_AuditLogTargets(t *testing.T) {
 	require.NotNil(t, ready)
 	assert.Equal(t, ruleSourceReadyReasonValidated, ready.Reason)
 
-	invalid := utils.NewTestRuleSource("rs-ctrl-audit-file", testNamespace,
+	invalid := utils.NewTestRuleSource("rs-ctrl-audit-file", ns,
 		"SecRuleEngine On\nSecAuditEngine On\nSecAuditLog /var/log/audit.log")
 	require.NoError(t, k8sClient.Create(ctx, invalid))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, invalid) })
 
 	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: invalid.Name, Namespace: invalid.Namespace}})
 	require.NoError(t, err)
@@ -147,24 +138,20 @@ func TestRuleSourceReconciler_AuditLogTargets(t *testing.T) {
 
 func TestRuleSourceReconciler_PatchOnlyFragment(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-patch-only", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-patch-only", ns,
 		`SecRuleUpdateTargetById 932240 "!REQUEST_COOKIES:/^_ga(?:_\w+)?$/"`)
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder(), Metrics: m}
-	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
+	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ruleSourceReadyReasonValidated, ready.Reason)
+	requireCondition(t, rs.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSourceReadyReasonValidated)
 
 	deg := apimeta.FindStatusCondition(rs.Status.Conditions, conditionDegraded)
 	assert.Nil(t, deg)
@@ -178,24 +165,20 @@ func TestRuleSourceReconciler_MalformedPatchOnlyFragment(t *testing.T) {
 	// Patch-only classification is syntactic; Coraza cannot validate patches in isolation.
 	// Malformed patch text still reaches Ready here; RuleSet aggregate validation is authoritative.
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-patch-bad", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-patch-bad", ns,
 		`SecRuleUpdateTargetById 999999 "this is not valid patch syntax"`)
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder(), Metrics: m}
-	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
+	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ruleSourceReadyReasonValidated, ready.Reason)
+	requireCondition(t, rs.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSourceReadyReasonValidated)
 	assert.Equal(t, float64(1), gatherValidationCounter(t, reg, "skipped"))
 	assert.Equal(t, float64(0), gatherValidationCounter(t, reg, "valid"))
 	assert.Equal(t, 0, testutil.CollectAndCount(reg, "coraza_rulesource_validation_duration_seconds"),
@@ -207,24 +190,20 @@ func TestRuleSourceReconciler_MalformedPatchOnlyFragment(t *testing.T) {
 // resolve must still be rejected at source level.
 func TestRuleSourceReconciler_PatchOnlyFragmentWithBadInclude(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-patch-bad-include", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-patch-bad-include", ns,
 		"SecRuleRemoveById 1\nInclude @notanalias")
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder(), Metrics: m}
-	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
+	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	deg := apimeta.FindStatusCondition(rs.Status.Conditions, conditionDegraded)
-	require.NotNil(t, deg)
-	assert.Equal(t, metav1.ConditionTrue, deg.Status)
-	assert.Equal(t, ruleSourceDegradedReasonInvalidRules, deg.Reason)
+	deg := requireCondition(t, rs.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSourceDegradedReasonInvalidRules)
 	assert.Contains(t, deg.Message, "crs/crs-setup.conf")
 	assert.Equal(t, float64(1), gatherValidationCounter(t, reg, "invalid"))
 	assert.Equal(t, float64(0), gatherValidationCounter(t, reg, "skipped"))
@@ -236,43 +215,38 @@ func TestRuleSourceReconciler_PatchOnlyFragmentWithBadInclude(t *testing.T) {
 // WAF downstream.
 func TestRuleSourceReconciler_CRSWithoutBundledCRS(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-no-crs", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-no-crs", ns,
 		"SecRuleEngine On\nInclude crs/crs-setup.conf\nInclude crs/rules/*.conf")
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, _ := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder(), Metrics: m}
-	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
+	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	deg := apimeta.FindStatusCondition(rs.Status.Conditions, conditionDegraded)
-	require.NotNil(t, deg)
-	assert.Equal(t, metav1.ConditionTrue, deg.Status)
-	assert.Equal(t, ruleSourceDegradedReasonInvalidRules, deg.Reason)
+	deg := requireCondition(t, rs.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSourceDegradedReasonInvalidRules)
 	assert.Contains(t, deg.Message, "does not include OWASP CRS")
 	assert.Contains(t, deg.Message, "make wasm.crs")
 }
 
 func TestRuleSourceReconciler_MetricsNotIncrementedOnResync(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-resync", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-resync", ns,
 		`SecRule REQUEST_URI "@contains /x" "id:1,phase:1,pass,nolog"`)
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder(), Metrics: m}
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}}
 
-	_, err = rec.Reconcile(ctx, req)
+	_, err := rec.Reconcile(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, float64(1), gatherValidationCounter(t, reg, "valid"))
 
@@ -287,21 +261,16 @@ func TestRuleSourceReconciler_MetricsNotIncrementedOnResync(t *testing.T) {
 // is set to 1 for the resource.
 func TestRuleSourceReconciler_MetricsRecordOnSuccess(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-metrics-ok", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-metrics-ok", ns,
 		`SecRule REQUEST_URI "@contains /test" "id:10,phase:1,pass,nolog"`)
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	rec := &RuleSourceReconciler{
-		Client:   k8sClient,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
-	_, err = rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
+	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	// The defer in Reconcile fires RecordRuleSource: info gauge must be 1.
@@ -315,22 +284,17 @@ func TestRuleSourceReconciler_MetricsRecordOnSuccess(t *testing.T) {
 func TestRuleSourceReconciler_MetricsForgetOnNotFound(t *testing.T) {
 	ctx := context.Background()
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
 	// Pre-populate the series to simulate a previously-recorded RuleSource.
 	m.RecordRuleSource(minimalRuleSource(testNamespace, "rs-metrics-gone"))
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "coraza_rulesource_info"),
 		"pre-condition: info series must exist before reconcile")
 
-	rec := &RuleSourceReconciler{
-		Client:   k8sClient,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	rec := ruleSourceTestReconciler()
+	rec.Metrics = m
 	// Reconcile a resource that does not exist in the cluster.
-	_, err = rec.Reconcile(ctx, ctrl.Request{
+	_, err := rec.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: "rs-metrics-gone", Namespace: testNamespace},
 	})
 	require.NoError(t, err)
@@ -344,32 +308,29 @@ func TestRuleSourceReconciler_MetricsForgetOnNotFound(t *testing.T) {
 
 func TestRuleSourceReconciler_ValidationSkipped(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-skip", testNamespace, "SecCollectionTimeout 1")
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-skip", ns, "SecCollectionTimeout 1")
 	rs.Annotations = map[string]string{wafv1alpha1.AnnotationSkipValidation: "false"}
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+	rec := ruleSourceTestReconciler()
 	_, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}})
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ruleSourceReadyReasonValidationSkipped, ready.Reason)
+	requireCondition(t, rs.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSourceReadyReasonValidationSkipped)
 }
 
 // TestRuleSourceReconciler_SkipAnnotationRemoved covers removing the skip
 // annotation without a spec change: the rules are validated.
 func TestRuleSourceReconciler_SkipAnnotationRemoved(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("rs-ctrl-unskip", testNamespace, `SecDefaultActionXPTO "INVALID"`)
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("rs-ctrl-unskip", ns, `SecDefaultActionXPTO "INVALID"`)
 	rs.Annotations = map[string]string{wafv1alpha1.AnnotationSkipValidation: "false"}
 	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
 
-	rec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+	rec := ruleSourceTestReconciler()
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rs)}
 	_, err := rec.Reconcile(ctx, req)
 	require.NoError(t, err)
