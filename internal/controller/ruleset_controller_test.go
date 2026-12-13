@@ -23,11 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -87,19 +85,15 @@ func reconcileRuleSetWithRuleSources(ctx context.Context, t *testing.T, nn types
 }
 
 func TestRuleSetReconciler_ReconcileNotFound(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Reconciling non-existent RuleSet")
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      "non-existent",
-			Namespace: testNamespace,
+			Namespace: ns,
 		},
 	})
 
@@ -137,6 +131,7 @@ func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
+			ns := setupTestNamespace(t, ctx)
 			t.Logf("Creating %d RuleSource(s)", len(tt.ruleSources))
 			names := make([]string, 0, len(tt.ruleSources))
 			for name := range tt.ruleSources {
@@ -148,14 +143,8 @@ func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
 			refs := make([]wafv1alpha1.SourceReference, 0, len(names))
 			for _, name := range names {
 				data := tt.ruleSources[name]
-				rs := utils.NewTestRuleSource(name, testNamespace, data)
-				require.NoError(t, k8sClient.Create(ctx, rs))
-
-				t.Cleanup(func() {
-					if err := k8sClient.Delete(ctx, rs); err != nil {
-						t.Logf("Failed to delete RuleSource %s: %v", name, err)
-					}
-				})
+				rs := utils.NewTestRuleSource(name, ns, data)
+				createAll(t, ctx, rs)
 
 				refs = append(refs, wafv1alpha1.SourceReference{Name: name})
 			}
@@ -163,25 +152,17 @@ func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
 			t.Log("Creating RuleSet referencing RuleSources")
 			ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 				Name:      tt.ruleSetName,
-				Namespace: testNamespace,
+				Namespace: ns,
 				Sources:   refs,
 			})
 
 			t.Log("Creating RuleSet in Kubernetes")
-			require.NoError(t, k8sClient.Create(ctx, ruleSet))
-			t.Cleanup(func() {
-				if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-					t.Logf("Failed to delete RuleSet: %v", err)
-				}
-			})
+			createAll(t, ctx, ruleSet)
 
 			t.Logf("Reconciling RuleSet %s", tt.ruleSetName)
 			recorder := utils.NewFakeRecorder()
-			reconciler := &RuleSetReconciler{
-				Client:   k8sClient,
-				Scheme:   scheme,
-				Recorder: recorder,
-			}
+			reconciler := newTestRuleSetReconciler()
+			reconciler.Recorder = recorder
 			nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 			result, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 
@@ -201,29 +182,21 @@ func TestRuleSetReconciler_ReconcileRuleSources(t *testing.T) {
 
 func TestRuleSetReconciler_MissingRuleSource(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 	t.Log("Creating RuleSet referencing non-existent RuleSource")
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "missing-src-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "non-existent"},
 		},
 	})
-	err := k8sClient.Create(ctx, ruleSet)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("Failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
 	t.Log("Reconciling RuleSet - should requeue due to missing RuleSource")
 	recorder := utils.NewFakeRecorder()
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: recorder,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Recorder = recorder
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      ruleSet.Name,
@@ -280,11 +253,12 @@ func TestRuleSetReconciler_ValidationRejection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
+			ns := setupTestNamespace(t, ctx)
 
 			t.Logf("Attempting to create RuleSet with invalid configuration: %s", tt.name)
 			ruleSet := &wafv1alpha1.RuleSet{}
 			ruleSet.Name = tt.ruleSetName
-			ruleSet.Namespace = testNamespace
+			ruleSet.Namespace = ns
 			ruleSet.Spec.Sources = tt.sources
 			err := k8sClient.Create(ctx, ruleSet)
 			require.Error(t, err)
@@ -295,41 +269,26 @@ func TestRuleSetReconciler_ValidationRejection(t *testing.T) {
 
 func TestRuleSetReconciler_UpdatesAcceptedContent(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating RuleSource with initial rules")
-	rs := utils.NewTestRuleSource("update-rules", "default", "SecDefaultAction \"phase:1,log,auditlog,pass\"")
-	err := k8sClient.Create(ctx, rs)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, rs); err != nil {
-			t.Logf("Failed to delete RuleSource: %v", err)
-		}
-	})
+	rs := utils.NewTestRuleSource("update-rules", ns, "SecDefaultAction \"phase:1,log,auditlog,pass\"")
+	createAll(t, ctx, rs)
 
 	t.Log("Creating RuleSet referencing RuleSource")
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "update-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "update-rules"},
 		},
 	})
-	err = k8sClient.Create(ctx, ruleSet)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("Failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
 	t.Log("Performing initial reconciliation to accept content")
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
 	t.Log("Updating RuleSource with new rules")
@@ -338,7 +297,7 @@ func TestRuleSetReconciler_UpdatesAcceptedContent(t *testing.T) {
 	before := *ruleSet.Status.AcceptedContent
 
 	var updatedRS wafv1alpha1.RuleSource
-	err = k8sClient.Get(ctx, types.NamespacedName{Name: "update-rules", Namespace: testNamespace}, &updatedRS)
+	err = k8sClient.Get(ctx, types.NamespacedName{Name: "update-rules", Namespace: ns}, &updatedRS)
 	require.NoError(t, err)
 	updatedRS.Spec.Rules = "SecDefaultAction \"phase:2,log,auditlog,pass\""
 	err = k8sClient.Update(ctx, &updatedRS)
@@ -359,17 +318,13 @@ func TestRuleSetReconciler_UpdatesAcceptedContent(t *testing.T) {
 
 func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 	ctx := context.Background()
-	ruleSrc := utils.NewTestRuleSource("missing-data-rule", testNamespace, "SecCollectionTimeout 1")
-	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSrc); err != nil {
-			t.Logf("failed to delete %s: %v", ruleSrc.Name, err)
-		}
-	})
+	ns := setupTestNamespace(t, ctx)
+	ruleSrc := utils.NewTestRuleSource("missing-data-rule", ns, "SecCollectionTimeout 1")
+	createAll(t, ctx, ruleSrc)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "missing-data-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "missing-data-rule"},
 		},
@@ -377,19 +332,11 @@ func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 			{Name: "non-existent-data"},
 		},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
 	recorder := utils.NewFakeRecorder()
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: recorder,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Recorder = recorder
 	result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, result)
@@ -399,10 +346,7 @@ func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 	assert.Nil(t, got.Status.AcceptedContent, "nothing should be accepted when RuleData is missing")
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, "RuleDataNotFound", ready.Reason)
+	ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "RuleDataNotFound")
 	assert.Contains(t, ready.Message, "non-existent-data")
 
 	assert.True(t, recorder.HasEvent("Warning", "RuleDataNotFound"),
@@ -411,38 +355,22 @@ func TestRuleSetReconciler_MissingRuleData(t *testing.T) {
 
 func TestRuleSetReconciler_DataSourcesDuplicateFileKeysLastListedWins(t *testing.T) {
 	ctx := context.Background()
-	dataFirst := utils.NewTestRuleData("dup-data-first", testNamespace, map[string]string{
+	ns := setupTestNamespace(t, ctx)
+	dataFirst := utils.NewTestRuleData("dup-data-first", ns, map[string]string{
 		"overlap.data": "alpha",
 	})
-	dataSecond := utils.NewTestRuleData("dup-data-second", testNamespace, map[string]string{
+	dataSecond := utils.NewTestRuleData("dup-data-second", ns, map[string]string{
 		"overlap.data": "bravo",
 	})
-	ruleSrc := utils.NewTestRuleSource("dup-rule", testNamespace,
+	ruleSrc := utils.NewTestRuleSource("dup-rule", ns,
 		`SecRule ARGS "@pmFromFile overlap.data" "id:77777,phase:1,pass,nolog"`,
 	)
 
-	require.NoError(t, k8sClient.Create(ctx, dataFirst))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, dataFirst); err != nil {
-			t.Logf("failed to delete %s: %v", dataFirst.Name, err)
-		}
-	})
-	require.NoError(t, k8sClient.Create(ctx, dataSecond))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, dataSecond); err != nil {
-			t.Logf("failed to delete %s: %v", dataSecond.Name, err)
-		}
-	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSrc); err != nil {
-			t.Logf("failed to delete %s: %v", ruleSrc.Name, err)
-		}
-	})
+	createAll(t, ctx, dataFirst, dataSecond, ruleSrc)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "dup-key-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "dup-rule"},
 		},
@@ -451,18 +379,9 @@ func TestRuleSetReconciler_DataSourcesDuplicateFileKeysLastListedWins(t *testing
 			{Name: "dup-data-second"},
 		},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
@@ -489,11 +408,8 @@ func TestRuleSetReconciler_DataSourcesDuplicateFileKeysLastListedWins(t *testing
 
 func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 	ctx := context.Background()
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	ns := setupTestNamespace(t, ctx)
+	reconciler := newTestRuleSetReconciler()
 
 	ruleSources := []struct {
 		name        string
@@ -525,120 +441,86 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 		},
 	}
 	for _, rule := range ruleSources {
-		rs := utils.NewTestRuleSource(rule.name, "default", rule.content)
+		rs := utils.NewTestRuleSource(rule.name, ns, rule.content)
 		if rule.annotations != nil {
 			rs.Annotations = make(map[string]string, len(rule.annotations))
 			for k, v := range rule.annotations {
 				rs.Annotations[k] = v
 			}
 		}
-		err := k8sClient.Create(ctx, rs)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rs); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		createAll(t, ctx, rs)
 	}
 
-	ruleData := utils.NewTestRuleData("ruledata-src", "default", map[string]string{
+	ruleData := utils.NewTestRuleData("ruledata-src", ns, map[string]string{
 		"rule1.data": "something\nanotherthing",
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleData))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleData); err != nil {
-			t.Logf("Failed to delete RuleData: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleData)
 
 	t.Run("single rule should reconcile", func(t *testing.T) {
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "ruleset-simple",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "update-rules-src"},
 			},
 		})
-		err := k8sClient.Create(ctx, ruleSet)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 		t.Log("Performing initial reconciliation to accept content")
 
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
-		_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 		require.NoError(t, err)
 	})
 
 	t.Run("ruleset containing invalid rule should fail", func(t *testing.T) {
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "ruleset-invalid",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "update-rules-src"},
 				{Name: "invalid-rule-src"},
 			},
 		})
-		err := k8sClient.Create(ctx, ruleSet)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 		t.Log("Performing initial reconciliation to accept content")
 		resource := types.NamespacedName{
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
 		}
 
-		_, err = reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
 		require.NoError(t, err)
 		err = k8sClient.Get(ctx, resource, ruleSet)
 		require.NoError(t, err)
-		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, "ReferencedRuleSourceInvalid", ready.Reason)
+		ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "ReferencedRuleSourceInvalid")
 		assert.Contains(t, ready.Message, "invalid-rule-src")
-		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Degraded")
-		require.NotNil(t, degraded)
-		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-		assert.Equal(t, "ReferencedRuleSourceInvalid", degraded.Reason)
+		degraded := requireCondition(t, ruleSet.Status.Conditions, "Degraded", metav1.ConditionTrue, "ReferencedRuleSourceInvalid")
 		assert.Contains(t, degraded.Message, "invalid-rule-src")
 	})
 
 	t.Run("ruleset referring other rules should pass", func(t *testing.T) {
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "ruleset-references",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "update-rules-src"},
 				{Name: "dumb-rule-src"},
 				{Name: "referother-src"},
 			},
 		})
-		err := k8sClient.Create(ctx, ruleSet)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 		t.Log("Performing initial reconciliation")
 		resource := types.NamespacedName{
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
 		}
 
-		_, err = reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
 		require.NoError(t, err)
 		err = k8sClient.Get(ctx, resource, ruleSet)
 		require.NoError(t, err)
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
 		assert.Equal(t, "RulesAccepted", ready.Reason)
 	})
@@ -646,7 +528,7 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 	t.Run("ruleset using a valid data source should pass", func(t *testing.T) {
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "ruleset-validdata",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "withdata-src"},
 			},
@@ -654,24 +536,19 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 				{Name: "ruledata-src"},
 			},
 		})
-		err := k8sClient.Create(ctx, ruleSet)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 		t.Log("Performing initial reconciliation")
 		resource := types.NamespacedName{
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
 		}
 
-		_, err = reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
 		require.NoError(t, err)
 		err = k8sClient.Get(ctx, resource, ruleSet)
 		require.NoError(t, err)
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
 		assert.Equal(t, "RulesAccepted", ready.Reason)
 	})
@@ -679,30 +556,25 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 	t.Run("ruleset referring missing RuleSource should fail", func(t *testing.T) {
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "ruleset-missingsrc",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "dumb-rule-src"},
 				{Name: "notvalid"},
 			},
 		})
-		err := k8sClient.Create(ctx, ruleSet)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 		t.Log("Performing initial reconciliation")
 		resource := types.NamespacedName{
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
 		}
 
-		_, err = reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
 		require.NoError(t, err)
 		err = k8sClient.Get(ctx, resource, ruleSet)
 		require.NoError(t, err)
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
 		assert.Equal(t, "RuleSourceNotFound", ready.Reason)
 		assert.Equal(t, "Referenced RuleSource notvalid does not exist", ready.Message)
@@ -711,29 +583,24 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 	t.Run("ruleset referring @pmFromFile without a Data source should fail", func(t *testing.T) {
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "ruleset-invaliddata",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "withdata-src"},
 			},
 		})
-		err := k8sClient.Create(ctx, ruleSet)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 		t.Log("Performing initial reconciliation")
 		resource := types.NamespacedName{
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
 		}
 
-		_, err = reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
+		_, err := reconcileRuleSetWithRuleSources(ctx, t, resource, reconciler)
 		require.NoError(t, err)
 		err = k8sClient.Get(ctx, resource, ruleSet)
 		require.NoError(t, err)
 		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
 		assert.Equal(t, "InvalidRuleSet", ready.Reason)
 		assert.Contains(t, ready.Message, "rule1.data")
@@ -742,38 +609,26 @@ func TestRuleSetReconciler_ValidateRules(t *testing.T) {
 
 func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Run("ruleset with unsupported rule should be rejected", func(t *testing.T) {
 		t.Log("Creating RuleSource with an unsupported multipart charset detection rule")
-		rs := utils.NewTestRuleSource("unsupported-rules-src", testNamespace,
+		rs := utils.NewTestRuleSource("unsupported-rules-src", ns,
 			`SecRule ARGS "@rx test" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`)
-		require.NoError(t, k8sClient.Create(ctx, rs))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rs); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		createAll(t, ctx, rs)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "unsupported-ruleset",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "unsupported-rules-src"},
 			},
 		})
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 
 		recorder := utils.NewFakeRecorder()
-		reconciler := &RuleSetReconciler{
-			Client:   k8sClient,
-			Scheme:   scheme,
-			Recorder: recorder,
-		}
+		reconciler := newTestRuleSetReconciler()
+		reconciler.Recorder = recorder
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
 			Name:      ruleSet.Name,
@@ -793,17 +648,11 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Name:      ruleSet.Name,
 			Namespace: ruleSet.Namespace,
 		}, ruleSet))
-		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, "UnsupportedRules", ready.Reason)
+		ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "UnsupportedRules")
 		assert.Contains(t, ready.Message, "922110")
 		assert.Contains(t, ready.Message, "multipart charset detection")
 
-		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Degraded")
-		require.NotNil(t, degraded)
-		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-		assert.Equal(t, "UnsupportedRules", degraded.Reason)
+		requireCondition(t, ruleSet.Status.Conditions, "Degraded", metav1.ConditionTrue, "UnsupportedRules")
 
 		t.Log("Verifying event was recorded")
 		assert.True(t, recorder.HasEvent("Warning", "UnsupportedRules"),
@@ -812,35 +661,22 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 
 	t.Run("ruleset with only supported rules should succeed", func(t *testing.T) {
 		t.Log("Creating RuleSource with only supported rules")
-		rs := utils.NewTestRuleSource("supported-rules-src", testNamespace,
+		rs := utils.NewTestRuleSource("supported-rules-src", ns,
 			`SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`)
-		require.NoError(t, k8sClient.Create(ctx, rs))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rs); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		createAll(t, ctx, rs)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "supported-ruleset",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "supported-rules-src"},
 			},
 		})
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 
 		recorder := utils.NewFakeRecorder()
-		reconciler := &RuleSetReconciler{
-			Client:   k8sClient,
-			Scheme:   scheme,
-			Recorder: recorder,
-		}
+		reconciler := newTestRuleSetReconciler()
+		reconciler.Recorder = recorder
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
 			Name:      ruleSet.Name,
@@ -857,55 +693,34 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
 		t.Log("Verifying Ready status")
-		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, "RulesAccepted", ready.Reason)
+		requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionTrue, "RulesAccepted")
 
 		assert.True(t, recorder.HasEvent("Normal", "RulesAccepted"),
 			"expected Normal/RulesAccepted event; got: %v", recorder.Events)
 	})
 
 	t.Run("ruleset mixing supported and unsupported rules should be rejected", func(t *testing.T) {
-		rsSupported := utils.NewTestRuleSource("mix-supported-src", testNamespace,
+		rsSupported := utils.NewTestRuleSource("mix-supported-src", ns,
 			`SecRule REQUEST_URI "@contains /test" "id:1,phase:1,pass,nolog"`)
-		require.NoError(t, k8sClient.Create(ctx, rsSupported))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rsSupported); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		createAll(t, ctx, rsSupported)
 
-		rsUnsupported := utils.NewTestRuleSource("mix-unsupported-src", testNamespace,
+		rsUnsupported := utils.NewTestRuleSource("mix-unsupported-src", ns,
 			`SecRule ARGS "@rx leak" "id:922110,phase:2,deny,status:403"`)
-		require.NoError(t, k8sClient.Create(ctx, rsUnsupported))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rsUnsupported); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		createAll(t, ctx, rsUnsupported)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "mixed-ruleset",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources: []wafv1alpha1.SourceReference{
 				{Name: "mix-supported-src"},
 				{Name: "mix-unsupported-src"},
 			},
 		})
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 
 		recorder := utils.NewFakeRecorder()
-		reconciler := &RuleSetReconciler{
-			Client:   k8sClient,
-			Scheme:   scheme,
-			Recorder: recorder,
-		}
+		reconciler := newTestRuleSetReconciler()
+		reconciler.Recorder = recorder
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
 			Name:      ruleSet.Name,
@@ -926,33 +741,19 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	t.Run("previously accepted content is preserved when an update introduces unsupported rules", func(t *testing.T) {
 		t.Log("Creating a valid RuleSource and accepting its content")
 		const validRule = `SecCollectionTimeout 1`
-		rs := utils.NewTestRuleSource("update-to-unsupported-rules-src", testNamespace, validRule)
-		require.NoError(t, k8sClient.Create(ctx, rs))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rs); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		rs := utils.NewTestRuleSource("update-to-unsupported-rules-src", ns, validRule)
+		createAll(t, ctx, rs)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "update-to-unsupported",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources:   []wafv1alpha1.SourceReference{{Name: "update-to-unsupported-rules-src"}},
 		})
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
-
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 
 		recorder := utils.NewFakeRecorder()
-		reconciler := &RuleSetReconciler{
-			Client:   k8sClient,
-			Scheme:   scheme,
-			Recorder: recorder,
-		}
+		reconciler := newTestRuleSetReconciler()
+		reconciler.Recorder = recorder
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 		_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 		require.NoError(t, err)
@@ -972,10 +773,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		assert.Equal(t, reconcile.Result{}, result)
 
 		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
-		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
-		require.NotNil(t, degraded)
-		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-		assert.Equal(t, "UnsupportedRules", degraded.Reason)
+		requireCondition(t, ruleSet.Status.Conditions, conditionDegraded, metav1.ConditionTrue, "UnsupportedRules")
 
 		t.Log("Verifying the previously accepted content is preserved (last-known-good)")
 		require.NotNil(t, ruleSet.Status.AcceptedContent)
@@ -985,35 +783,22 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	t.Run("ruleset with skip annotation should be accepted with unsupported rules listed in status", func(t *testing.T) {
 		t.Log("Creating RuleSource with an unsupported response body inspection rule")
 		const unsupportedRule = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`
-		rs := utils.NewTestRuleSource("skip-annotation-rules-src", testNamespace, unsupportedRule)
-		require.NoError(t, k8sClient.Create(ctx, rs))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rs); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		rs := utils.NewTestRuleSource("skip-annotation-rules-src", ns, unsupportedRule)
+		createAll(t, ctx, rs)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "skip-annotation-ruleset",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources:   []wafv1alpha1.SourceReference{{Name: "skip-annotation-rules-src"}},
 		})
 		ruleSet.Annotations = map[string]string{
 			wafv1alpha1.AnnotationSkipUnsupportedRulesCheck: "true",
 		}
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 
 		recorder := utils.NewFakeRecorder()
-		reconciler := &RuleSetReconciler{
-			Client:   k8sClient,
-			Scheme:   scheme,
-			Recorder: recorder,
-		}
+		reconciler := newTestRuleSetReconciler()
+		reconciler.Recorder = recorder
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{
 			Name:      ruleSet.Name,
@@ -1030,10 +815,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
 		t.Log("Verifying Ready=True with unsupported rules listed in the message")
-		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, "RulesAccepted", ready.Reason)
+		ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionTrue, "RulesAccepted")
 		assert.Contains(t, ready.Message, "922110", "ready message should list the detected unsupported rule ID")
 
 		t.Log("Verifying Degraded condition is absent")
@@ -1047,34 +829,21 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 
 	t.Run("removing skip annotation degrades accepted ruleset with unsupported rules", func(t *testing.T) {
 		const unsupportedRule = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`
-		rs := utils.NewTestRuleSource("remove-skip-rules-src", testNamespace, unsupportedRule)
-		require.NoError(t, k8sClient.Create(ctx, rs))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, rs); err != nil {
-				t.Logf("Failed to delete RuleSource: %v", err)
-			}
-		})
+		rs := utils.NewTestRuleSource("remove-skip-rules-src", ns, unsupportedRule)
+		createAll(t, ctx, rs)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "remove-skip-ruleset",
-			Namespace: testNamespace,
+			Namespace: ns,
 			Sources:   []wafv1alpha1.SourceReference{{Name: "remove-skip-rules-src"}},
 		})
 		ruleSet.Annotations = map[string]string{
 			wafv1alpha1.AnnotationSkipUnsupportedRulesCheck: "true",
 		}
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
-		t.Cleanup(func() {
-			if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-				t.Logf("Failed to delete RuleSet: %v", err)
-			}
-		})
+		createAll(t, ctx, ruleSet)
 
-		reconciler := &RuleSetReconciler{
-			Client:   k8sClient,
-			Scheme:   scheme,
-			Recorder: utils.NewFakeRecorder(),
-		}
+		reconciler := newTestRuleSetReconciler()
+		reconciler.Recorder = utils.NewFakeRecorder()
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 
 		_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
@@ -1093,45 +862,31 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
-		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
-		require.NotNil(t, degraded, "RuleSet must degrade when skip-unsupported annotation is removed")
-		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-		assert.Equal(t, "UnsupportedRules", degraded.Reason)
+		degraded := requireCondition(t, ruleSet.Status.Conditions, conditionDegraded, metav1.ConditionTrue, "UnsupportedRules",
+			"RuleSet must degrade when skip-unsupported annotation is removed")
 		assert.Contains(t, degraded.Message, "922110")
 	})
 }
 
 func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 	ctx := context.Background()
-	ruleSrc := utils.NewTestRuleSource("dup-ref-src", testNamespace, "SecCollectionTimeout 1")
-	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSrc); err != nil {
-			t.Logf("failed to delete %s: %v", ruleSrc.Name, err)
-		}
-	})
+	ns := setupTestNamespace(t, ctx)
+	ruleSrc := utils.NewTestRuleSource("dup-ref-src", ns, "SecCollectionTimeout 1")
+	createAll(t, ctx, ruleSrc)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "dup-src-ref-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "dup-ref-src"},
 			{Name: "dup-ref-src"},
 		},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
 	recorder := utils.NewFakeRecorder()
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: recorder,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Recorder = recorder
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace},
 	})
@@ -1140,10 +895,7 @@ func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
 	assert.Nil(t, ruleSet.Status.AcceptedContent, "nothing should be accepted when duplicate sources are detected")
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, "DuplicateReference", ready.Reason)
+	ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "DuplicateReference")
 	assert.Contains(t, ready.Message, "dup-ref-src")
 
 	assert.True(t, recorder.HasEvent("Warning", "DuplicateReference"),
@@ -1152,27 +904,18 @@ func TestRuleSetReconciler_DuplicateSourceReferences(t *testing.T) {
 
 func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 	ctx := context.Background()
-	ruleSrc := utils.NewTestRuleSource("dup-data-ref-src", testNamespace, "SecCollectionTimeout 1")
-	require.NoError(t, k8sClient.Create(ctx, ruleSrc))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSrc); err != nil {
-			t.Logf("failed to delete %s: %v", ruleSrc.Name, err)
-		}
-	})
+	ns := setupTestNamespace(t, ctx)
+	ruleSrc := utils.NewTestRuleSource("dup-data-ref-src", ns, "SecCollectionTimeout 1")
+	createAll(t, ctx, ruleSrc)
 
-	ruleData := utils.NewTestRuleData("dup-data-ref", testNamespace, map[string]string{
+	ruleData := utils.NewTestRuleData("dup-data-ref", ns, map[string]string{
 		"test.data": "content",
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleData))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleData); err != nil {
-			t.Logf("failed to delete %s: %v", ruleData.Name, err)
-		}
-	})
+	createAll(t, ctx, ruleData)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "dup-data-ref-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "dup-data-ref-src"},
 		},
@@ -1181,19 +924,11 @@ func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 			{Name: "dup-data-ref"},
 		},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
 	recorder := utils.NewFakeRecorder()
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: recorder,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Recorder = recorder
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace},
 	})
@@ -1202,10 +937,7 @@ func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
 	assert.Nil(t, ruleSet.Status.AcceptedContent, "nothing should be accepted when duplicate data refs are detected")
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, "DuplicateReference", ready.Reason)
+	ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "DuplicateReference")
 	assert.Contains(t, ready.Message, "dup-data-ref")
 
 	assert.True(t, recorder.HasEvent("Warning", "DuplicateReference"),
@@ -1218,33 +950,25 @@ func TestRuleSetReconciler_DuplicateDataReferences(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusValidated(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("status-valid-src", testNamespace,
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("status-valid-src", ns,
 		"SecRule REQUEST_URI \"@contains /test\" \"id:1,phase:1,pass,nolog\"")
-	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
+	createAll(t, ctx, rs)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "status-valid-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "status-valid-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, "Ready")
-	require.NotNil(t, ready, "RuleSource should have Ready condition after successful validation")
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, "Validated", ready.Reason)
+	requireCondition(t, rs.Status.Conditions, "Ready", metav1.ConditionTrue, "Validated")
 
 	degraded := apimeta.FindStatusCondition(rs.Status.Conditions, "Degraded")
 	assert.Nil(t, degraded, "Degraded should not be set for valid RuleSource")
@@ -1252,45 +976,35 @@ func TestRuleSetReconciler_RuleSourceStatusValidated(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusInvalidRules(t *testing.T) {
 	ctx := context.Background()
-	validSrc := utils.NewTestRuleSource("status-ok-src", testNamespace, "SecCollectionTimeout 1")
-	require.NoError(t, k8sClient.Create(ctx, validSrc))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, validSrc) })
+	ns := setupTestNamespace(t, ctx)
+	validSrc := utils.NewTestRuleSource("status-ok-src", ns, "SecCollectionTimeout 1")
+	createAll(t, ctx, validSrc)
 
-	invalidSrc := utils.NewTestRuleSource("status-bad-src", testNamespace,
+	invalidSrc := utils.NewTestRuleSource("status-bad-src", ns,
 		"SecDefaultActionXPTO \"INVALID\"")
-	require.NoError(t, k8sClient.Create(ctx, invalidSrc))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, invalidSrc) })
+	createAll(t, ctx, invalidSrc)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "status-invalid-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "status-ok-src"},
 			{Name: "status-bad-src"},
 		},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
-	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "status-ok-src", Namespace: testNamespace}, validSrc))
-	validReady := apimeta.FindStatusCondition(validSrc.Status.Conditions, "Ready")
-	require.NotNil(t, validReady, "valid RuleSource should be Ready")
-	assert.Equal(t, metav1.ConditionTrue, validReady.Status)
-	assert.Equal(t, "Validated", validReady.Reason)
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "status-ok-src", Namespace: ns}, validSrc))
+	requireCondition(t, validSrc.Status.Conditions, "Ready", metav1.ConditionTrue, "Validated",
+		"valid RuleSource should be Ready")
 
-	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "status-bad-src", Namespace: testNamespace}, invalidSrc))
-	degraded := apimeta.FindStatusCondition(invalidSrc.Status.Conditions, "Degraded")
-	require.NotNil(t, degraded, "invalid RuleSource should be Degraded")
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, "InvalidRules", degraded.Reason)
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "status-bad-src", Namespace: ns}, invalidSrc))
+	requireCondition(t, invalidSrc.Status.Conditions, "Degraded", metav1.ConditionTrue, "InvalidRules",
+		"invalid RuleSource should be Degraded")
 
 	badReady := apimeta.FindStatusCondition(invalidSrc.Status.Conditions, "Ready")
 	require.NotNil(t, badReady)
@@ -1299,100 +1013,78 @@ func TestRuleSetReconciler_RuleSourceStatusInvalidRules(t *testing.T) {
 
 func TestRuleSetReconciler_RuleSourceStatusValidationSkipped(t *testing.T) {
 	ctx := context.Background()
-	rs := utils.NewTestRuleSource("status-skip-src", testNamespace, "SecCollectionTimeout 1")
+	ns := setupTestNamespace(t, ctx)
+	rs := utils.NewTestRuleSource("status-skip-src", ns, "SecCollectionTimeout 1")
 	rs.Annotations = map[string]string{
 		wafv1alpha1.AnnotationSkipValidation: "false",
 	}
-	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
+	createAll(t, ctx, rs)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "status-skip-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "status-skip-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, "Ready")
-	require.NotNil(t, ready, "RuleSource with skipped validation should be Ready")
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, "ValidationSkipped", ready.Reason)
+	requireCondition(t, rs.Status.Conditions, "Ready", metav1.ConditionTrue, "ValidationSkipped",
+		"RuleSource with skipped validation should be Ready")
 }
 
 func TestRuleSetReconciler_RuleDataStatusLoaded(t *testing.T) {
 	ctx := context.Background()
-	rd := utils.NewTestRuleData("status-data", testNamespace, map[string]string{
+	ns := setupTestNamespace(t, ctx)
+	rd := utils.NewTestRuleData("status-data", ns, map[string]string{
 		"test.data": "alpha\nbravo",
 	})
-	require.NoError(t, k8sClient.Create(ctx, rd))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	createAll(t, ctx, rd)
 
-	rs := utils.NewTestRuleSource("status-data-src", testNamespace,
+	rs := utils.NewTestRuleSource("status-data-src", ns,
 		`SecRule ARGS "@pmFromFile test.data" "id:99999,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
+	createAll(t, ctx, rs)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "status-data-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "status-data-src"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "status-data"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace}, rd))
-	ready := apimeta.FindStatusCondition(rd.Status.Conditions, "Ready")
-	require.NotNil(t, ready, "RuleData should have Ready condition after successful load")
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, "Loaded", ready.Reason)
+	requireCondition(t, rd.Status.Conditions, "Ready", metav1.ConditionTrue, "Loaded")
 }
 
 func TestRuleSetReconciler_RuleSourceStatusRecoversAfterRulesFixed(t *testing.T) {
 	ctx := context.Background()
-	validBuddy := utils.NewTestRuleSource("status-recover-buddy", testNamespace, "SecCollectionTimeout 1")
-	require.NoError(t, k8sClient.Create(ctx, validBuddy))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, validBuddy) })
+	ns := setupTestNamespace(t, ctx)
+	validBuddy := utils.NewTestRuleSource("status-recover-buddy", ns, "SecCollectionTimeout 1")
+	createAll(t, ctx, validBuddy)
 
-	rs := utils.NewTestRuleSource("status-recover-src", testNamespace,
+	rs := utils.NewTestRuleSource("status-recover-src", ns,
 		"SecDefaultActionXPTO \"INVALID\"")
-	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
+	createAll(t, ctx, rs)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "status-recover-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources: []wafv1alpha1.SourceReference{
 			{Name: "status-recover-buddy"},
 			{Name: "status-recover-src"},
 		},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
@@ -1410,10 +1102,7 @@ func TestRuleSetReconciler_RuleSourceStatusRecoversAfterRulesFixed(t *testing.T)
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, rs))
-	ready := apimeta.FindStatusCondition(rs.Status.Conditions, "Ready")
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, "Validated", ready.Reason)
+	ready := requireCondition(t, rs.Status.Conditions, "Ready", metav1.ConditionTrue, "Validated")
 	assert.Equal(t, rs.Generation, ready.ObservedGeneration)
 
 	degradedAfter := apimeta.FindStatusCondition(rs.Status.Conditions, "Degraded")
@@ -1422,31 +1111,25 @@ func TestRuleSetReconciler_RuleSourceStatusRecoversAfterRulesFixed(t *testing.T)
 
 func TestRuleSetReconciler_RuleDataStatusRefreshesAfterSpecUpdate(t *testing.T) {
 	ctx := context.Background()
-	rd := utils.NewTestRuleData("status-data-refresh", testNamespace, map[string]string{
+	ns := setupTestNamespace(t, ctx)
+	rd := utils.NewTestRuleData("status-data-refresh", ns, map[string]string{
 		"refresh.data": "one",
 	})
-	require.NoError(t, k8sClient.Create(ctx, rd))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	createAll(t, ctx, rd)
 
-	rs := utils.NewTestRuleSource("status-data-refresh-src", testNamespace,
+	rs := utils.NewTestRuleSource("status-data-refresh-src", ns,
 		`SecRule ARGS "@pmFromFile refresh.data" "id:88888,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, rs))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rs) })
+	createAll(t, ctx, rs)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "status-data-refresh-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "status-data-refresh-src"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "status-data-refresh"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	}
+	reconciler := newTestRuleSetReconciler()
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
@@ -1467,11 +1150,8 @@ func TestRuleSetReconciler_RuleDataStatusRefreshesAfterSpecUpdate(t *testing.T) 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace}, rd))
 	gen2 := rd.Generation
 	require.Greater(t, gen2, gen1, "RuleData generation should bump after spec update")
-	ready2 := apimeta.FindStatusCondition(rd.Status.Conditions, "Ready")
-	require.NotNil(t, ready2)
+	ready2 := requireCondition(t, rd.Status.Conditions, "Ready", metav1.ConditionTrue, "Loaded")
 	assert.Equal(t, gen2, ready2.ObservedGeneration)
-	assert.Equal(t, metav1.ConditionTrue, ready2.Status)
-	assert.Equal(t, "Loaded", ready2.Reason)
 }
 
 // -----------------------------------------------------------------------------
@@ -1481,35 +1161,27 @@ func TestRuleSetReconciler_RuleDataStatusRefreshesAfterSpecUpdate(t *testing.T) 
 // TestRuleSetReconciler_MetricsRecordOnSuccess verifies that after a successful
 // reconcile the RecordRuleSet path fires and coraza_ruleset_info is set to 1.
 func TestRuleSetReconciler_MetricsRecordOnSuccess(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	// Create a RuleSource that the RuleSet references.
-	src := utils.NewTestRuleSource("metrics-src", testNamespace,
+	src := utils.NewTestRuleSource("metrics-src", ns,
 		`SecRule REQUEST_URI "@contains /m" "id:900,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
+	createAll(t, ctx, src)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "metrics-rs",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "metrics-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
 	// The defer in Reconcile fires RecordRuleSet: info gauge must be 1.
@@ -1520,41 +1192,30 @@ func TestRuleSetReconciler_MetricsRecordOnSuccess(t *testing.T) {
 // TestRuleSetReconciler_MetricsValidationInvalid verifies that aggregate
 // validation failure increments coraza_ruleset_validations_total{outcome="invalid"}.
 func TestRuleSetReconciler_MetricsValidationInvalid(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	src := utils.NewTestRuleSource("metrics-invalid-src", testNamespace,
+	src := utils.NewTestRuleSource("metrics-invalid-src", ns,
 		`SecRule REQUEST_URI "@pmFromFile rule1.data" "id:55555,phase:1,deny,status:403,msg:'File Match'"`)
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
+	createAll(t, ctx, src)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "metrics-invalid-rs",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "metrics-invalid-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, "InvalidRuleSet", ready.Reason)
+	requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "InvalidRuleSet")
 	assert.Equal(t, float64(1), gatherRuleSetValidationCounter(t, reg, "invalid"))
 	assert.Equal(t, float64(0), gatherRuleSetValidationCounter(t, reg, "valid"))
 }
@@ -1562,80 +1223,61 @@ func TestRuleSetReconciler_MetricsValidationInvalid(t *testing.T) {
 // TestRuleSetReconciler_MetricsCorazaAggregateInvalid verifies Coraza parse
 // failure in validateAggregatedRules records outcome=invalid, not valid.
 func TestRuleSetReconciler_MetricsCorazaAggregateInvalid(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	src := utils.NewTestRuleSource("metrics-coraza-invalid-src", testNamespace,
+	src := utils.NewTestRuleSource("metrics-coraza-invalid-src", ns,
 		`SecDefaultActionXPTO "INVALID"`)
 	src.Annotations = map[string]string{wafv1alpha1.AnnotationSkipValidation: "false"}
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
+	createAll(t, ctx, src)
 
-	rsRec := &RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}
+	rsRec := ruleSourceTestReconciler()
 	_, err := rsRec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: src.Name, Namespace: src.Namespace}})
 	require.NoError(t, err)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "metrics-coraza-invalid-rs",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "metrics-coraza-invalid-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 
 	_, err = reconcileRuleSetWithRuleSources(ctx, t, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, reconciler)
 	require.NoError(t, err)
 
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}, ruleSet))
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Ready")
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, "InvalidRuleSet", ready.Reason)
+	requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "InvalidRuleSet")
 	assert.Equal(t, float64(1), gatherRuleSetValidationCounter(t, reg, "invalid"))
 	assert.Equal(t, float64(0), gatherRuleSetValidationCounter(t, reg, "valid"))
 }
 
 func TestRuleSetReconciler_MetricsNotIncrementedOnResync(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	src := utils.NewTestRuleSource("metrics-resync-src", testNamespace,
+	src := utils.NewTestRuleSource("metrics-resync-src", ns,
 		`SecRule REQUEST_URI "@contains /r" "id:901,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
+	createAll(t, ctx, src)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "metrics-resync-rs",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "metrics-resync-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 	assert.Equal(t, float64(1), gatherRuleSetValidationCounter(t, reg, "valid"))
 
@@ -1648,28 +1290,22 @@ func TestRuleSetReconciler_MetricsNotIncrementedOnResync(t *testing.T) {
 // TestRuleSetReconciler_MetricsForgetOnNotFound verifies that a not-found
 // reconcile calls ForgetRuleSet and removes all series from the registry.
 func TestRuleSetReconciler_MetricsForgetOnNotFound(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
 	// Pre-populate the series to simulate a previously-recorded RuleSet.
-	m.RecordRuleSet(minimalRuleSet(testNamespace, "rs-metrics-gone", 1, 0))
+	m.RecordRuleSet(minimalRuleSet(ns, "rs-metrics-gone", 1, 0))
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "coraza_ruleset_info"),
 		"pre-condition: info series must exist before reconcile")
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 
 	// Reconcile a resource that does not exist in the cluster.
-	_, err = reconciler.Reconcile(ctx, ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "rs-metrics-gone", Namespace: testNamespace},
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "rs-metrics-gone", Namespace: ns},
 	})
 	require.NoError(t, err)
 
@@ -1684,41 +1320,32 @@ func TestRuleSetReconciler_MetricsForgetOnNotFound(t *testing.T) {
 // spec.sources or spec.data counts change between reconciles. This exercises the
 // RecordRuleSet path in the reconciler defer for spec mutations.
 func TestRuleSetReconciler_MetricsSourceDataCountsUpdateOnSpecChange(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	src := utils.NewTestRuleSource("spec-change-src", testNamespace,
+	src := utils.NewTestRuleSource("spec-change-src", ns,
 		`SecRule REQUEST_URI "@contains /x" "id:11,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
+	createAll(t, ctx, src)
 
-	rd := utils.NewTestRuleData("spec-change-rd", testNamespace, map[string]string{"x.data": "a"})
-	require.NoError(t, k8sClient.Create(ctx, rd))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	rd := utils.NewTestRuleData("spec-change-rd", ns, map[string]string{"x.data": "a"})
+	createAll(t, ctx, rd)
 
 	// Initial RuleSet: 1 source, 1 data file.
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "spec-change-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "spec-change-src"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "spec-change-rd"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
 	gatherCounts := func() (sources, dataFiles float64) {
@@ -1762,51 +1389,41 @@ func TestRuleSetReconciler_MetricsSourceDataCountsUpdateOnSpecChange(t *testing.
 // RuleData is removed from spec.data, the reconciler's defer block calls
 // ForgetRuleData so the coraza_ruledata_info series disappears.
 func TestRuleSetReconciler_MetricsForgetRuleDataOnSpecRemoval(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	// Use a rule that references the data file only while the RuleData is in
 	// spec.data. When we remove it from spec.data we also change the rule so
 	// the RuleSet can still reconcile successfully.
-	srcWithData := utils.NewTestRuleSource("forget-rd-src-data", testNamespace,
+	srcWithData := utils.NewTestRuleSource("forget-rd-src-data", ns,
 		`SecRule ARGS "@pmFromFile forget-rd.data" "id:33,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, srcWithData))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, srcWithData) })
+	createAll(t, ctx, srcWithData)
 
-	srcNoData := utils.NewTestRuleSource("forget-rd-src-nodata", testNamespace,
+	srcNoData := utils.NewTestRuleSource("forget-rd-src-nodata", ns,
 		`SecCollectionTimeout 1`)
-	require.NoError(t, k8sClient.Create(ctx, srcNoData))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, srcNoData) })
+	createAll(t, ctx, srcNoData)
 
-	rd := utils.NewTestRuleData("forget-rd", testNamespace, map[string]string{"forget-rd.data": "alpha"})
-	require.NoError(t, k8sClient.Create(ctx, rd))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	rd := utils.NewTestRuleData("forget-rd", ns, map[string]string{"forget-rd.data": "alpha"})
+	createAll(t, ctx, rd)
 
 	// Initial: RuleSet references the RuleData and the rule that uses it.
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "forget-rd-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "forget-rd-src-data"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "forget-rd"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 
 	// First reconcile: RuleData is referenced, so RecordRuleData must fire via
 	// the RuleData load path in ruleset_controller_rule_aggregation.go.
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "coraza_ruledata_info"),
@@ -1836,60 +1453,45 @@ func TestRuleSetReconciler_MetricsForgetRuleDataOnSpecRemoval(t *testing.T) {
 // RuleSet in the same namespace. The ForgetRuleData logic must build a union
 // of spec.data across ALL RuleSets before deciding what to forget.
 func TestRuleSetReconciler_MetricsMultiRuleSetRuleDataIsolation(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	// Two distinct RuleSources with simple, valid rules.
-	srcA := utils.NewTestRuleSource("multi-src-a", testNamespace,
+	srcA := utils.NewTestRuleSource("multi-src-a", ns,
 		`SecRule REQUEST_URI "@contains /a" "id:50,phase:1,pass,nolog"`)
-	srcB := utils.NewTestRuleSource("multi-src-b", testNamespace,
+	srcB := utils.NewTestRuleSource("multi-src-b", ns,
 		`SecRule REQUEST_URI "@contains /b" "id:51,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, srcA))
-	require.NoError(t, k8sClient.Create(ctx, srcB))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, srcA) })
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, srcB) })
+	createAll(t, ctx, srcA, srcB)
 
 	// Two distinct RuleData objects, each referenced by a different RuleSet.
-	rdA := utils.NewTestRuleData("multi-rd-a", testNamespace, map[string]string{"a.data": "alpha"})
-	rdB := utils.NewTestRuleData("multi-rd-b", testNamespace, map[string]string{"b.data": "beta"})
-	require.NoError(t, k8sClient.Create(ctx, rdA))
-	require.NoError(t, k8sClient.Create(ctx, rdB))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rdA) })
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rdB) })
+	rdA := utils.NewTestRuleData("multi-rd-a", ns, map[string]string{"a.data": "alpha"})
+	rdB := utils.NewTestRuleData("multi-rd-b", ns, map[string]string{"b.data": "beta"})
+	createAll(t, ctx, rdA, rdB)
 
 	rsA := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "multi-rs-a",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "multi-src-a"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "multi-rd-a"}},
 	})
 	rsB := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "multi-rs-b",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "multi-src-b"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "multi-rd-b"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, rsA))
-	require.NoError(t, k8sClient.Create(ctx, rsB))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rsA) })
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rsB) })
+	createAll(t, ctx, rsA, rsB)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 
 	nnA := types.NamespacedName{Name: rsA.Name, Namespace: rsA.Namespace}
 	nnB := types.NamespacedName{Name: rsB.Name, Namespace: rsB.Namespace}
 
 	// Reconcile both RuleSets — both RuleData should have metrics.
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nnA, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nnA, reconciler)
 	require.NoError(t, err)
 	_, err = reconcileRuleSetWithRuleSources(ctx, t, nnB, reconciler)
 	require.NoError(t, err)
@@ -1916,40 +1518,32 @@ func TestRuleSetReconciler_MetricsMultiRuleSetRuleDataIsolation(t *testing.T) {
 // when a RuleSet is deleted (not-found path), the orphaned RuleData metrics are
 // cleaned up via reconcileRuleDataMetrics — not left stale.
 func TestRuleSetReconciler_MetricsRuleSetDeletionCleansUpRuleData(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	src := utils.NewTestRuleSource("del-cleanup-src", testNamespace,
+	src := utils.NewTestRuleSource("del-cleanup-src", ns,
 		`SecRule REQUEST_URI "@contains /d" "id:60,phase:1,pass,nolog"`)
-	require.NoError(t, k8sClient.Create(ctx, src))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, src) })
+	createAll(t, ctx, src)
 
-	rd := utils.NewTestRuleData("del-cleanup-rd", testNamespace, map[string]string{"d.data": "value"})
-	require.NoError(t, k8sClient.Create(ctx, rd))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	rd := utils.NewTestRuleData("del-cleanup-rd", ns, map[string]string{"d.data": "value"})
+	createAll(t, ctx, rd)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "del-cleanup-rs",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "del-cleanup-src"}},
 		Data:      []wafv1alpha1.DataReference{{Name: "del-cleanup-rd"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, ruleSet)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-		Metrics:  m,
-	}
+	reconciler := newTestRuleSetReconciler()
+	reconciler.Metrics = m
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 
 	// First reconcile: both RuleSet and RuleData series should be recorded.
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
+	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "coraza_ruleset_info"),
@@ -1977,17 +1571,11 @@ func TestRuleSetReconciler_MetricsRuleSetDeletionCleansUpRuleData(t *testing.T) 
 // deleting an unreferenced RuleData refreshes coraza_ruledatas even when no
 // RuleSet exists to reconcile.
 func TestRuleSetReconciler_MetricsRuleDataDeleteRefreshesNamespaceTotal(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	t.Cleanup(cleanup)
-
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "ruledata-metrics-delete-"}}
-	require.NoError(t, k8sClient.Create(ctx, namespace))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, namespace) })
-	ns := namespace.Name
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	rd := utils.NewTestRuleData("orphan-rd", ns, map[string]string{"orphan.data": "x"})
-	require.NoError(t, k8sClient.Create(ctx, rd))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rd) })
+	createAll(t, ctx, rd)
 	require.Eventually(t, func() bool {
 		var list wafv1alpha1.RuleDataList
 		if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
@@ -1996,9 +1584,7 @@ func TestRuleSetReconciler_MetricsRuleDataDeleteRefreshesNamespaceTotal(t *testi
 		return len(list.Items) == 1
 	}, 5*time.Second, 50*time.Millisecond, "RuleData should appear in the test cache after create")
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
 	reconciler := &RuleSetReconciler{
 		Client:  k8sClient,
