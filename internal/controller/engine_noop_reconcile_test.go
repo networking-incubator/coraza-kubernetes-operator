@@ -291,8 +291,7 @@ func TestEngineReconciler_InputMetadataUpdatesKeepAcceptedConfiguration(t *testi
 				require.NoError(t, k8sClient.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.source), &source))
 				source.Annotations = map[string]string{wafv1alpha1.AnnotationSkipValidation: "false"}
 				require.NoError(t, k8sClient.Update(fixture.ctx, &source))
-				_, err := (&RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}).
-					Reconcile(fixture.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&source)})
+				_, err := ruleSourceTestReconciler().Reconcile(fixture.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&source)})
 				require.NoError(t, err)
 				require.NoError(t, k8sClient.Get(fixture.ctx, client.ObjectKeyFromObject(&source), &source))
 				require.True(t, isConditionCurrent(source.Status.Conditions, conditionReady, ruleSourceReadyReasonValidationSkipped, source.Generation))
@@ -996,10 +995,7 @@ func TestEngineReconciler_CachedRenderRepairsEnabledAccessLogWithoutStatusWrite(
 	assert.Equal(t, accessLogRetryAfter, result.RequeueAfter)
 	var conflicted wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &conflicted))
-	conflict := apimeta.FindStatusCondition(conflicted.Status.Conditions, conditionObservabilityReady)
-	require.NotNil(t, conflict)
-	assert.Equal(t, metav1.ConditionFalse, conflict.Status)
-	assert.Equal(t, "AccessLogNameConflict", conflict.Reason)
+	requireCondition(t, conflicted.Status.Conditions, conditionObservabilityReady, metav1.ConditionFalse, "AccessLogNameConflict")
 	require.NoError(t, directClient.Get(fixture.ctx, key, accessLog))
 	assert.Equal(t, []metav1.OwnerReference{foreignOwner}, accessLog.GetOwnerReferences())
 	spec, found, err := unstructured.NestedFieldCopy(accessLog.Object, "spec")
@@ -1142,10 +1138,7 @@ func TestEngineReconciler_ErrorPathUsesCommittedEngine(t *testing.T) {
 		degraded := apimeta.FindStatusCondition(after.Status.Conditions, conditionDegraded)
 		require.NotNil(t, degraded)
 		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-		observability := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
-		require.NotNil(t, observability)
-		assert.Equal(t, metav1.ConditionFalse, observability.Status)
-		assert.Equal(t, "WAFNotProvisioned", observability.Reason)
+		requireCondition(t, after.Status.Conditions, conditionObservabilityReady, metav1.ConditionFalse, "WAFNotProvisioned")
 
 		var accessLog unstructured.Unstructured
 		accessLog.SetGroupVersionKind(envoyFilterGVK)
@@ -1179,10 +1172,7 @@ func TestEngineReconciler_AccessLogRequiresCurrentWAFFilterTarget(t *testing.T) 
 	var currentEngine wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &currentEngine))
 	require.NoError(t, fixture.reconciler.reconcileWAFAccessLog(fixture.ctx, &currentEngine))
-	wafCondition := apimeta.FindStatusCondition(currentEngine.Status.Conditions, conditionObservabilityReady)
-	require.NotNil(t, wafCondition)
-	assert.Equal(t, metav1.ConditionFalse, wafCondition.Status)
-	assert.Equal(t, "WAFNotProvisioned", wafCondition.Reason)
+	requireCondition(t, currentEngine.Status.Conditions, conditionObservabilityReady, metav1.ConditionFalse, "WAFNotProvisioned")
 	accessLogKey := types.NamespacedName{
 		Namespace: fixture.engine.Namespace,
 		Name:      wafAccessLogEnvoyFilterName(fixture.engine.Name),
@@ -1193,10 +1183,7 @@ func TestEngineReconciler_AccessLogRequiresCurrentWAFFilterTarget(t *testing.T) 
 	assert.True(t, apierrors.IsNotFound(err), "a WAF EnvoyFilter for another Gateway must not keep the logger")
 	var after wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
-	persistedCondition := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
-	require.NotNil(t, persistedCondition)
-	assert.Equal(t, metav1.ConditionFalse, persistedCondition.Status)
-	assert.Equal(t, "WAFNotProvisioned", persistedCondition.Reason)
+	requireCondition(t, after.Status.Conditions, conditionObservabilityReady, metav1.ConditionFalse, "WAFNotProvisioned")
 }
 
 func TestEngineReconciler_AccessLogKeepsLastAcceptedFilterStateDuringRuleSetDegradation(t *testing.T) {
@@ -1268,10 +1255,7 @@ func TestEngineReconciler_AccessLogKeepsLastAcceptedFilterStateDuringRuleSetDegr
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &afterReenabled))
 	require.NotNil(t, afterReenabled.Status.AcceptedConfiguration)
 	assert.Less(t, afterReenabled.Status.AcceptedConfiguration.ObservedGeneration, afterReenabled.Generation)
-	observability := apimeta.FindStatusCondition(afterReenabled.Status.Conditions, conditionObservabilityReady)
-	require.NotNil(t, observability)
-	assert.Equal(t, metav1.ConditionTrue, observability.Status)
-	assert.Equal(t, "AccessLogReady", observability.Reason)
+	observability := requireCondition(t, afterReenabled.Status.Conditions, conditionObservabilityReady, metav1.ConditionTrue, "AccessLogReady")
 	assert.Equal(t, afterReenabled.Generation, observability.ObservedGeneration)
 	assert.False(t, recorder.HasEvent("Warning", "WAFNotProvisioned"),
 		"retained accepted WAF logging is not a warning event")
@@ -1350,10 +1334,7 @@ func TestEngineReconciler_AccessLogApplyFailureDoesNotDegradeWAF(t *testing.T) {
 	var after wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
 	assert.True(t, isConditionCurrent(after.Status.Conditions, conditionReady, reasonConfigurationAccepted, after.Generation))
-	observability := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
-	require.NotNil(t, observability)
-	assert.Equal(t, metav1.ConditionFalse, observability.Status)
-	assert.Equal(t, "AccessLogProvisioningFailed", observability.Reason)
+	observability := requireCondition(t, after.Status.Conditions, conditionObservabilityReady, metav1.ConditionFalse, "AccessLogProvisioningFailed")
 	assert.Equal(t, after.Generation, observability.ObservedGeneration)
 	assert.Nil(t, apimeta.FindStatusCondition(after.Status.Conditions, conditionDegraded))
 	requireEnvoyFilterExists(t, fixture.ctx, fixture.engine.Name, fixture.engine.Namespace)
@@ -1384,10 +1365,7 @@ func TestEngineReconciler_UnconfiguredAccessLogDoesNotBlockWAF(t *testing.T) {
 			var after wafv1alpha1.Engine
 			require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
 			assert.True(t, isConditionCurrent(after.Status.Conditions, conditionReady, reasonConfigurationAccepted, after.Generation))
-			observability := apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady)
-			require.NotNil(t, observability)
-			assert.Equal(t, metav1.ConditionFalse, observability.Status)
-			assert.Equal(t, tt.reason, observability.Reason)
+			observability := requireCondition(t, after.Status.Conditions, conditionObservabilityReady, metav1.ConditionFalse, tt.reason)
 			assert.Equal(t, after.Generation, observability.ObservedGeneration)
 			if tt.reason == "InvalidCollectorAddress" {
 				assert.Equal(t, "--waf-log-collector-address is invalid; see operator logs and correct it", observability.Message)
@@ -1426,10 +1404,7 @@ func TestEngineReconciler_RejectTargetRemovesAccessLogAndClearsCondition(t *test
 	var after wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
 	assert.Nil(t, apimeta.FindStatusCondition(after.Status.Conditions, conditionObservabilityReady))
-	accepted := apimeta.FindStatusCondition(after.Status.Conditions, conditionAccepted)
-	require.NotNil(t, accepted)
-	assert.Equal(t, metav1.ConditionFalse, accepted.Status)
-	assert.Equal(t, "TargetNotFound", accepted.Reason)
+	requireCondition(t, after.Status.Conditions, conditionAccepted, metav1.ConditionFalse, "TargetNotFound")
 
 	requireNoEnvoyFilter(t, fixture.ctx, fixture.engine.Name, fixture.engine.Namespace)
 	var accessLog unstructured.Unstructured
@@ -1474,10 +1449,7 @@ func TestEngineReconciler_AccessLogCleanupFailureStillTearsDownWAF(t *testing.T)
 	assert.Equal(t, 1, failingClient.deletes)
 	var after wafv1alpha1.Engine
 	require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &after))
-	accepted := apimeta.FindStatusCondition(after.Status.Conditions, conditionAccepted)
-	require.NotNil(t, accepted)
-	assert.Equal(t, metav1.ConditionFalse, accepted.Status)
-	assert.Equal(t, "TargetNotFound", accepted.Reason)
+	requireCondition(t, after.Status.Conditions, conditionAccepted, metav1.ConditionFalse, "TargetNotFound")
 	ready := apimeta.FindStatusCondition(after.Status.Conditions, conditionReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
@@ -1674,8 +1646,7 @@ func newEngineNoopFixtureWithEmptyRulesPolicy(
 
 	source := utils.NewTestRuleSource("noop-source", namespace, testAcceptRuleText+"\n"+testAcceptDataRuleText)
 	data := utils.NewTestRuleData("noop-data", namespace, map[string]string{"some.data": "evildata\n"})
-	require.NoError(t, k8sClient.Create(ctx, source))
-	require.NoError(t, k8sClient.Create(ctx, data))
+	createAll(t, ctx, source, data)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "noop-ruleset",

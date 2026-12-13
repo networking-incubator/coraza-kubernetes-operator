@@ -249,10 +249,7 @@ func TestRuleSetReconciler_BoundsContentBeforeAssembly(t *testing.T) {
 
 	editRuleSetSource(t, ctx, source, grown, ruleSet, reconciler)
 
-	degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
-	require.NotNil(t, degraded)
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, ruleSetDegradedReasonContentTooLarge, degraded.Reason)
+	degraded := requireCondition(t, ruleSet.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSetDegradedReasonContentTooLarge)
 	assert.Contains(t, degraded.Message, fmt.Sprintf("encode to %d bytes", render.ContentBudget+1))
 	require.NotNil(t, ruleSet.Status.AcceptedContent, "a refused edit must keep the accepted content")
 	assert.Equal(t, accepted, *ruleSet.Status.AcceptedContent)
@@ -298,11 +295,7 @@ func TestLoadersCountOnlyMergedRuleData(t *testing.T) {
 	}
 	assert.Equal(t, wantNames, names, "inputs must keep spec order")
 
-	_, err = reconcileRuleSetWithRuleSources(ctx, t, client.ObjectKeyFromObject(ruleSet), &RuleSetReconciler{
-		Client:   k8sClient,
-		Scheme:   scheme,
-		Recorder: utils.NewTestRecorder(),
-	})
+	_, err = reconcileRuleSetWithRuleSources(ctx, t, client.ObjectKeyFromObject(ruleSet), newTestRuleSetReconciler())
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(ruleSet), ruleSet))
 	assert.NotNil(t, ruleSet.Status.AcceptedContent, "content within the limit once merged must be accepted")
@@ -402,11 +395,7 @@ func TestContentPastDeliveryLimitKeepsServingAcceptedContent(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, served.Version, snapshot.Version, "the published snapshot must keep serving")
 
-			_, err = reconcileRuleSetWithRuleSources(ctx, t, client.ObjectKeyFromObject(ruleSet), &RuleSetReconciler{
-				Client:   k8sClient,
-				Scheme:   scheme,
-				Recorder: utils.NewTestRecorder(),
-			})
+			_, err = reconcileRuleSetWithRuleSources(ctx, t, client.ObjectKeyFromObject(ruleSet), newTestRuleSetReconciler())
 			require.NoError(t, err)
 			var current wafv1alpha1.RuleSet
 			require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(ruleSet), &current))
@@ -433,13 +422,12 @@ func TestRuleSetReconciler_RefusesRulesPastTheLimit(t *testing.T) {
 		return fmt.Sprintf("SecRule ARGS \"@contains attack%d\" \"id:%d,phase:2,deny,status:403\"\n", id, id)
 	}
 	source := utils.NewTestRuleSource("count-src", ns, rule(1)+rule(2)+rule(3))
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "count-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, source, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
 		Scheme:   scheme,
@@ -472,14 +460,12 @@ func TestRuleSetReconciler_DoesNotRecompileRejectedContent(t *testing.T) {
 	rule := `SecRule ARGS "@contains attack" "id:7,phase:2,deny,status:403"`
 	first := utils.NewTestRuleSource("dup-first", ns, rule)
 	second := utils.NewTestRuleSource("dup-second", ns, rule)
-	require.NoError(t, k8sClient.Create(ctx, first))
-	require.NoError(t, k8sClient.Create(ctx, second))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "dup-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: first.Name}, {Name: second.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, first, second, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
 		Scheme:   scheme,
@@ -679,9 +665,8 @@ func TestRuleSetReconciler_BoundsCompileErrors(t *testing.T) {
 	rules.WriteString(`" "id:1,phase:1,pass"`)
 	source := utils.NewTestRuleSource("regex-src", ns, rules.String())
 	source.Annotations = map[string]string{wafv1alpha1.AnnotationSkipValidation: "false"}
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{Name: "regex-ruleset", Namespace: ns, Sources: []wafv1alpha1.SourceReference{{Name: source.Name}}})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, source, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
 		Scheme:   scheme,

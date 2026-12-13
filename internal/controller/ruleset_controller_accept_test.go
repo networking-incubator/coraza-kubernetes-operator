@@ -83,9 +83,7 @@ func TestRuleSetReconciler_AcceptsContentByHash(t *testing.T) {
 
 	source := utils.NewTestRuleSource("accept-hash-src", ns,
 		`SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`)
-	require.NoError(t, k8sClient.Create(ctx, source))
 	data := utils.NewTestRuleData("accept-hash-data", ns, map[string]string{"blocked.data": "attack\n"})
-	require.NoError(t, k8sClient.Create(ctx, data))
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "accept-hash-ruleset",
@@ -93,7 +91,7 @@ func TestRuleSetReconciler_AcceptsContentByHash(t *testing.T) {
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 		Data:      []wafv1alpha1.DataReference{{Name: data.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, source, data, ruleSet)
 
 	recorder := utils.NewFakeRecorder()
 	reconciler := &RuleSetReconciler{
@@ -110,10 +108,7 @@ func TestRuleSetReconciler_AcceptsContentByHash(t *testing.T) {
 	assert.Equal(t, ruleSet.Generation, ruleSet.Status.AcceptedContent.ObservedGeneration)
 	assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ruleSetReadyReasonRulesAccepted, ready.Reason)
+	requireCondition(t, ruleSet.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSetReadyReasonRulesAccepted)
 
 	assert.True(t, recorder.HasEvent("Normal", "RulesAccepted"),
 		"expected Normal/RulesAccepted event; got: %v", recorder.Events)
@@ -158,14 +153,13 @@ func TestRuleSetReconciler_PreservesAcceptedContentOnInvalidUpdate(t *testing.T)
 
 			source := utils.NewTestRuleSource("preserve-src", ns,
 				`SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`)
-			require.NoError(t, k8sClient.Create(ctx, source))
 
 			ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 				Name:      "preserve-ruleset",
 				Namespace: ns,
 				Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 			})
-			require.NoError(t, k8sClient.Create(ctx, ruleSet))
+			createAll(t, ctx, source, ruleSet)
 
 			reconciler := &RuleSetReconciler{
 				Client:     k8sClient,
@@ -224,13 +218,12 @@ func TestRuleSetReconciler_RulePolicyKeepsAcceptedContent(t *testing.T) {
 
 	rules := `SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`
 	source := utils.NewTestRuleSource("policy-restart-src", ns, rules)
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "policy-restart-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, source, ruleSet)
 
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, &RuleSetReconciler{
@@ -257,10 +250,7 @@ func TestRuleSetReconciler_RulePolicyKeepsAcceptedContent(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
 	require.NotNil(t, ruleSet.Status.AcceptedContent)
 	assert.Equal(t, accepted, *ruleSet.Status.AcceptedContent)
-	ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ruleSetReadyReasonRulesAccepted, ready.Reason)
+	requireCondition(t, ruleSet.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSetReadyReasonRulesAccepted)
 	assert.False(t, apimeta.IsStatusConditionTrue(ruleSet.Status.Conditions, conditionDegraded))
 
 	// A spec change that leaves the content unchanged is accepted again.
@@ -298,13 +288,12 @@ func TestRuleSetReconciler_LoweredRequestBodyLimitKeepsAcceptedContent(t *testin
 
 	rules := `SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`
 	source := utils.NewTestRuleSource("body-cap-src", ns, rules)
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "body-cap-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, source, ruleSet)
 
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, &RuleSetReconciler{
@@ -373,13 +362,12 @@ func TestRuleSetReconciler_RulePolicyRevertToAcceptedContent(t *testing.T) {
 
 	accepted := `SecRule REQUEST_URI "@contains /admin" "id:1,phase:1,deny,status:403"`
 	source := utils.NewTestRuleSource("policy-revert-src", ns, accepted)
-	require.NoError(t, k8sClient.Create(ctx, source))
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "policy-revert-ruleset",
 		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
+	createAll(t, ctx, source, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:     k8sClient,
 		Scheme:     scheme,
@@ -421,7 +409,6 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 		ns := setupTestNamespace(t, ctx)
 
 		source := utils.NewTestRuleSource("empty-allow-src", ns, "   ")
-		require.NoError(t, k8sClient.Create(ctx, source))
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "empty-allow-ruleset",
@@ -429,7 +416,7 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 			Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 		})
 		ruleSet.Spec.EmptyRulesPolicy = wafv1alpha1.EmptyRulesPolicyAllow
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
+		createAll(t, ctx, source, ruleSet)
 
 		reconciler := &RuleSetReconciler{
 			Client:   k8sClient,
@@ -444,10 +431,7 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 		require.NotNil(t, ruleSet.Status.AcceptedContent, "Allow must record accepted content")
 		assert.Equal(t, expectedRuleSetContentHash(t, ctx, nn), ruleSet.Status.AcceptedContent.ContentHash)
 
-		ready := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionReady)
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, ruleSetReadyReasonRulesAccepted, ready.Reason)
+		requireCondition(t, ruleSet.Status.Conditions, conditionReady, metav1.ConditionTrue, ruleSetReadyReasonRulesAccepted)
 	})
 
 	t.Run("default Reject rejects empty rules", func(t *testing.T) {
@@ -455,14 +439,13 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 		ns := setupTestNamespace(t, ctx)
 
 		source := utils.NewTestRuleSource("empty-reject-src", ns, "   ")
-		require.NoError(t, k8sClient.Create(ctx, source))
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 			Name:      "empty-reject-ruleset",
 			Namespace: ns,
 			Sources:   []wafv1alpha1.SourceReference{{Name: source.Name}},
 		})
-		require.NoError(t, k8sClient.Create(ctx, ruleSet))
+		createAll(t, ctx, source, ruleSet)
 
 		reconciler := &RuleSetReconciler{
 			Client:   k8sClient,
@@ -476,10 +459,7 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
 		assert.Nil(t, ruleSet.Status.AcceptedContent, "Reject must not record accepted content")
 
-		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, conditionDegraded)
-		require.NotNil(t, degraded)
-		assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-		assert.Equal(t, ruleSetDegradedReasonInvalidRuleSet, degraded.Reason)
+		degraded := requireCondition(t, ruleSet.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSetDegradedReasonInvalidRuleSet)
 		assert.Contains(t, degraded.Message, "assembled rules are empty")
 	})
 }

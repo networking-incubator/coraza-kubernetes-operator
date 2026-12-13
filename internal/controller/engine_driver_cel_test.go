@@ -50,14 +50,6 @@ func newEngineWithWasm(namespace, name string, wasm *wafv1alpha1.WasmDriverConfi
 	}
 }
 
-func deleteEngine(ctx context.Context, t *testing.T, namespace, name string) {
-	t.Helper()
-	engine := &wafv1alpha1.Engine{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
-	if err := k8sClient.Delete(ctx, engine); err != nil && !apierrors.IsNotFound(err) {
-		t.Logf("Failed to delete Engine %s/%s: %v", namespace, name, err)
-	}
-}
-
 func TestEngineWasmDriverCEL(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -145,10 +137,10 @@ func TestEngineWasmDriverCEL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
+			ns := setupTestNamespace(t, ctx)
 			name := "cel-engine"
-			t.Cleanup(func() { deleteEngine(ctx, t, testNamespace, name) })
 
-			err := k8sClient.Create(ctx, newEngineWithWasm(testNamespace, name, tt.wasm))
+			err := k8sClient.Create(ctx, newEngineWithWasm(ns, name, tt.wasm))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("Create() error = %v, want success", err)
@@ -170,10 +162,10 @@ func TestEngineWasmDriverCEL(t *testing.T) {
 
 func TestEngineWasmDriverCELUpdate(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 	name := "cel-engine-update"
-	t.Cleanup(func() { deleteEngine(ctx, t, testNamespace, name) })
 
-	engine := newEngineWithWasm(testNamespace, name, &wafv1alpha1.WasmDriverConfig{
+	engine := newEngineWithWasm(ns, name, &wafv1alpha1.WasmDriverConfig{
 		URL:    "https://example.com/plugin.wasm",
 		SHA256: testSHA256,
 	})
@@ -182,7 +174,7 @@ func TestEngineWasmDriverCELUpdate(t *testing.T) {
 	}
 
 	var current wafv1alpha1.Engine
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, &current); err != nil {
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &current); err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
 	current.Spec.Driver.Wasm.SHA256 = "not-a-digest"
@@ -209,7 +201,8 @@ func TestRuleDataCELRejectsReservedFileNames(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			data := utils.NewTestRuleData(tt.object, testNamespace, map[string]string{tt.fileName: "x"})
+			ns := setupTestNamespace(t, ctx)
+			data := utils.NewTestRuleData(tt.object, ns, map[string]string{tt.fileName: "x"})
 
 			err := k8sClient.Create(ctx, data)
 			require.Error(t, err)

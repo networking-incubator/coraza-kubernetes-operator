@@ -443,8 +443,7 @@ func TestPublicationReconciler_RuleSourceMetadataChangeKeepsSnapshot(t *testing.
 	generation, resourceVersion := source.Generation, source.ResourceVersion
 	source.Annotations = map[string]string{wafv1alpha1.AnnotationSkipValidation: "false"}
 	require.NoError(t, k8sClient.Update(fixture.ctx, &source))
-	_, err = (&RuleSourceReconciler{Client: k8sClient, Recorder: utils.NewTestRecorder()}).
-		Reconcile(fixture.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&source)})
+	_, err = ruleSourceTestReconciler().Reconcile(fixture.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&source)})
 	require.NoError(t, err)
 	require.NoError(t, k8sClient.Get(fixture.ctx, client.ObjectKeyFromObject(&source), &source))
 	require.Equal(t, generation, source.Generation)

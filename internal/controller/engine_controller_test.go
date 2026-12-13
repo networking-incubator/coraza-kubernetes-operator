@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,24 +68,17 @@ func createTestGateway(t *testing.T, ctx context.Context, c client.Client, name,
 }
 
 func TestEngineReconciler_ReconcileNotFound(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	defer cleanup()
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating reconciler for non-existent engine test")
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 
 	t.Log("Reconciling non-existent engine - should not error")
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      "non-existent",
-			Namespace: "default",
+			Namespace: ns,
 		},
 	})
 
@@ -96,32 +88,20 @@ func TestEngineReconciler_ReconcileNotFound(t *testing.T) {
 
 func TestEngineReconciler_ReconcileMissingRuleSet(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	createTestGateway(t, ctx, k8sClient, "test-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "test-gw", ns)
 
 	t.Log("Creating test engine referencing non-existent RuleSet")
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "test-engine-missing-ruleset",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		RuleSetName: "non-existent-ruleset",
 	})
-	err := k8sClient.Create(ctx, engine)
-	require.NoError(t, err)
-	defer func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	}()
+	createAll(t, ctx, engine)
 
 	t.Log("Reconciling Engine with missing RuleSet")
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	req := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -154,13 +134,7 @@ func TestEngineReconciler_ReconcileIstioDriver(t *testing.T) {
 		Name:      "test-ruleset",
 		Namespace: ns,
 	})
-	err := k8sClient.Create(ctx, ruleset)
-	require.NoError(t, err)
-	defer func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	}()
+	createAll(t, ctx, ruleset)
 	acceptTestRuleSet(t, ctx, ruleset, testAcceptRuleText)
 
 	t.Log("Creating test engine with Istio driver")
@@ -168,24 +142,13 @@ func TestEngineReconciler_ReconcileIstioDriver(t *testing.T) {
 		Name:      "test-engine",
 		Namespace: ns,
 	})
-	err = k8sClient.Create(ctx, engine)
-	require.NoError(t, err)
-	defer func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	}()
+	createAll(t, ctx, engine)
 
 	t.Log("Reconciling Istio Engine")
 	recorder := utils.NewFakeRecorder()
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          recorder,
-		operatorNamespace: testNamespace,
-	}
+	// The operator namespace differs from the Engine's, as in a real install.
+	reconciler := newTestEngineReconciler(testNamespace)
+	reconciler.Recorder = recorder
 	engineReq := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -212,10 +175,7 @@ func TestEngineReconciler_ReconcileIstioDriver(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, updated.Status)
 	require.NotNil(t, updated.Status.AcceptedConfiguration, "acceptedConfiguration should be recorded")
-	readyCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Ready")
-	require.NotNil(t, readyCond)
-	assert.Equal(t, metav1.ConditionTrue, readyCond.Status)
-	assert.Equal(t, reasonConfigurationAccepted, readyCond.Reason)
+	requireCondition(t, updated.Status.Conditions, "Ready", metav1.ConditionTrue, reasonConfigurationAccepted)
 	acceptedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Accepted")
 	require.NotNil(t, acceptedCond)
 	assert.Equal(t, metav1.ConditionTrue, acceptedCond.Status)
@@ -228,30 +188,19 @@ func TestEngineReconciler_ReconcileIstioDriver(t *testing.T) {
 
 func TestEngineReconciler_StatusUpdateHandling(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	createTestGateway(t, ctx, k8sClient, "test-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "test-gw", ns)
 
 	t.Log("Creating test engine for status update testing")
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:      "status-test",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	})
+	createAll(t, ctx, engine)
 
 	t.Log("Reconciling engine to verify status update")
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	engineReq := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -299,11 +248,12 @@ func getNestedMap(obj map[string]any, key string) (map[string]any, bool, error) 
 
 func TestEngineReconciler_HandleInvalidDriverConfiguration_NilStatus(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	engine := &wafv1alpha1.Engine{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "nil-status-engine",
-			Namespace: testNamespace,
+			Namespace: ns,
 		},
 		Spec: wafv1alpha1.EngineSpec{
 			RuleSet: wafv1alpha1.RuleSetReference{Name: "test-ruleset"},
@@ -312,14 +262,7 @@ func TestEngineReconciler_HandleInvalidDriverConfiguration_NilStatus(t *testing.
 	// Status is nil (zero value for *EngineStatus).
 	require.Nil(t, engine.Status, "precondition: Status must be nil")
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 
 	// handleInvalidDriverConfiguration must not panic when engine.Status is nil.
 	err := reconciler.handleInvalidDriverConfiguration(ctx, ctrl.Log, ctrl.Request{
@@ -335,29 +278,20 @@ func TestEngineReconciler_HandleInvalidDriverConfiguration_NilStatus(t *testing.
 
 func TestEngineReconciler_SelectDriver_NilDriverDefaultsToWasm(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	ruleset := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "selectdriver-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleset)
 
 	validEngine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "selectdriver-nil-driver",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, validEngine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, validEngine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	})
+	createAll(t, ctx, validEngine)
 
 	// Fetch back and strip the driver — should default to wasm.
 	var fetched wafv1alpha1.Engine
@@ -370,14 +304,7 @@ func TestEngineReconciler_SelectDriver_NilDriverDefaultsToWasm(t *testing.T) {
 		fetched.Status = &wafv1alpha1.EngineStatus{}
 	}
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 
 	// selectDriver with nil driver should default to wasm and not panic.
 	_, err := reconciler.selectDriver(ctx, ctrl.Log, ctrl.Request{
@@ -391,29 +318,18 @@ func TestEngineReconciler_SelectDriver_NilDriverDefaultsToWasm(t *testing.T) {
 
 func TestEngineReconciler_NilTargetRef_MarksDegraded(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	// Create a valid engine so the status patch inside
 	// provisionWasmDriver can talk to the API server.
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "nil-ws-engine",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		RuleSetName: "test-ruleset",
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	})
+	createAll(t, ctx, engine)
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	engineReq := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -442,15 +358,13 @@ func TestEngineReconciler_NilTargetRef_MarksDegraded(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, engineReq.NamespacedName, &updated))
 	require.NotNil(t, updated.Status)
 
-	degradedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Degraded")
-	require.NotNil(t, degradedCond, "Engine should have Degraded condition")
-	assert.Equal(t, metav1.ConditionTrue, degradedCond.Status)
-	assert.Equal(t, "InvalidConfiguration", degradedCond.Reason)
+	degradedCond := requireCondition(t, updated.Status.Conditions, "Degraded", metav1.ConditionTrue, "InvalidConfiguration")
 	assert.Contains(t, degradedCond.Message, "target is required")
 }
 
 func TestEngineReconciler_ValidationRejection(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	tests := []struct {
 		name          string
@@ -547,14 +461,11 @@ func TestEngineReconciler_ValidationRejection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			engine := tt.engineFunc()
 			engine.Name = fmt.Sprintf("validation-test-%d", i)
-			engine.Namespace = testNamespace
+			engine.Namespace = ns
 
 			err := k8sClient.Create(ctx, engine)
 			if tt.expectedError == "" {
 				require.NoError(t, err, "expected creation to succeed")
-				t.Cleanup(func() {
-					_ = k8sClient.Delete(ctx, engine)
-				})
 			} else {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedError)
@@ -565,15 +476,13 @@ func TestEngineReconciler_ValidationRejection(t *testing.T) {
 
 func TestEngineReconciler_ProviderImmutable(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:      "immutable-provider-test",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		_ = k8sClient.Delete(ctx, engine)
-	})
+	createAll(t, ctx, engine)
 
 	var fetched wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(engine), &fetched))
@@ -590,20 +499,16 @@ func TestEngineReconciler_ProviderImmutable(t *testing.T) {
 
 func TestEngineReconciler_DegradedWhenRuleSetDegraded(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	createTestGateway(t, ctx, k8sClient, "test-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "test-gw", ns)
 
 	t.Log("Creating RuleSet with a Degraded status condition")
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "degraded-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleSet); err != nil {
-			t.Logf("Failed to delete RuleSet: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleSet)
 
 	t.Log("Setting RuleSet status to Degraded")
 	patch := client.MergeFrom(ruleSet.DeepCopy())
@@ -628,27 +533,16 @@ func TestEngineReconciler_DegradedWhenRuleSetDegraded(t *testing.T) {
 	t.Log("Creating Engine referencing the degraded RuleSet")
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "engine-with-degraded-ruleset",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		RuleSetName: ruleSet.Name,
 	})
 	engine.Spec.Observability.Mode = wafv1alpha1.ObservabilityModeDisabled
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete Engine: %v", err)
-		}
-	})
+	createAll(t, ctx, engine)
 
 	t.Log("Reconciling Engine")
 	recorder := utils.NewFakeRecorder()
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          recorder,
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
+	reconciler.Recorder = recorder
 	engineReq := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -674,10 +568,7 @@ func TestEngineReconciler_DegradedWhenRuleSetDegraded(t *testing.T) {
 	}, &updated))
 
 	require.NotNil(t, updated.Status)
-	degradedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Degraded")
-	require.NotNil(t, degradedCond, "Engine should have Degraded condition")
-	assert.Equal(t, metav1.ConditionTrue, degradedCond.Status)
-	assert.Equal(t, "RuleSetDegraded", degradedCond.Reason)
+	degradedCond := requireCondition(t, updated.Status.Conditions, "Degraded", metav1.ConditionTrue, "RuleSetDegraded")
 	assert.Contains(t, degradedCond.Message, ruleSet.Name)
 
 	readyCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Ready")
@@ -699,12 +590,7 @@ func TestEngineReconciler_NetworkPolicyCreated(t *testing.T) {
 		Name:      "netpol-test-ruleset",
 		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleset)
 	acceptTestRuleSet(t, ctx, ruleset, testAcceptRuleText)
 
 	t.Log("Creating test engine with gateway workload selector")
@@ -714,22 +600,10 @@ func TestEngineReconciler_NetworkPolicyCreated(t *testing.T) {
 		RuleSetName: ruleset.Name,
 		GatewayName: "test-gw",
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	})
+	createAll(t, ctx, engine)
 
 	t.Log("Reconciling engine with operator namespace set")
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: ns,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	engineReq := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -836,7 +710,7 @@ func TestEngineReconciler_UpdatesLegacyNetworkPolicy(t *testing.T) {
 			}},
 		},
 	}
-	require.NoError(t, k8sClient.Create(ctx, legacyPolicy))
+	createAll(t, ctx, legacyPolicy)
 
 	const ecdsPort int32 = 19090
 	reconciler := &EngineReconciler{
@@ -899,29 +773,19 @@ func TestEngineReconciler_UpdatesLegacyNetworkPolicy(t *testing.T) {
 
 func TestEngineReconciler_TargetNotFound(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating Engine targeting a non-existent Gateway")
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "target-notfound-engine",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "gateway-does-not-exist",
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	})
+	createAll(t, ctx, engine)
 
 	recorder := utils.NewFakeRecorder()
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          recorder,
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
+	reconciler.Recorder = recorder
 	req := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -944,10 +808,7 @@ func TestEngineReconciler_TargetNotFound(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, &updated))
 	require.NotNil(t, updated.Status)
 
-	acceptedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedCond, "Engine should have Accepted condition")
-	assert.Equal(t, metav1.ConditionFalse, acceptedCond.Status)
-	assert.Equal(t, "TargetNotFound", acceptedCond.Reason)
+	acceptedCond := requireCondition(t, updated.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetNotFound")
 	assert.Contains(t, acceptedCond.Message, "gateway-does-not-exist")
 
 	readyCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Ready")
@@ -963,28 +824,17 @@ func TestEngineReconciler_TargetNotFound(t *testing.T) {
 
 func TestEngineReconciler_TargetNotFound_Resolves(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating Engine targeting a Gateway that does not yet exist")
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "target-resolves-engine",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "gw-resolves-later",
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engine); err != nil {
-			t.Logf("Failed to delete engine: %v", err)
-		}
-	})
+	createAll(t, ctx, engine)
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	req := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -1004,13 +854,11 @@ func TestEngineReconciler_TargetNotFound_Resolves(t *testing.T) {
 	var updated wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, &updated))
 	require.NotNil(t, updated.Status)
-	acceptedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedCond, "Engine should have Accepted=False before Gateway exists")
-	assert.Equal(t, metav1.ConditionFalse, acceptedCond.Status)
-	assert.Equal(t, "TargetNotFound", acceptedCond.Reason)
+	requireCondition(t, updated.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetNotFound",
+		"Engine should have Accepted=False before Gateway exists")
 
 	t.Log("Creating the missing Gateway")
-	createTestGateway(t, ctx, k8sClient, "gw-resolves-later", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "gw-resolves-later", ns)
 
 	// Third reconcile: Gateway now exists, Engine should progress past target check.
 	// It will hit the RuleSet check next (test-ruleset does not exist), resulting
@@ -1022,59 +870,41 @@ func TestEngineReconciler_TargetNotFound_Resolves(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, &updated))
 	require.NotNil(t, updated.Status)
 
-	acceptedCond = apimeta.FindStatusCondition(updated.Status.Conditions, "Accepted")
+	acceptedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Accepted")
 	require.NotNil(t, acceptedCond, "Engine should have Accepted condition after target resolves")
 	assert.Equal(t, metav1.ConditionTrue, acceptedCond.Status,
 		"Accepted should be True after the target is found")
 
-	degradedCond := apimeta.FindStatusCondition(updated.Status.Conditions, "Degraded")
-	require.NotNil(t, degradedCond, "Engine should have Degraded condition after passing target check")
-	assert.Equal(t, metav1.ConditionTrue, degradedCond.Status)
-	assert.Equal(t, "RuleSetNotFound", degradedCond.Reason,
+	requireCondition(t, updated.Status.Conditions, "Degraded", metav1.ConditionTrue, "RuleSetNotFound",
 		"Engine should be degraded due to missing RuleSet, not blocked by TargetNotFound")
 }
 
 func TestEngineReconciler_TargetConflict(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating Gateway for conflict test")
-	createTestGateway(t, ctx, k8sClient, "conflict-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "conflict-gw", ns)
 
 	t.Log("Creating RuleSet for conflict test")
 	ruleset := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "conflict-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleset)
 
 	t.Log("Creating Engine A (the older engine that wins)")
 	engineA := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "conflict-engine-a",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "conflict-gw",
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engineA))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineA); err != nil {
-			t.Logf("Failed to delete engine A: %v", err)
-		}
-	})
+	createAll(t, ctx, engineA)
 
 	recorderA := utils.NewFakeRecorder()
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          recorderA,
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
+	reconciler.Recorder = recorderA
 	reqA := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engineA.Name,
@@ -1101,26 +931,15 @@ func TestEngineReconciler_TargetConflict(t *testing.T) {
 	t.Log("Creating Engine B (the newer engine that loses)")
 	engineB := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "conflict-engine-b",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "conflict-gw",
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engineB))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineB); err != nil {
-			t.Logf("Failed to delete engine B: %v", err)
-		}
-	})
+	createAll(t, ctx, engineB)
 
 	recorderB := utils.NewFakeRecorder()
-	reconcilerB := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          recorderB,
-		operatorNamespace: testNamespace,
-	}
+	reconcilerB := newTestEngineReconciler(ns)
+	reconcilerB.Recorder = recorderB
 	reqB := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engineB.Name,
@@ -1142,10 +961,7 @@ func TestEngineReconciler_TargetConflict(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, reqB.NamespacedName, &updatedB))
 	require.NotNil(t, updatedB.Status)
 
-	acceptedB := apimeta.FindStatusCondition(updatedB.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedB, "Engine B should have Accepted condition")
-	assert.Equal(t, metav1.ConditionFalse, acceptedB.Status)
-	assert.Equal(t, "TargetConflict", acceptedB.Reason)
+	acceptedB := requireCondition(t, updatedB.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetConflict")
 	assert.Contains(t, acceptedB.Message, engineA.Name,
 		"conflict message should mention the winning Engine's name")
 
@@ -1159,72 +975,64 @@ func TestEngineReconciler_TargetConflict(t *testing.T) {
 
 func TestEngineReconciler_TargetConflict_NameTiebreak(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating Gateway and RuleSet for name-tiebreak conflict test")
-	createTestGateway(t, ctx, k8sClient, "tiebreak-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "tiebreak-gw", ns)
 
 	ruleset := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "tiebreak-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleset)
 
 	// Create "zzz" first, then "aaa" immediately after. When timestamps are
 	// equal (second-granularity in envtest), lexicographic name breaks the tie:
 	// "aaa" < "zzz", so "aaa" wins even though it was created second.
-	engineZ := utils.NewTestEngine(utils.EngineOptions{
-		Name:        "tiebreak-zzz",
-		Namespace:   testNamespace,
-		GatewayName: "tiebreak-gw",
-		RuleSetName: ruleset.Name,
-	})
-	require.NoError(t, k8sClient.Create(ctx, engineZ))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineZ); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete engine Z: %v", err)
-		}
-	})
-
-	engineA := utils.NewTestEngine(utils.EngineOptions{
-		Name:        "tiebreak-aaa",
-		Namespace:   testNamespace,
-		GatewayName: "tiebreak-gw",
-		RuleSetName: ruleset.Name,
-	})
-	require.NoError(t, k8sClient.Create(ctx, engineA))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineA); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete engine A: %v", err)
-		}
-	})
-
-	// Envtest timestamps have second granularity, so both engines created in
-	// rapid succession will naturally share the same creationTimestamp. Verify
-	// this assumption so the name-based tiebreak path is actually exercised.
-	// (creationTimestamp is read-only in the Kubernetes API; mutating it via
-	// Update is silently ignored by the server.)
+	//
+	// creationTimestamp is read-only in the Kubernetes API (mutating it via
+	// Update is silently ignored by the server), so the two creates must land
+	// in the same second for the tiebreak path to be exercised. A second
+	// boundary can fall between them: the pair is then deleted and created
+	// again. Neither Engine has been reconciled, so neither has a finalizer.
+	var engineZ, engineA *wafv1alpha1.Engine
 	var fetchedZ, fetchedA wafv1alpha1.Engine
-	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineZ.Name, Namespace: testNamespace}, &fetchedZ))
-	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineA.Name, Namespace: testNamespace}, &fetchedA))
+	for attempt := 1; ; attempt++ {
+		engineZ = utils.NewTestEngine(utils.EngineOptions{
+			Name:        "tiebreak-zzz",
+			Namespace:   ns,
+			GatewayName: "tiebreak-gw",
+			RuleSetName: ruleset.Name,
+		})
+		engineA = utils.NewTestEngine(utils.EngineOptions{
+			Name:        "tiebreak-aaa",
+			Namespace:   ns,
+			GatewayName: "tiebreak-gw",
+			RuleSetName: ruleset.Name,
+		})
+		createAll(t, ctx, engineZ, engineA)
+
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineZ.Name, Namespace: ns}, &fetchedZ))
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineA.Name, Namespace: ns}, &fetchedA))
+		if fetchedZ.CreationTimestamp.Equal(&fetchedA.CreationTimestamp) {
+			break
+		}
+		require.Less(t, attempt, 5, "the two Engines never shared a creationTimestamp")
+		for _, engine := range []*wafv1alpha1.Engine{engineZ, engineA} {
+			require.NoError(t, k8sClient.Delete(ctx, engine))
+			require.Eventually(t, func() bool {
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(engine), &wafv1alpha1.Engine{})
+				return apierrors.IsNotFound(err)
+			}, 5*time.Second, 10*time.Millisecond)
+		}
+	}
 	assert.Equal(t, fetchedZ.CreationTimestamp, fetchedA.CreationTimestamp,
 		"Both engines should have the same creationTimestamp to exercise the name tiebreak")
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 
 	// Reconcile "zzz" — should lose because "aaa" wins the tiebreak.
-	reqZ := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineZ.Name, Namespace: testNamespace}}
+	reqZ := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineZ.Name, Namespace: ns}}
 	result, err := reconciler.Reconcile(ctx, reqZ)
 	require.NoError(t, err)
 	assert.NotZero(t, result.RequeueAfter)
@@ -1234,16 +1042,13 @@ func TestEngineReconciler_TargetConflict_NameTiebreak(t *testing.T) {
 	var updatedZ wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, reqZ.NamespacedName, &updatedZ))
 	require.NotNil(t, updatedZ.Status)
-	acceptedZ := apimeta.FindStatusCondition(updatedZ.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedZ, "Engine zzz should have Accepted condition")
-	assert.Equal(t, metav1.ConditionFalse, acceptedZ.Status,
+	acceptedZ := requireCondition(t, updatedZ.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetConflict",
 		"Engine zzz should lose the tiebreak to aaa")
-	assert.Equal(t, "TargetConflict", acceptedZ.Reason)
 	assert.Contains(t, acceptedZ.Message, "tiebreak-aaa",
 		"conflict message should mention the winner (aaa)")
 
 	// Reconcile "aaa" — should win.
-	reqA := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineA.Name, Namespace: testNamespace}}
+	reqA := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineA.Name, Namespace: ns}}
 	result, err = reconciler.Reconcile(ctx, reqA)
 	require.NoError(t, err)
 	assert.NotZero(t, result.RequeueAfter)
@@ -1261,39 +1066,28 @@ func TestEngineReconciler_TargetConflict_NameTiebreak(t *testing.T) {
 
 func TestEngineReconciler_TargetConflict_Resolves(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating Gateway for conflict resolution test")
-	createTestGateway(t, ctx, k8sClient, "conflict-resolve-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "conflict-resolve-gw", ns)
 
 	t.Log("Creating RuleSet for conflict resolution test")
 	ruleset := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "conflict-resolve-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleset)
 
 	t.Log("Creating Engine A (the older winner)")
 	engineA := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "resolve-engine-a",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "conflict-resolve-gw",
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engineA))
+	createAll(t, ctx, engineA)
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	reqA := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engineA.Name,
@@ -1311,25 +1105,13 @@ func TestEngineReconciler_TargetConflict_Resolves(t *testing.T) {
 	t.Log("Creating Engine B (the newer loser)")
 	engineB := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "resolve-engine-b",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "conflict-resolve-gw",
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engineB))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineB); err != nil {
-			t.Logf("Failed to delete engine B: %v", err)
-		}
-	})
+	createAll(t, ctx, engineB)
 
-	reconcilerB := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
+	reconcilerB := newTestEngineReconciler(ns)
 	reqB := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engineB.Name,
@@ -1347,10 +1129,7 @@ func TestEngineReconciler_TargetConflict_Resolves(t *testing.T) {
 	var updatedB wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, reqB.NamespacedName, &updatedB))
 	require.NotNil(t, updatedB.Status)
-	acceptedB := apimeta.FindStatusCondition(updatedB.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedB)
-	assert.Equal(t, metav1.ConditionFalse, acceptedB.Status)
-	assert.Equal(t, "TargetConflict", acceptedB.Reason)
+	requireCondition(t, updatedB.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetConflict")
 
 	t.Log("Deleting Engine A to resolve the conflict")
 	require.NoError(t, k8sClient.Delete(ctx, engineA))
@@ -1367,54 +1146,35 @@ func TestEngineReconciler_TargetConflict_Resolves(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, reqB.NamespacedName, &updatedB))
 	require.NotNil(t, updatedB.Status)
 
-	acceptedB = apimeta.FindStatusCondition(updatedB.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedB, "Engine B should have Accepted condition after conflict resolution")
-	assert.Equal(t, metav1.ConditionTrue, acceptedB.Status,
+	requireCondition(t, updatedB.Status.Conditions, "Accepted", metav1.ConditionTrue, "Accepted",
 		"Engine B should be Accepted after competing Engine A is deleted")
-	assert.Equal(t, "Accepted", acceptedB.Reason)
 }
 
 func TestEngineReconciler_TargetConflict_ResolvesOnRetarget(t *testing.T) {
 	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
 	t.Log("Creating Gateways and RuleSet for retarget conflict test")
-	createTestGateway(t, ctx, k8sClient, "retarget-gw-x", testNamespace)
-	createTestGateway(t, ctx, k8sClient, "retarget-gw-y", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "retarget-gw-x", ns)
+	createTestGateway(t, ctx, k8sClient, "retarget-gw-y", ns)
 
 	ruleset := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "retarget-ruleset",
-		Namespace: testNamespace,
+		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, ruleset); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete ruleset: %v", err)
-		}
-	})
+	createAll(t, ctx, ruleset)
 
 	t.Log("Creating Engine A targeting Gateway X (older, wins)")
 	engineA := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "retarget-engine-a",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "retarget-gw-x",
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engineA))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineA); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete engine A: %v", err)
-		}
-	})
+	createAll(t, ctx, engineA)
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: testNamespace,
-	}
-	reqA := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineA.Name, Namespace: testNamespace}}
+	reconciler := newTestEngineReconciler(ns)
+	reqA := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineA.Name, Namespace: ns}}
 
 	// Reconcile Engine A: finalizer + provisioning.
 	result, err := reconciler.Reconcile(ctx, reqA)
@@ -1426,18 +1186,13 @@ func TestEngineReconciler_TargetConflict_ResolvesOnRetarget(t *testing.T) {
 	t.Log("Creating Engine B targeting Gateway X (newer, loses)")
 	engineB := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "retarget-engine-b",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "retarget-gw-x",
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engineB))
-	t.Cleanup(func() {
-		if err := k8sClient.Delete(ctx, engineB); err != nil && !apierrors.IsNotFound(err) {
-			t.Logf("Failed to delete engine B: %v", err)
-		}
-	})
+	createAll(t, ctx, engineB)
 
-	reqB := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineB.Name, Namespace: testNamespace}}
+	reqB := ctrl.Request{NamespacedName: types.NamespacedName{Name: engineB.Name, Namespace: ns}}
 
 	// Reconcile Engine B: finalizer + conflict.
 	result, err = reconciler.Reconcile(ctx, reqB)
@@ -1449,10 +1204,8 @@ func TestEngineReconciler_TargetConflict_ResolvesOnRetarget(t *testing.T) {
 	var updatedB wafv1alpha1.Engine
 	require.NoError(t, k8sClient.Get(ctx, reqB.NamespacedName, &updatedB))
 	require.NotNil(t, updatedB.Status)
-	acceptedB := apimeta.FindStatusCondition(updatedB.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedB)
-	assert.Equal(t, metav1.ConditionFalse, acceptedB.Status, "precondition: Engine B should be rejected")
-	assert.Equal(t, "TargetConflict", acceptedB.Reason)
+	requireCondition(t, updatedB.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetConflict",
+		"precondition: Engine B should be rejected")
 
 	t.Log("Retargeting Engine A from Gateway X to Gateway Y")
 	var latestA wafv1alpha1.Engine
@@ -1472,11 +1225,8 @@ func TestEngineReconciler_TargetConflict_ResolvesOnRetarget(t *testing.T) {
 	t.Log("Verifying Engine B is now Accepted on Gateway X")
 	require.NoError(t, k8sClient.Get(ctx, reqB.NamespacedName, &updatedB))
 	require.NotNil(t, updatedB.Status)
-	acceptedB = apimeta.FindStatusCondition(updatedB.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedB, "Engine B should have Accepted condition after retarget")
-	assert.Equal(t, metav1.ConditionTrue, acceptedB.Status,
+	requireCondition(t, updatedB.Status.Conditions, "Accepted", metav1.ConditionTrue, "Accepted",
 		"Engine B should be Accepted after Engine A retargets away from Gateway X")
-	assert.Equal(t, "Accepted", acceptedB.Reason)
 }
 
 func TestEngineReconciler_ReadyToTargetNotFound(t *testing.T) {
@@ -1491,10 +1241,7 @@ func TestEngineReconciler_ReadyToTargetNotFound(t *testing.T) {
 		Name:      "ready-notfound-ruleset",
 		Namespace: ns,
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleset))
-	t.Cleanup(func() {
-		_ = k8sClient.Delete(ctx, ruleset)
-	})
+	createAll(t, ctx, ruleset)
 	acceptTestRuleSet(t, ctx, ruleset, testAcceptRuleText)
 
 	engine := utils.NewTestEngine(utils.EngineOptions{
@@ -1503,19 +1250,9 @@ func TestEngineReconciler_ReadyToTargetNotFound(t *testing.T) {
 		GatewayName: gwName,
 		RuleSetName: ruleset.Name,
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() {
-		_ = k8sClient.Delete(ctx, engine)
-	})
+	createAll(t, ctx, engine)
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		operatorNamespace: ns,
-	}
+	reconciler := newTestEngineReconciler(ns)
 	req := ctrl.Request{
 		NamespacedName: types.NamespacedName{
 			Name:      engine.Name,
@@ -1556,10 +1293,7 @@ func TestEngineReconciler_ReadyToTargetNotFound(t *testing.T) {
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, &updated))
 	require.NotNil(t, updated.Status)
 
-	acceptedCond = apimeta.FindStatusCondition(updated.Status.Conditions, "Accepted")
-	require.NotNil(t, acceptedCond, "Engine should have Accepted condition")
-	assert.Equal(t, metav1.ConditionFalse, acceptedCond.Status)
-	assert.Equal(t, "TargetNotFound", acceptedCond.Reason)
+	requireCondition(t, updated.Status.Conditions, "Accepted", metav1.ConditionFalse, "TargetNotFound")
 
 	readyCond = apimeta.FindStatusCondition(updated.Status.Conditions, "Ready")
 	require.NotNil(t, readyCond, "Engine should have Ready condition")
@@ -1587,41 +1321,30 @@ func TestEngineReconciler_ReadyToTargetNotFound(t *testing.T) {
 // Because EngineReconciler uses a finalizer, two Reconcile calls are required:
 // the first adds the finalizer, the second does the actual work.
 func TestEngineReconciler_MetricsRecordOnSuccess(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	defer cleanup()
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	createTestGateway(t, ctx, k8sClient, "metrics-gw", testNamespace)
+	createTestGateway(t, ctx, k8sClient, "metrics-gw", ns)
 
 	ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
 		Name:      "metrics-engine-rs",
-		Namespace: testNamespace,
+		Namespace: ns,
 		Sources:   []wafv1alpha1.SourceReference{{Name: "non-existent-src"}},
 	})
-	require.NoError(t, k8sClient.Create(ctx, ruleSet))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ruleSet) })
+	createAll(t, ctx, ruleSet)
 
 	engine := utils.NewTestEngine(utils.EngineOptions{
 		Name:        "metrics-engine",
-		Namespace:   testNamespace,
+		Namespace:   ns,
 		GatewayName: "metrics-gw",
 		RuleSetName: "metrics-engine-rs",
 	})
-	require.NoError(t, k8sClient.Create(ctx, engine))
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, engine) })
+	createAll(t, ctx, engine)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		Metrics:           m,
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
+	reconciler.Metrics = m
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: engine.Name, Namespace: engine.Namespace}}
 
 	// First reconcile adds the finalizer.
@@ -1645,31 +1368,22 @@ func TestEngineReconciler_MetricsRecordOnSuccess(t *testing.T) {
 // reconcile (simulating deletion) calls ForgetEngine and removes the info and
 // condition series from the registry.
 func TestEngineReconciler_MetricsForgetOnNotFound(t *testing.T) {
-	ctx, cleanup := setupTest(t)
-	defer cleanup()
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
 
-	reg := prometheus.NewRegistry()
-	m, err := NewCorazaMetrics(reg)
-	require.NoError(t, err)
+	m, reg := newTestMetrics(t)
 
 	// Pre-populate the series to simulate a previously-recorded Engine.
-	m.RecordEngine(minimalEngine(testNamespace, "engine-gone", "gw"))
+	m.RecordEngine(minimalEngine(ns, "engine-gone", "gw"))
 	assert.Equal(t, 1, testutil.CollectAndCount(reg, "coraza_engine_info"),
 		"pre-condition: info series must exist before reconcile")
 
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		Scheme:            scheme,
-		xdsConfig:         testXDSConfig(),
-		assetBaseURL:      testAssetBaseURL,
-		Recorder:          utils.NewTestRecorder(),
-		Metrics:           m,
-		operatorNamespace: testNamespace,
-	}
+	reconciler := newTestEngineReconciler(ns)
+	reconciler.Metrics = m
 
 	// Resource does not exist — should trigger the ForgetEngine path.
-	_, err = reconciler.Reconcile(ctx, ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "engine-gone", Namespace: testNamespace},
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "engine-gone", Namespace: ns},
 	})
 	require.NoError(t, err)
 

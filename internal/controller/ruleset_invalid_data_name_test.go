@@ -64,8 +64,7 @@ func TestReservedDataFileNameBlocksAcceptance(t *testing.T) {
 		WithObjects(ruleset, source, data).
 		Build()
 
-	metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-	require.NoError(t, err)
+	metrics, _ := newTestMetrics(t)
 	ruleSetReconciler := &RuleSetReconciler{
 		Client:   c,
 		Scheme:   scheme,
@@ -74,16 +73,13 @@ func TestReservedDataFileNameBlocksAcceptance(t *testing.T) {
 	}
 
 	rulesetReq := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleset)}
-	_, err = ruleSetReconciler.Reconcile(ctx, rulesetReq)
+	_, err := ruleSetReconciler.Reconcile(ctx, rulesetReq)
 	require.NoError(t, err)
 
 	var updatedRuleSet wafv1alpha1.RuleSet
 	require.NoError(t, c.Get(ctx, rulesetReq.NamespacedName, &updatedRuleSet))
 	require.Nil(t, updatedRuleSet.Status.AcceptedContent, "invalid data file names must not be accepted")
-	degraded := apimeta.FindStatusCondition(updatedRuleSet.Status.Conditions, conditionDegraded)
-	require.NotNil(t, degraded)
-	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-	assert.Equal(t, ruleSetDegradedReasonInvalidRuleSet, degraded.Reason)
+	degraded := requireCondition(t, updatedRuleSet.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSetDegradedReasonInvalidRuleSet)
 	assert.Contains(t, degraded.Message, `"."`)
 	assert.Contains(t, degraded.Message, "RuleData legacy-data")
 
@@ -144,8 +140,7 @@ func TestHostWritingDirectiveInIncludedRuleDataBlocksAcceptance(t *testing.T) {
 
 	reconcileTestRuleSource(t, ctx, c, source)
 
-	metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-	require.NoError(t, err)
+	metrics, _ := newTestMetrics(t)
 	ruleSetReconciler := &RuleSetReconciler{
 		Client:   c,
 		Scheme:   scheme,
@@ -154,7 +149,7 @@ func TestHostWritingDirectiveInIncludedRuleDataBlocksAcceptance(t *testing.T) {
 	}
 
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleset)}
-	_, err = ruleSetReconciler.Reconcile(ctx, req)
+	_, err := ruleSetReconciler.Reconcile(ctx, req)
 	require.NoError(t, err)
 
 	var updated wafv1alpha1.RuleSet
@@ -278,8 +273,7 @@ func TestLegacyAcceptedContentIsRevalidatedOnUpgrade(t *testing.T) {
 			require.NotNil(t, published.Status.AcceptedConfiguration, "precondition: the old build published this content")
 
 			// The new build must run the guard before the accepted fast path.
-			metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-			require.NoError(t, err)
+			metrics, _ := newTestMetrics(t)
 			ruleSetReconciler := &RuleSetReconciler{
 				Client:   c,
 				Scheme:   scheme,
@@ -294,10 +288,7 @@ func TestLegacyAcceptedContentIsRevalidatedOnUpgrade(t *testing.T) {
 
 			var updated wafv1alpha1.RuleSet
 			require.NoError(t, c.Get(ctx, req.NamespacedName, &updated))
-			degraded := apimeta.FindStatusCondition(updated.Status.Conditions, conditionDegraded)
-			require.NotNil(t, degraded)
-			assert.Equal(t, metav1.ConditionTrue, degraded.Status)
-			assert.Equal(t, ruleSetDegradedReasonRejectedContent, degraded.Reason)
+			degraded := requireCondition(t, updated.Status.Conditions, conditionDegraded, metav1.ConditionTrue, ruleSetDegradedReasonRejectedContent)
 			assert.Contains(t, degraded.Message, tc.want)
 
 			ready := apimeta.FindStatusCondition(updated.Status.Conditions, conditionReady)
@@ -554,8 +545,7 @@ func TestMarkRulesInvalidClearsOnlyRejectedAcceptedContent(t *testing.T) {
 			}
 			require.NoError(t, c.Status().Patch(ctx, &current, patch))
 
-			metrics, err := NewCorazaMetrics(prometheus.NewRegistry())
-			require.NoError(t, err)
+			metrics, _ := newTestMetrics(t)
 			reconciler := &RuleSetReconciler{
 				Client:   c,
 				Scheme:   scheme,
@@ -563,7 +553,7 @@ func TestMarkRulesInvalidClearsOnlyRejectedAcceptedContent(t *testing.T) {
 				Metrics:  metrics,
 			}
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleset)}
-			_, err = reconciler.Reconcile(ctx, req)
+			_, err := reconciler.Reconcile(ctx, req)
 			require.NoError(t, err)
 
 			var updated wafv1alpha1.RuleSet

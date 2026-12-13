@@ -27,7 +27,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -252,24 +251,6 @@ func TestMain(m *testing.M) {
 // -----------------------------------------------------------------------------
 // Envtest Suite - Helpers
 // -----------------------------------------------------------------------------
-
-func setupTest(t *testing.T) (context.Context, func()) {
-	ctx := context.Background()
-
-	ns := &corev1.Namespace{}
-	ns.Name = fmt.Sprintf("envtest-%s", uuid.New().String())
-	if err := k8sClient.Create(ctx, ns); err != nil {
-		t.Fatalf("Failed to create test namespace: %v", err)
-	}
-
-	cleanup := func() {
-		if err := k8sClient.Delete(ctx, ns); err != nil {
-			t.Logf("Failed to delete test namespace: %v", err)
-		}
-	}
-
-	return ctx, cleanup
-}
 
 // indexedTestClient wraps a direct API client and overrides List to read from
 // an indexed cache. This allows tests to use client.MatchingFields in List
