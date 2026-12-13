@@ -24,8 +24,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -322,22 +320,11 @@ func TestCertificateExpiryRefreshReportsAgain(t *testing.T) {
 // certificate, and reports the last of two quick rotations.
 func TestListenerReportsCertificateExpiryOnReload(t *testing.T) {
 	dir := t.TempDir()
-	write := func(name string, data []byte) {
-		t.Helper()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
-	}
 	first, certPEM, keyPEM := expiringCertificate(t, time.Now().Add(-time.Hour).Truncate(time.Second))
-	write("ca.crt", certPEM)
-	write("tls.crt", certPEM)
-	write("tls.key", keyPEM)
+	writeCertFile(t, dir, "ca.crt", certPEM)
+	writeServingCert(t, dir, certPEM, keyPEM)
 
-	fixture := newListenerFixtureWithConfig(t, ListenerConfig{
-		BindAddress: "127.0.0.1:0",
-		CertDir:     dir,
-		CertName:    "tls.crt",
-		KeyName:     "tls.key",
-		CAPath:      filepath.Join(dir, "ca.crt"),
-	}, DefaultLimits())
+	fixture := newListenerFixtureWithConfig(t, certDirConfig(dir), DefaultLimits())
 	metrics := fixture.server.Metrics
 	gaugeIs := func(gauge prometheus.Gauge, at time.Time) func() bool {
 		return func() bool { return testutil.ToFloat64(gauge) == float64(at.Unix()) }
@@ -349,8 +336,7 @@ func TestListenerReportsCertificateExpiryOnReload(t *testing.T) {
 	var last *x509.Certificate
 	for _, days := range []int{365, 400} {
 		cert, nextCertPEM, nextKeyPEM := expiringCertificate(t, time.Now().Add(time.Duration(days)*24*time.Hour).Truncate(time.Second))
-		write("tls.crt", nextCertPEM)
-		write("tls.key", nextKeyPEM)
+		writeServingCert(t, dir, nextCertPEM, nextKeyPEM)
 		last = cert
 	}
 	require.Eventually(t, gaugeIs(metrics.servingCertNotAfter, last.NotAfter),
