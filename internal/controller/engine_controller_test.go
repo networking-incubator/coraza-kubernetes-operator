@@ -989,30 +989,43 @@ func TestEngineReconciler_TargetConflict_NameTiebreak(t *testing.T) {
 	// Create "zzz" first, then "aaa" immediately after. When timestamps are
 	// equal (second-granularity in envtest), lexicographic name breaks the tie:
 	// "aaa" < "zzz", so "aaa" wins even though it was created second.
-	engineZ := utils.NewTestEngine(utils.EngineOptions{
-		Name:        "tiebreak-zzz",
-		Namespace:   ns,
-		GatewayName: "tiebreak-gw",
-		RuleSetName: ruleset.Name,
-	})
-	createAll(t, ctx, engineZ)
-
-	engineA := utils.NewTestEngine(utils.EngineOptions{
-		Name:        "tiebreak-aaa",
-		Namespace:   ns,
-		GatewayName: "tiebreak-gw",
-		RuleSetName: ruleset.Name,
-	})
-	createAll(t, ctx, engineA)
-
-	// Envtest timestamps have second granularity, so both engines created in
-	// rapid succession will naturally share the same creationTimestamp. Verify
-	// this assumption so the name-based tiebreak path is actually exercised.
-	// (creationTimestamp is read-only in the Kubernetes API; mutating it via
-	// Update is silently ignored by the server.)
+	//
+	// creationTimestamp is read-only in the Kubernetes API (mutating it via
+	// Update is silently ignored by the server), so the two creates must land
+	// in the same second for the tiebreak path to be exercised. A second
+	// boundary can fall between them: the pair is then deleted and created
+	// again. Neither Engine has been reconciled, so neither has a finalizer.
+	var engineZ, engineA *wafv1alpha1.Engine
 	var fetchedZ, fetchedA wafv1alpha1.Engine
-	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineZ.Name, Namespace: ns}, &fetchedZ))
-	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineA.Name, Namespace: ns}, &fetchedA))
+	for attempt := 1; ; attempt++ {
+		engineZ = utils.NewTestEngine(utils.EngineOptions{
+			Name:        "tiebreak-zzz",
+			Namespace:   ns,
+			GatewayName: "tiebreak-gw",
+			RuleSetName: ruleset.Name,
+		})
+		engineA = utils.NewTestEngine(utils.EngineOptions{
+			Name:        "tiebreak-aaa",
+			Namespace:   ns,
+			GatewayName: "tiebreak-gw",
+			RuleSetName: ruleset.Name,
+		})
+		createAll(t, ctx, engineZ, engineA)
+
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineZ.Name, Namespace: ns}, &fetchedZ))
+		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: engineA.Name, Namespace: ns}, &fetchedA))
+		if fetchedZ.CreationTimestamp.Equal(&fetchedA.CreationTimestamp) {
+			break
+		}
+		require.Less(t, attempt, 5, "the two Engines never shared a creationTimestamp")
+		for _, engine := range []*wafv1alpha1.Engine{engineZ, engineA} {
+			require.NoError(t, k8sClient.Delete(ctx, engine))
+			require.Eventually(t, func() bool {
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(engine), &wafv1alpha1.Engine{})
+				return apierrors.IsNotFound(err)
+			}, 5*time.Second, 10*time.Millisecond)
+		}
+	}
 	assert.Equal(t, fetchedZ.CreationTimestamp, fetchedA.CreationTimestamp,
 		"Both engines should have the same creationTimestamp to exercise the name tiebreak")
 
