@@ -266,7 +266,7 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	logInfo(log, req, "RuleSet", "Accepting rules")
-	result, err = r.acceptRules(ctx, log, req, &ruleset, content, inputs, unsupportedMsg)
+	result, err = r.acceptRules(ctx, log, req, &ruleset, contentHash, inputs, unsupportedMsg)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

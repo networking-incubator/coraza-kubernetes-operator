@@ -28,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
-	"github.com/networking-incubator/coraza-kubernetes-operator/internal/ecds/render"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/assemble"
 )
 
@@ -45,15 +44,10 @@ func (r *RuleSetReconciler) acceptRules(
 	log logr.Logger,
 	req ctrl.Request,
 	ruleset *wafv1alpha1.RuleSet,
-	content assemble.Content,
+	hash string,
 	inputs assemble.Inputs,
 	unsupportedMsg string,
 ) (ctrl.Result, error) {
-	hash, err := render.RuleSetContentHash(content)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
 	changed, err := r.inputsChanged(ctx, ruleset, inputs)
 	if err != nil {
 		return ctrl.Result{}, err
