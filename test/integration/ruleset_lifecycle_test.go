@@ -109,7 +109,7 @@ func TestEngineDeleteRecreate(t *testing.T) {
 	gw.ExpectBlocked("/?test=firstblock")
 
 	s.Step("delete engine")
-	err := s.F.DynamicClient.Resource(framework.EngineGVR).Namespace(ns).Delete(
+	err := s.F.EngineClient.Resource(framework.EngineGVR).Namespace(ns).Delete(
 		context.Background(), "engine", metav1.DeleteOptions{},
 	)
 	if err != nil {
