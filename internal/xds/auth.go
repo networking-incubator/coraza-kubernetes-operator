@@ -364,7 +364,6 @@ type StreamSession struct {
 	ResourceName string
 	Identity     Identity
 	token        string
-	StartedAt    time.Time
 	expiresAt    time.Time
 	// rejections counts consecutive revalidation rejections of the token.
 	// Guarded by StreamRegistry.mu.
@@ -428,7 +427,6 @@ func (r *StreamRegistry) RegisterWithCancel(parent context.Context, cancel conte
 		ResourceName: resourceName,
 		Identity:     id,
 		token:        token,
-		StartedAt:    now,
 		expiresAt:    now.Add(r.limits.StreamMaxLifetime + streamJitter(r.limits.StreamMaxLifetime)),
 		ctx:          ctx,
 		cancel:       cancel,

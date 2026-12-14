@@ -75,7 +75,6 @@ type authFailureLimiter struct {
 	mu        sync.Mutex
 	buckets   map[string]*authFailureBucket
 	lastSweep time.Time
-	swept     bool
 }
 
 func newAuthFailureLimiter(perSecond float64, burst int) *authFailureLimiter {
@@ -172,7 +171,7 @@ func (l *authFailureLimiter) sweepIdle() {
 }
 
 func (l *authFailureLimiter) sweepIdleLocked(now time.Time) {
-	if l.swept && now.Sub(l.lastSweep) < authFailureBucketSweepPeriod {
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < authFailureBucketSweepPeriod {
 		return
 	}
 	for key, bucket := range l.buckets {
@@ -181,5 +180,4 @@ func (l *authFailureLimiter) sweepIdleLocked(now time.Time) {
 		}
 	}
 	l.lastSweep = now
-	l.swept = true
 }

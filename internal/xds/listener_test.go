@@ -120,10 +120,7 @@ func newListenerFixtureWithConfig(t *testing.T, config ListenerConfig, limits Li
 		t.Fatal(err)
 	}
 	stack := newServerStack(t, limits)
-	listener, err := NewListener(config, stack.server, NewAssetHandler(manifest, data, stack.metrics, limits.WithDefaults().WriteTimeout), limits, logr.Discard())
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := NewListener(config, stack.server, NewAssetHandler(manifest, data, stack.metrics, limits.WithDefaults().WriteTimeout), limits, logr.Discard())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

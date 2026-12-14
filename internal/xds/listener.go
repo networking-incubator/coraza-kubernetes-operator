@@ -145,12 +145,11 @@ type Listener struct {
 	connections map[net.Conn]struct{}
 	bound       bool
 	started     chan struct{}
-	ready       bool
 }
 
 // NewListener loads the serving certificate and CA, prepares the gRPC and HTTP
 // servers, and returns a listener that binds when started.
-func NewListener(config ListenerConfig, server *Server, handler *AssetHandler, limits Limits, logger logr.Logger) (*Listener, error) {
+func NewListener(config ListenerConfig, server *Server, handler *AssetHandler, limits Limits, logger logr.Logger) *Listener {
 	config = config.withDefaults()
 	limits = limits.WithDefaults()
 
@@ -215,7 +214,7 @@ func NewListener(config ListenerConfig, server *Server, handler *AssetHandler, l
 		started:        make(chan struct{}),
 	}
 	l.http.Handler = http.HandlerFunc(l.serveHTTP1)
-	return l, nil
+	return l
 }
 
 // connKey carries an HTTP/1.1 request's trackedConn in its context.
@@ -273,7 +272,6 @@ func (l *Listener) Start(ctx context.Context) error {
 	l.mu.Lock()
 	l.listener = tlsListener
 	l.bound = true
-	l.ready = true
 	close(l.started)
 	l.mu.Unlock()
 
@@ -336,7 +334,7 @@ func (l *Listener) Addr() net.Addr {
 // Secret appears after startup.
 func (l *Listener) Ready() error {
 	l.mu.Lock()
-	bound := l.bound && l.ready
+	bound := l.bound
 	l.mu.Unlock()
 
 	if !bound {
@@ -352,11 +350,6 @@ func (l *Listener) Ready() error {
 // reads the same value.
 func (l *Listener) CASource() *CASource {
 	return l.ca
-}
-
-// Close stops the listener. It is safe to call more than once.
-func (l *Listener) Close() {
-	l.shutdown()
 }
 
 func (l *Listener) tlsConfig() *tls.Config {
@@ -774,7 +767,6 @@ func (l *Listener) shutdown() {
 		return
 	}
 	l.bound = false
-	l.ready = false
 	listener := l.listener
 	connections := l.connections
 	l.connections = nil

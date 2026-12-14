@@ -102,7 +102,7 @@ func (p *PublicationReadiness) Initialize(engines []*wafv1alpha1.Engine) {
 		return
 	}
 	p.initialized = true
-	p.initializedAt = p.currentTime()
+	p.initializedAt = p.now()
 	stale := 0
 	for _, engine := range engines {
 		if engine == nil || engine.Status == nil || engine.Status.AcceptedConfiguration == nil {
@@ -202,19 +202,8 @@ func (p *PublicationReadiness) Check() error {
 	return fmt.Errorf("accepted configurations are not reconstructed yet: %s", builder.String())
 }
 
-func (p *PublicationReadiness) currentTime() time.Time {
-	if p.now == nil {
-		return time.Now()
-	}
-	return p.now()
-}
-
 func (p *PublicationReadiness) deadlinePassed() bool {
-	deadline := p.deadline
-	if deadline <= 0 {
-		deadline = defaultPublicationDeadline
-	}
-	return !p.currentTime().Before(p.initializedAt.Add(deadline))
+	return !p.now().Before(p.initializedAt.Add(p.deadline))
 }
 
 // reportExpired stops the remaining pending records from gating readiness and
