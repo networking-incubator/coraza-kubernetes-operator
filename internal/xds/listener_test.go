@@ -982,6 +982,32 @@ func TestAssetHandlerRejectsUnknownAndMalformedPaths(t *testing.T) {
 	}
 }
 
+// Without a verified manifest, as when bundle verification fails, and with a
+// manifest whose digest is not a sha256, the handler serves nothing.
+func TestAssetHandlerWithoutValidManifestServesNothing(t *testing.T) {
+	_, manifest, _ := newAssetHandler(t)
+	data := []byte("module")
+	handlers := map[string]*AssetHandler{
+		"nil manifest": NewAssetHandler(nil, data, nil, time.Second),
+		"empty digest": NewAssetHandler(&assets.Manifest{}, data, nil, time.Second),
+	}
+	paths := []string{
+		assetPathPrefix + manifest.SHA256 + assetPathSuffix,
+		assetPathPrefix + assetPathSuffix,
+	}
+	for name, handler := range handlers {
+		for _, path := range paths {
+			t.Run(name+" "+path, func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+				if recorder.Code != http.StatusNotFound {
+					t.Fatalf("status = %d, want 404", recorder.Code)
+				}
+			})
+		}
+	}
+}
+
 func TestAssetHandlerRejectsNonGet(t *testing.T) {
 	handler, manifest, _ := newAssetHandler(t)
 	request := httptest.NewRequest(http.MethodPost, assetPathPrefix+manifest.SHA256+assetPathSuffix, nil)
