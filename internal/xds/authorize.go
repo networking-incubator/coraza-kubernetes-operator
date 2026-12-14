@@ -253,7 +253,7 @@ func (a *AuthzIndex) refresh(ctx context.Context, engine *wafv1alpha1.Engine, re
 		// The resource was revoked while this refresh was reading state; the
 		// revocation wins and the next event re-refreshes.
 		a.mu.Unlock()
-		a.Logger.V(1).Info("authorization refresh superseded by a revocation", "resource", resourceName)
+		a.Logger.V(1).Info("Authorization refresh superseded by a revocation", "resource", resourceName)
 		return nil
 	}
 	previous, existed := a.entries[resourceName]
@@ -367,7 +367,7 @@ func (a *AuthzIndex) RefreshAll(ctx context.Context) {
 // V(1) keeps a persistently broken mapping from flooding the log on every
 // tick; the staleness bound still revokes it.
 func (a *AuthzIndex) logRefreshFailure(resourceName string, err error) {
-	a.Logger.V(1).Info("authorization refresh failed", "resource", resourceName, "error", err.Error())
+	a.Logger.V(1).Info("Authorization refresh failed", "resource", resourceName, "error", err.Error())
 }
 
 // Authorize reports whether id may subscribe to resourceName. Unknown,

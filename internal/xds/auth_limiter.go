@@ -102,9 +102,8 @@ func sourceHost(addr net.Addr) string {
 	if tcp, ok := addr.(*net.TCPAddr); ok && tcp.IP != nil {
 		return tcp.IP.String()
 	}
-	// Other addresses, such as the string-backed "host:port" one
-	// grpc.Server.ServeHTTP supplies, are grouped by host too, so they do not
-	// all share one key.
+	// Other addresses, such as a string-backed "host:port" one, are grouped
+	// by host too, so they do not all share one key.
 	if host, _, err := net.SplitHostPort(addr.String()); err == nil {
 		if ip := net.ParseIP(host); ip != nil {
 			return ip.String()

@@ -558,12 +558,12 @@ func (r *StreamRegistry) revalidateAll(ctx context.Context) {
 
 		review, ok := reviews[target.token]
 		if !ok {
-			r.metrics.AuthFailure("error")
+			r.metrics.AuthFailure(AuthFailureError)
 			target.session.cancel(ErrRevalidateFailed)
 			continue
 		}
 		if review.err != nil {
-			r.metrics.AuthFailure("error")
+			r.metrics.AuthFailure(AuthFailureError)
 			// A token rejected on consecutive passes drops the stream. A
 			// transport or API-server failure does not: StreamMaxLifetime
 			// still bounds how long the stream can stay unrevalidated, and
@@ -578,7 +578,7 @@ func (r *StreamRegistry) revalidateAll(ctx context.Context) {
 		// A recreated ServiceAccount is revoked without consulting Authorize.
 		if (review.identity.UID != "" && target.identity.UID != "" && review.identity.UID != target.identity.UID) ||
 			!r.authz.Authorize(target.resourceName, *review.identity) {
-			r.metrics.AuthFailure("unauthorized")
+			r.metrics.AuthFailure(AuthFailureUnauthorized)
 			target.session.cancel(ErrRevoked)
 		}
 	}

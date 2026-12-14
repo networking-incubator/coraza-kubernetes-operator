@@ -119,8 +119,8 @@ type ListenerConfig struct {
 	CAPath      string
 }
 
-// Listener binds one TLS listener and dispatches ALPN h2 connections to the
-// gRPC server and http/1.1 connections to the asset handler. The metrics TLS
+// Listener binds one TLS listener. ALPN h2 connections carry gRPC and the
+// asset route, http/1.1 connections the asset route only. The metrics TLS
 // configuration is untouched.
 type Listener struct {
 	config  ListenerConfig

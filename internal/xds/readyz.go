@@ -120,7 +120,7 @@ func (p *PublicationReadiness) Initialize(engines []*wafv1alpha1.Engine) {
 		p.pending[key] = "not reconstructed yet"
 	}
 	if stale > 0 {
-		p.Logger.Info("ignoring accepted configurations from a previous rendering schema", "count", stale)
+		p.Logger.Info("Ignoring accepted configurations from a previous rendering schema", "count", stale)
 	}
 	close(p.initDone)
 }

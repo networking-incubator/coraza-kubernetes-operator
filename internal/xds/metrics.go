@@ -221,7 +221,15 @@ func (m *Metrics) Ack() {
 	m.acks.Inc()
 }
 
-// Nack records a rejected response. reason must be a bounded value.
+// NACK reasons. The set is fixed so the label stays bounded.
+const (
+	// NackRejected is a NACK the server answers with a retry after a back-off.
+	NackRejected = "rejected"
+	// NackIgnored is a stale or repeated NACK the server does not act on.
+	NackIgnored = "ignored"
+)
+
+// Nack records a rejected response. reason must be one of the Nack constants.
 func (m *Metrics) Nack(reason string) {
 	if m == nil {
 		return
@@ -229,8 +237,16 @@ func (m *Metrics) Nack(reason string) {
 	m.nacks.WithLabelValues(reason).Inc()
 }
 
+// Authentication failure results. The set is fixed so the label stays bounded.
+const (
+	// AuthFailureUnauthorized is an identity not authorized for the resource.
+	AuthFailureUnauthorized = "unauthorized"
+	// AuthFailureError is a failed or rejected authentication.
+	AuthFailureError = "error"
+)
+
 // AuthFailure records an authentication or authorization failure. result must
-// be one of "unauthorized" or "error".
+// be one of the AuthFailure constants.
 func (m *Metrics) AuthFailure(result string) {
 	if m == nil {
 		return

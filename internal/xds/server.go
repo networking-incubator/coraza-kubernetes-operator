@@ -66,6 +66,12 @@ const (
 	authenticationShare = 4
 )
 
+// Statuses returned from several places, each with one code and message.
+var (
+	errAuthenticationFailed  = status.Error(codes.Unauthenticated, "authentication failed")
+	errAuthorizationNotReady = status.Error(codes.Unavailable, "authorization is not ready")
+)
+
 // parkedNode is the cache node a rejection is parked under. No snapshot is ever
 // published for it, so the cache never answers a request that names it.
 const parkedNode = "\x00parked"
@@ -257,8 +263,8 @@ func (s *Server) Register(registrar grpc.ServiceRegistrar) {
 func (s *Server) admit(r *http.Request, review func() (end func())) (*streamAdmission, error) {
 	token, err := bearerToken(r.Header.Values(authorizationHeader))
 	if err != nil {
-		s.Metrics.AuthFailure("error")
-		return nil, status.Error(codes.Unauthenticated, "authentication failed")
+		s.Metrics.AuthFailure(AuthFailureError)
+		return nil, errAuthenticationFailed
 	}
 	identity, err := s.authenticate(r, token, review)
 	if err != nil {
@@ -345,7 +351,7 @@ func (s *Server) reserve(id Identity) error {
 	share, namespacePods, granted := s.Authz.podShare(id)
 	if !granted {
 		s.Metrics.Refused(RefusalUnauthorized)
-		return status.Error(codes.Unavailable, "authorization is not ready")
+		return errAuthorizationNotReady
 	}
 	key := id.Key()
 	identityCap := min(s.Limits.MaxStreamsPerIdentity, podStreamCap*share+identityStreamSlack)
@@ -518,8 +524,8 @@ func (s *Server) onStreamOpen(ctx context.Context, streamID int64, _ string) err
 	// stream without an admission did not come through it.
 	admission, ok := ctx.Value(admissionKey{}).(*streamAdmission)
 	if !ok {
-		s.Metrics.AuthFailure("error")
-		return status.Error(codes.Unauthenticated, "authentication failed")
+		s.Metrics.AuthFailure(AuthFailureError)
+		return errAuthenticationFailed
 	}
 	// Bound how long a stream may stay idle before its first request so it
 	// cannot reserve an open-stream slot indefinitely.
@@ -538,7 +544,7 @@ func (s *Server) onStreamOpen(ctx context.Context, streamID int64, _ string) err
 func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discoveryv3.DiscoveryRequest) error {
 	raw, ok := s.streams.Load(streamID)
 	if !ok {
-		return status.Error(codes.Unauthenticated, "authentication failed")
+		return errAuthenticationFailed
 	}
 	entry := raw.(*serverStream)
 
@@ -550,11 +556,11 @@ func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discove
 
 	if req.GetErrorDetail() != nil {
 		if entry.ignoresRejection(req) {
-			s.Metrics.Nack("ignored")
+			s.Metrics.Nack(NackIgnored)
 			entry.keepWatch(req)
 			return nil
 		}
-		s.Metrics.Nack("rejected")
+		s.Metrics.Nack(NackRejected)
 		// A proxy that rejects a configuration because the remote module is not
 		// cached yet builds only bytes it has not received, and only when it
 		// subscribes again, so end the stream with a retryable status once the
@@ -614,8 +620,8 @@ func (s *Server) onStreamRequest(_ context.Context, streamID int64, req *discove
 	if subscribing {
 		engineKey, ok := s.Authz.EngineKey(name)
 		if !ok {
-			s.Metrics.AuthFailure("unauthorized")
-			return status.Error(codes.Unavailable, "authorization is not ready")
+			s.Metrics.AuthFailure(AuthFailureUnauthorized)
+			return errAuthorizationNotReady
 		}
 		req.Node.Id = s.watchNode(entry, engineKey, req.GetVersionInfo())
 		return nil
@@ -690,7 +696,7 @@ func truncateUTF8(s string, n int) string {
 // revocation in between is not missed.
 func (s *Server) authorizeStream(entry *serverStream, resourceName string) error {
 	if !s.authorized(entry, resourceName) {
-		return status.Error(codes.Unavailable, "authorization is not ready")
+		return errAuthorizationNotReady
 	}
 	if entry.session != nil && entry.resourceName == resourceName {
 		return nil
@@ -708,7 +714,7 @@ func (s *Server) authorizeStream(entry *serverStream, resourceName string) error
 	}
 	entry.resourceName = resourceName
 	if !s.authorized(entry, resourceName) {
-		return status.Error(codes.Unavailable, "authorization is not ready")
+		return errAuthorizationNotReady
 	}
 	return nil
 }
@@ -717,7 +723,7 @@ func (s *Server) authorized(entry *serverStream, resourceName string) bool {
 	if s.Authz.Authorize(resourceName, entry.identity) {
 		return true
 	}
-	s.Metrics.AuthFailure("unauthorized")
+	s.Metrics.AuthFailure(AuthFailureUnauthorized)
 	// The resource name is client-supplied and a peer can repeat the request
 	// at will, so the line stays at V(1) and leaves the name out.
 	s.Logger.V(1).Info("ECDS subscription not authorized yet", "identity", entry.identity.Key(), "uid", entry.identity.UID)
@@ -746,8 +752,8 @@ func (s *Server) authenticationFailure(err error) error {
 		s.Metrics.AuthThrottled()
 		return status.Error(codes.ResourceExhausted, "authentication rate limit exceeded")
 	}
-	s.Metrics.AuthFailure("error")
-	return status.Error(codes.Unauthenticated, "authentication failed")
+	s.Metrics.AuthFailure(AuthFailureError)
+	return errAuthenticationFailed
 }
 
 // pinRequestNode uses the client ID only to partition proxy retries, never to
@@ -787,7 +793,7 @@ func (s *Server) watchNode(entry *serverStream, engineKey, claim string) string 
 	entry.proxyKey = proxyCacheKey(engineKey, entry.identity, entry.proxyID)
 	lease, err := s.leaseFor(entry, claim)
 	if err != nil {
-		s.Logger.Error(err, "acquire snapshot", "engine", engineKey)
+		s.Logger.Error(err, "Acquire snapshot", "engine", engineKey)
 		return parkedNode
 	}
 	entry.lease = &lease
