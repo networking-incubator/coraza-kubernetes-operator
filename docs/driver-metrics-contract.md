@@ -327,19 +327,10 @@ A driver / observability PR MUST satisfy all of the following before merge:
 
 ## Scraping Configuration
 
-Scrape a platform-owned OpenTelemetry Collector that materializes `coraza_waf_*` from Istio ALS attributes. `plugin_load` remains unsupported via access logs.
+Scrape a platform-owned OpenTelemetry Collector that materializes `coraza_waf_*` from Istio ALS attributes. The full collector setup — deploying the OpenTelemetry Operator and collector, setting the operator's `observability.collectorAddress`, and enabling observability on an Engine — is described in [Monitoring WAF traffic](content/howto/monitoring-waf-traffic.md). `plugin_load` remains unsupported via access logs.
 
-Gateway pods also expose Envoy stats on `http-envoy-prom` (port **15090**; in-pod admin is often **15000**). The Helm chart ships an opt-in PodMonitor that keeps only `coraza_waf_.*` when those series appear on Envoy. Do not use EnvoyFilter `stats_tags` for tenancy labels.
+Gateway pods also expose Envoy stats on `http-envoy-prom` (port **15090**; in-pod admin is often **15000**), but the bundled `envoy-coraza` module does not emit `coraza_waf_*` series there, so scraping that port yields no contract metrics. Do not use EnvoyFilter `stats_tags` for tenancy labels.
 
-```yaml
-metrics:
-  podMonitor:
-    enabled: true
-    gatewaySelector:
-      gateway.networking.k8s.io/gateway-name: my-gateway
-```
-
-See `charts/coraza-kubernetes-operator/values.yaml` for PodMonitor knobs.
 Platform-owned Istio telemetry policy and ALS-to-metrics conversion stay outside
 the operator.
 
