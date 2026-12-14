@@ -103,6 +103,11 @@ func main() {
 		setupLog.Error(errors.New("missing required environment variable"), "POD_NAMESPACE must be set (typically via the downward API)")
 		os.Exit(1)
 	}
+	operatorServiceAccount := os.Getenv("POD_SERVICE_ACCOUNT_NAME")
+	if operatorServiceAccount == "" {
+		setupLog.Error(errors.New("missing required environment variable"), "POD_SERVICE_ACCOUNT_NAME must be set (typically via the downward API)")
+		os.Exit(1)
+	}
 
 	if err := cfg.validateStartup(podNamespace); err != nil {
 		setupLog.Error(err, "Invalid startup configuration")
@@ -171,6 +176,7 @@ func main() {
 	if err := controller.SetupControllers(mgr, controller.Deps{
 		IstioRevision:          cfg.istioRevision,
 		OperatorNamespace:      podNamespace,
+		OperatorServiceAccount: operatorServiceAccount,
 		ECDSConfig:             ecdsConfig,
 		AssetBaseURL:           assetBaseURL,
 		WAFLogCollectorAddress: cfg.wafLogCollectorAddress,

@@ -39,6 +39,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	yamlv3 "gopkg.in/yaml.v3"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,6 +49,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
@@ -123,6 +125,7 @@ func allRequiredDiscoveryResources() map[string][]string {
 func TestRequiredCRDsMatchWatchedCRDResources(t *testing.T) {
 	builtInGroups := map[string]struct{}{
 		"":                          {},
+		admissionv1.GroupName:       {},
 		"apps":                      {},
 		"authentication.k8s.io":     {},
 		"authorization.k8s.io":      {},
@@ -458,7 +461,8 @@ func TestWaitForRequiredCRDsThenStartManagerOnSameProbeAddr(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, controller.SetupControllers(mgr, controller.Deps{
-		OperatorNamespace: "default",
+		OperatorNamespace:      "default",
+		OperatorServiceAccount: "coraza-operator",
 		ECDSConfig: controller.ECDSConfig{
 			AdvertiseAddress: "coraza.default.svc.cluster.local:18080",
 			CAPEM:            []byte("test-ca"),
@@ -490,6 +494,11 @@ func TestWaitForRequiredCRDsThenStartManagerOnSameProbeAddr(t *testing.T) {
 	// Reconcile RuleSource -> RuleSet -> Gateway -> Engine end to end.
 	directClient, err := client.New(envCfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
+	policyKey := client.ObjectKey{Name: controller.CorazaEngineAdmissionPolicyName}
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		assert.NoError(collect, directClient.Get(t.Context(), policyKey, &admissionv1.ValidatingAdmissionPolicy{}))
+		assert.NoError(collect, directClient.Get(t.Context(), policyKey, &admissionv1.ValidatingAdmissionPolicyBinding{}))
+	}, 10*time.Second, 50*time.Millisecond, "admission policy and binding must exist before the first Engine is created")
 
 	gw := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "gateway.networking.k8s.io/v1",
@@ -535,6 +544,114 @@ func TestWaitForRequiredCRDsThenStartManagerOnSameProbeAddr(t *testing.T) {
 		cond := apimeta.FindStatusCondition(current.Status.Conditions, "Ready")
 		return cond != nil && cond.Status == metav1.ConditionTrue
 	}, 20*time.Second, 50*time.Millisecond, "EngineReconciler did not provision Engine after CRD wait")
+
+	t.Run("Engine admission", func(t *testing.T) {
+		testEngineAdmission(t, envCfg, directClient, eng)
+	})
+	t.Run("admission asset drift", func(t *testing.T) {
+		var policy admissionv1.ValidatingAdmissionPolicy
+		require.NoError(t, directClient.Get(t.Context(), policyKey, &policy))
+		policy.Spec.FailurePolicy = new(admissionv1.Ignore)
+		require.NoError(t, directClient.Update(t.Context(), &policy))
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			var current admissionv1.ValidatingAdmissionPolicy
+			if assert.NoError(collect, directClient.Get(t.Context(), policyKey, &current)) {
+				assert.Equal(collect, new(admissionv1.Fail), current.Spec.FailurePolicy)
+			}
+		}, 10*time.Second, 50*time.Millisecond)
+
+		var binding admissionv1.ValidatingAdmissionPolicyBinding
+		require.NoError(t, directClient.Get(t.Context(), policyKey, &binding))
+		binding.Spec.ValidationActions = []admissionv1.ValidationAction{admissionv1.Audit}
+		require.NoError(t, directClient.Update(t.Context(), &binding))
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			var current admissionv1.ValidatingAdmissionPolicyBinding
+			if assert.NoError(collect, directClient.Get(t.Context(), policyKey, &current)) {
+				assert.Equal(collect, []admissionv1.ValidationAction{admissionv1.Deny}, current.Spec.ValidationActions)
+			}
+		}, 10*time.Second, 50*time.Millisecond)
+
+		require.NoError(t, directClient.Delete(t.Context(), &binding))
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			var current admissionv1.ValidatingAdmissionPolicyBinding
+			if assert.NoError(collect, directClient.Get(t.Context(), policyKey, &current)) {
+				assert.NotEqual(collect, binding.UID, current.UID)
+				assert.Equal(collect, policyKey.Name, current.Spec.PolicyName)
+			}
+		}, 10*time.Second, 50*time.Millisecond)
+	})
+}
+
+func testEngineAdmission(t *testing.T, cfg *rest.Config, directClient client.Client, engine *wafv1alpha1.Engine) {
+	t.Helper()
+	const writerGroup = "engine-admission-test-writers"
+	const denial = "Engine writes are restricted to the Coraza operator service account and cluster admins"
+	ctx := t.Context()
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Namespace: engine.Namespace, Name: writerGroup},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{wafv1alpha1.GroupVersion.Group},
+			Resources: []string{"engines", "engines/status"},
+			Verbs:     []string{"create", "update", "delete"},
+		}},
+	}
+	require.NoError(t, directClient.Create(ctx, role))
+	require.NoError(t, directClient.Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: engine.Namespace, Name: writerGroup},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "Group", Name: writerGroup}},
+	}))
+
+	for _, identity := range []struct {
+		name     string
+		username string
+		group    string
+		allowed  bool
+	}{
+		{name: "tenant", username: "tenant"},
+		{name: "other namespace service account", username: "system:serviceaccount:other:coraza-operator"},
+		{name: "operator", username: "system:serviceaccount:default:coraza-operator", allowed: true},
+		{name: "cluster admins", username: "cluster-admin", group: "system:cluster-admins", allowed: true},
+		{name: "masters", username: "cluster-master", group: "system:masters", allowed: true},
+	} {
+		t.Run(identity.name, func(t *testing.T) {
+			userConfig := rest.CopyConfig(cfg)
+			userConfig.Impersonate = rest.ImpersonationConfig{UserName: identity.username, Groups: []string{writerGroup}}
+			if identity.group != "" {
+				userConfig.Impersonate.Groups = append(userConfig.Impersonate.Groups, identity.group)
+			}
+			userClient, err := client.New(userConfig, client.Options{Scheme: scheme})
+			require.NoError(t, err)
+			newEngine := &wafv1alpha1.Engine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: engine.Namespace, Name: "engine-admission-dry-run"},
+				Spec:       *engine.Spec.DeepCopy(),
+			}
+			require.EventuallyWithT(t, func(collect *assert.CollectT) {
+				err := userClient.Create(t.Context(), newEngine.DeepCopy(), client.DryRunAll)
+				if identity.allowed {
+					assert.NoError(collect, err)
+				} else {
+					assert.ErrorContains(collect, err, denial)
+				}
+			}, 10*time.Second, 50*time.Millisecond)
+
+			var current wafv1alpha1.Engine
+			require.NoError(t, directClient.Get(t.Context(), client.ObjectKeyFromObject(engine), &current))
+			updated := current.DeepCopy()
+			updated.Annotations = map[string]string{"engine-admission-test": "updated"}
+			for _, err := range []error{
+				userClient.Update(t.Context(), updated, client.DryRunAll),
+				userClient.Status().Update(t.Context(), current.DeepCopy(), client.DryRunAll),
+				userClient.Delete(t.Context(), &current, client.DryRunAll),
+			} {
+				if identity.allowed {
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorContains(t, err, denial)
+				}
+			}
+		})
+	}
 }
 
 func reserveLocalAddr(t *testing.T) string {
