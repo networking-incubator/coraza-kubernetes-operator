@@ -4,6 +4,8 @@ import (
 	cog "github.com/grafana/grafana-foundation-sdk/go/cog"
 	"github.com/grafana/grafana-foundation-sdk/go/common"
 	"github.com/grafana/grafana-foundation-sdk/go/dashboard"
+
+	"github.com/networking-incubator/coraza-kubernetes-operator/tools/grafana-dashboards/internal/prom"
 )
 
 const namespaceLabelValuesQuery = `label_values({__name__=~"coraza_(engines|rulesets|rulesources|ruledatas|` +
@@ -20,7 +22,7 @@ func allVariableCurrent() dashboard.VariableOption {
 func prometheusQueryVariable(name, label, definition string) *dashboard.QueryVariableBuilder {
 	return dashboard.NewQueryVariableBuilder(name).
 		Label(label).
-		Datasource(promDatasourceRef()).
+		Datasource(prom.Datasource()).
 		Definition(definition).
 		Query(prometheusVariableQuery(definition)).
 		Current(allVariableCurrent()).
@@ -37,13 +39,6 @@ func prometheusVariableQuery(query string) dashboard.StringOrMap {
 			"query": query,
 			"refId": "PrometheusVariableQueryEditor-VariableQuery",
 		},
-	}
-}
-
-func promDatasourceRef() common.DataSourceRef {
-	return common.DataSourceRef{
-		Type: cog.ToPtr("prometheus"),
-		Uid:  cog.ToPtr("${DS_PROMETHEUS}"),
 	}
 }
 

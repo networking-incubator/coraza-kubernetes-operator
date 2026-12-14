@@ -2,7 +2,6 @@ package panels
 
 import (
 	cog "github.com/grafana/grafana-foundation-sdk/go/cog"
-	"github.com/grafana/grafana-foundation-sdk/go/cog/variants"
 	"github.com/grafana/grafana-foundation-sdk/go/common"
 	"github.com/grafana/grafana-foundation-sdk/go/dashboard"
 	"github.com/grafana/grafana-foundation-sdk/go/timeseries"
@@ -77,7 +76,7 @@ func TimeseriesPanel(cfg TimeseriesPanelConfig) *timeseries.PanelBuilder {
 			Mode(common.TooltipDisplayModeMulti).
 			Sort(common.SortOrderDescending),
 		).
-		Targets(promQueries(cfg.Queries))
+		Targets(prom.Queries(cfg.Queries))
 	if cfg.LimitSeries != "" {
 		b = b.WithOverride(byRegexp(cfg.LimitSeries), []dashboard.DynamicConfigValue{
 			fixedColor("#8e8e8e"), // neutral grey in both themes
@@ -101,8 +100,4 @@ func byRegexp(regex string) dashboard.MatcherConfig {
 
 func fixedColor(color string) dashboard.DynamicConfigValue {
 	return dashboard.DynamicConfigValue{Id: "color", Value: map[string]any{"mode": "fixed", "fixedColor": color}}
-}
-
-func promQueries(specs []prom.QuerySpec) []cog.Builder[variants.Dataquery] {
-	return prom.Queries(specs)
 }
