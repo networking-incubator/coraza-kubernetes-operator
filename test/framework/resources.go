@@ -320,15 +320,17 @@ func BuildHTTPRoute(namespace, name, gatewayName, backendName string) *gatewayv1
 // -----------------------------------------------------------------------------
 
 // createDynamicResource creates an unstructured resource via the dynamic client
-// and registers a cleanup delete.
-func (s *Scenario) createDynamicResource(gvr schema.GroupVersionResource, kind string, namespace, name string, obj runtime.Object) {
+// and registers a cleanup delete. Cleanup targets the identity the server
+// returned from Create, so it matches even a generateName-assigned name.
+func (s *Scenario) createDynamicResource(gvr schema.GroupVersionResource, kind string, obj runtime.Object) {
 	s.T.Helper()
 	ctx := s.T.Context()
 	u := toUnstructured(obj)
-	_, err := s.F.DynamicClient.Resource(gvr).Namespace(namespace).Create(
+	created, err := s.F.DynamicClient.Resource(gvr).Namespace(u.GetNamespace()).Create(
 		ctx, u, metav1.CreateOptions{},
 	)
-	require.NoError(s.T, err, "create %s %s/%s", kind, namespace, name)
+	require.NoError(s.T, err, "create %s %s/%s", kind, u.GetNamespace(), u.GetName())
+	name, namespace := created.GetName(), created.GetNamespace()
 	s.T.Logf("Created %s: %s/%s", kind, namespace, name)
 	s.OnCleanup(func() {
 		if err := s.F.DynamicClient.Resource(gvr).Namespace(namespace).Delete(
@@ -343,7 +345,7 @@ func (s *Scenario) createDynamicResource(gvr schema.GroupVersionResource, kind s
 // registers cleanup.
 func (s *Scenario) CreateRuleSource(namespace, name, rules string) {
 	s.T.Helper()
-	s.createDynamicResource(RuleSourceGVR, "RuleSource", namespace, name, &wafv1alpha1.RuleSource{
+	s.createDynamicResource(RuleSourceGVR, "RuleSource", &wafv1alpha1.RuleSource{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: wafv1alpha1.GroupVersion.String(),
 			Kind:       "RuleSource",
@@ -361,7 +363,7 @@ func (s *Scenario) CreateRuleSource(namespace, name, rules string) {
 // CreateRuleData creates a RuleData with the given file map and registers cleanup.
 func (s *Scenario) CreateRuleData(namespace, name string, files map[string]string) {
 	s.T.Helper()
-	s.createDynamicResource(RuleDataGVR, "RuleData", namespace, name, &wafv1alpha1.RuleData{
+	s.createDynamicResource(RuleDataGVR, "RuleData", &wafv1alpha1.RuleData{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: wafv1alpha1.GroupVersion.String(),
 			Kind:       "RuleData",
