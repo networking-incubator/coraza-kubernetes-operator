@@ -59,6 +59,8 @@ const (
 	validToken   = "valid-token"
 	otherToken   = "other-token"
 	streamEngine = "checkout"
+	// streamEngineKey is the snapshot store's key of the fixture's Engine.
+	streamEngineKey = testNamespace + "/" + streamEngine
 )
 
 // serverStack is the xDS server with a fake TokenReview backend that accepts
@@ -202,13 +204,23 @@ func authzTokenReviewer(client *k8sfake.Clientset) *Authenticator {
 	return NewAuthenticator(client.AuthenticationV1().TokenReviews(), "", time.Minute, time.Hour, time.Second, 0)
 }
 
+// dial opens a stream that presents token, and sends nothing on it.
+func (f *streamFixture) dial(t *testing.T, token string) extensionv3.ExtensionConfigDiscoveryService_StreamExtensionConfigsClient {
+	t.Helper()
+	return f.dialContext(context.Background(), t, token)
+}
+
+// dialContext is dial with the stream bound to ctx.
+func (f *streamFixture) dialContext(ctx context.Context, t *testing.T, token string) extensionv3.ExtensionConfigDiscoveryService_StreamExtensionConfigsClient {
+	t.Helper()
+	stream, err := f.client.StreamExtensionConfigs(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token))
+	require.NoError(t, err, "StreamExtensionConfigs()")
+	return stream
+}
+
 func (f *streamFixture) open(t *testing.T, token string, names ...string) extensionv3.ExtensionConfigDiscoveryService_StreamExtensionConfigsClient {
 	t.Helper()
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+token)
-	stream, err := f.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatalf("StreamExtensionConfigs() error = %v", err)
-	}
+	stream := f.dial(t, token)
 	send(t, stream, &discoveryv3.DiscoveryRequest{Node: &corev3.Node{Id: f.proxyID}, ResourceNames: names})
 	return stream
 }
@@ -238,7 +250,7 @@ func (f *streamFixture) wire(version string, gen uint64) string {
 
 // node is the cache node of the Engine's tag snapshot of generation gen.
 func (f *streamFixture) node(gen uint64) string {
-	return tagNode(testNamespace+"/"+streamEngine, tag{epoch: f.store.epoch, gen: gen})
+	return tagNode(streamEngineKey, tag{epoch: f.store.epoch, gen: gen})
 }
 
 // vmID is the VM ID the Engine's snapshot carries under the tag of generation gen.
@@ -311,23 +323,24 @@ func recvCode(t *testing.T, stream extensionv3.ExtensionConfigDiscoveryService_S
 	return status.Code(err)
 }
 
+// requireCode fails the test unless the stream ends with the wanted status. The
+// codes are compared by name, so that a failure names them.
+func requireCode(t *testing.T, want codes.Code, stream extensionv3.ExtensionConfigDiscoveryService_StreamExtensionConfigsClient, msgAndArgs ...any) {
+	t.Helper()
+	require.Equal(t, want.String(), recvCode(t, stream).String(), msgAndArgs...)
+}
+
 func TestStreamServesOneResourceWithMonotonicNonce(t *testing.T) {
 	fixture := newStreamFixture(t)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
 
 	// The initial request carries a spoofed node.id; the server must pin the
 	// watch to the authorized Engine, not the client-supplied identity.
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
+	stream := fixture.dial(t, validToken)
+	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{
 		Node:          &corev3.Node{Id: "spoofed"},
 		ResourceNames: []string{fixture.resourceName},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	first := recv(t, stream)
 	if first.GetVersionInfo() != fixture.wire("v1", 0) {
 		t.Fatalf("version_info = %q, want %q", first.GetVersionInfo(), fixture.wire("v1", 0))
@@ -340,14 +353,12 @@ func TestStreamServesOneResourceWithMonotonicNonce(t *testing.T) {
 	}
 
 	// A client-supplied node.id must not repoint the cache watch on ACK.
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
+	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{
 		Node:          &corev3.Node{Id: "spoofed"},
 		ResourceNames: []string{fixture.resourceName},
 		VersionInfo:   first.GetVersionInfo(),
 		ResponseNonce: first.GetNonce(),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
 	second := recv(t, stream)
@@ -386,13 +397,7 @@ func TestStreamNackAfterAckUsesRejectedVersion(t *testing.T) {
 
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, stream)
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		VersionInfo:   first.GetVersionInfo(),
-		ResponseNonce: first.GetNonce(),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, stream.Send(ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce())))
 
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
 	second := recv(t, stream)
@@ -402,15 +407,10 @@ func TestStreamNackAfterAckUsesRejectedVersion(t *testing.T) {
 
 	// Envoy's NACK carries the previous ACCEPTED version, not the rejected one:
 	// the response nonce names the tag it rejected.
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		VersionInfo:   first.GetVersionInfo(),
-		ResponseNonce: second.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	require.Eventually(t, func() bool { return fixture.generation(testNamespace+"/"+streamEngine) == 1 }, time.Second, 5*time.Millisecond)
+	nack := rejectionRequest(fixture.resourceName, second.GetNonce())
+	nack.VersionInfo = first.GetVersionInfo()
+	require.NoError(t, stream.Send(nack))
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 1 }, time.Second, 5*time.Millisecond)
 }
 
 func TestStreamNackRepublishesUnderNewVersion(t *testing.T) {
@@ -422,15 +422,8 @@ func TestStreamNackRepublishesUnderNewVersion(t *testing.T) {
 		t.Helper()
 		// The proxy has accepted nothing yet, and a rejection carries the last
 		// accepted version, not the rejected one.
-		if err := stream.Send(&discoveryv3.DiscoveryRequest{
-			ResourceNames: []string{fixture.resourceName},
-			ResponseNonce: resp.GetNonce(),
-			ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, stream.Send(rejectionRequest(fixture.resourceName, resp.GetNonce())))
 	}
-	engine := testNamespace + "/" + streamEngine
 
 	// A cold proxy rejects the configuration because the remote module is not
 	// cached. Envoy never builds bytes it rejected, so the next generation gives
@@ -442,7 +435,7 @@ func TestStreamNackRepublishesUnderNewVersion(t *testing.T) {
 	}
 	nack(stream, first)
 	_ = recvCode(t, stream)
-	require.Eventually(t, func() bool { return fixture.generation(engine) == 1 }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 1 }, time.Second, 5*time.Millisecond)
 	stream = fixture.open(t, validToken, fixture.resourceName)
 	second := recv(t, stream)
 	if got := second.GetVersionInfo(); got != fixture.wire("v1", 1) {
@@ -453,9 +446,9 @@ func TestStreamNackRepublishesUnderNewVersion(t *testing.T) {
 	// content version never changes so the publication loop still coalesces.
 	nack(stream, second)
 	_ = recvCode(t, stream)
-	require.Eventually(t, func() bool { return fixture.generation(engine) == 2 }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 2 }, time.Second, 5*time.Millisecond)
 
-	snapshot, ok := fixture.store.Get(engine)
+	snapshot, ok := fixture.store.Get(streamEngineKey)
 	require.True(t, ok)
 	if snapshot.Version != "sha256:v1" {
 		t.Fatalf("accepted version = %q, want sha256:v1", snapshot.Version)
@@ -477,20 +470,10 @@ func TestStreamNackRetryIsScopedToRejectingProxy(t *testing.T) {
 	require.Equal(t, fixture.wire("v1", 0), accepted.GetVersionInfo())
 	require.Equal(t, fixture.vmID(0), responseVMID(t, accepted))
 
-	require.NoError(t, acking.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		VersionInfo:   accepted.GetVersionInfo(),
-		ResponseNonce: accepted.GetNonce(),
-	}))
-	require.NoError(t, rejecting.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		ResponseNonce: rejected.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}))
-	if code := recvCode(t, rejecting); code != codes.Unavailable {
-		t.Fatalf("rejecting stream code = %v, want Unavailable", code)
-	}
-	require.Eventually(t, func() bool { return fixture.generation(testNamespace+"/"+streamEngine) == 1 }, time.Second, 5*time.Millisecond)
+	require.NoError(t, acking.Send(ackRequest(fixture.resourceName, accepted.GetVersionInfo(), accepted.GetNonce())))
+	require.NoError(t, rejecting.Send(rejectionRequest(fixture.resourceName, rejected.GetNonce())))
+	requireCode(t, codes.Unavailable, rejecting, "rejecting stream code")
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 1 }, time.Second, 5*time.Millisecond)
 
 	// The accepted tag's snapshot is kept for the proxy that holds it.
 	baseVersion, baseBytes := servedAt(t, fixture.store, fixture.node(0))
@@ -513,11 +496,7 @@ func TestStreamNackRetryIsScopedToRejectingProxy(t *testing.T) {
 	require.Equal(t, 1, fixture.record("proxy-rejecting").attempts)
 	fixture.awaitAcknowledged(t, "proxy-acking")
 	require.Zero(t, fixture.record("proxy-acking").attempts)
-	require.NoError(t, retry.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		VersionInfo:   retried.GetVersionInfo(),
-		ResponseNonce: retried.GetNonce(),
-	}))
+	require.NoError(t, retry.Send(ackRequest(fixture.resourceName, retried.GetVersionInfo(), retried.GetNonce())))
 	retryUpdates := startRecv(retry)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
 	for gen, streamUpdates := range []<-chan recvResult{ackingUpdates, retryUpdates} {
@@ -538,20 +517,12 @@ func TestStreamNackRetryContinuesAfterManyRejections(t *testing.T) {
 	// being retried: giving up strands a fail-closed proxy.
 	fixture.seedRejections(t, fixture.proxyID, 100)
 
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		ResponseNonce: first.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, stream.Send(rejectionRequest(fixture.resourceName, first.GetNonce())))
 
 	// The retry continues: the stream is reset and the generation advances for
 	// the resubscribe.
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
-	require.Eventually(t, func() bool { return fixture.generation(testNamespace+"/"+streamEngine) == 1 }, time.Second, 5*time.Millisecond)
+	requireCode(t, codes.Unavailable, stream)
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 1 }, time.Second, 5*time.Millisecond)
 	require.Equal(t, 101, fixture.record(fixture.proxyID).attempts)
 }
 
@@ -568,29 +539,16 @@ func TestStreamAckEndsTheBackoff(t *testing.T) {
 	fixture.awaitWritten(t)
 	fixture.seedRejections(t, fixture.proxyID, 20)
 
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		VersionInfo:   first.GetVersionInfo(),
-		ResponseNonce: first.GetNonce(),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, stream.Send(ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce())))
 	require.Eventually(t, func() bool {
 		record := fixture.record(fixture.proxyID)
 		return record.acked && record.attempts == 0
 	}, time.Second, 5*time.Millisecond)
 
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		VersionInfo:   first.GetVersionInfo(), // accepted by the acknowledgement above
-		ResponseNonce: first.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
+	nack := rejectionRequest(fixture.resourceName, first.GetNonce())
+	nack.VersionInfo = first.GetVersionInfo() // accepted by the acknowledgement above
+	require.NoError(t, stream.Send(nack))
+	requireCode(t, codes.Unavailable, stream)
 	require.Equal(t, 1, fixture.record(fixture.proxyID).attempts)
 }
 
@@ -601,21 +559,11 @@ func TestStreamNackBeforeSubscriptionStillResubscribes(t *testing.T) {
 
 	// Envoy may replay the NACK as the first message of a reconnected stream,
 	// before it sends a subscription we recorded.
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
-		Node:          &corev3.Node{Id: "test-proxy"},
-		ResourceNames: []string{fixture.resourceName},
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
+	stream := fixture.dial(t, validToken)
+	nack := rejectionRequest(fixture.resourceName, "")
+	nack.Node = &corev3.Node{Id: "test-proxy"}
+	require.NoError(t, stream.Send(nack))
+	requireCode(t, codes.Unavailable, stream)
 }
 
 func TestStreamNackWithoutResourceNamesStillResubscribes(t *testing.T) {
@@ -626,20 +574,12 @@ func TestStreamNackWithoutResourceNamesStillResubscribes(t *testing.T) {
 	// Envoy may replay the NACK as the first message of a reconnected stream
 	// carrying no resource_names: the identity's single authorized resource
 	// identifies the rejected configuration.
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
+	stream := fixture.dial(t, validToken)
+	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{
 		Node:        &corev3.Node{Id: "test-proxy"},
 		ErrorDetail: status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
+	}))
+	requireCode(t, codes.Unavailable, stream)
 }
 
 func TestStreamRejectsWildcardAndMultipleResources(t *testing.T) {
@@ -647,23 +587,17 @@ func TestStreamRejectsWildcardAndMultipleResources(t *testing.T) {
 
 	t.Run("wildcard", func(t *testing.T) {
 		stream := fixture.open(t, validToken)
-		if code := recvCode(t, stream); code != codes.InvalidArgument {
-			t.Fatalf("code = %v, want InvalidArgument", code)
-		}
+		requireCode(t, codes.InvalidArgument, stream)
 	})
 
 	t.Run("multiple", func(t *testing.T) {
 		stream := fixture.open(t, validToken, fixture.resourceName, fixture.resourceName+"-other")
-		if code := recvCode(t, stream); code != codes.InvalidArgument {
-			t.Fatalf("code = %v, want InvalidArgument", code)
-		}
+		requireCode(t, codes.InvalidArgument, stream)
 	})
 
 	t.Run("unknown format", func(t *testing.T) {
 		stream := fixture.open(t, validToken, "not-a-coraza-resource")
-		if code := recvCode(t, stream); code != codes.InvalidArgument {
-			t.Fatalf("code = %v, want InvalidArgument", code)
-		}
+		requireCode(t, codes.InvalidArgument, stream)
 	})
 }
 
@@ -677,23 +611,17 @@ func TestStreamRequiresAuthenticationAndAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 		send(t, stream, &discoveryv3.DiscoveryRequest{ResourceNames: []string{fixture.resourceName}})
-		if code := recvCode(t, stream); code != codes.Unauthenticated {
-			t.Fatalf("code = %v, want Unauthenticated", code)
-		}
+		requireCode(t, codes.Unauthenticated, stream)
 	})
 
 	t.Run("invalid token", func(t *testing.T) {
 		stream := fixture.open(t, otherToken, fixture.resourceName)
-		if code := recvCode(t, stream); code != codes.Unauthenticated {
-			t.Fatalf("code = %v, want Unauthenticated", code)
-		}
+		requireCode(t, codes.Unauthenticated, stream)
 	})
 
 	t.Run("unknown and unauthorized look the same", func(t *testing.T) {
 		unknown := fixture.open(t, validToken, ResourceName(testNamespace, "other", types.UID("other-uid")))
-		if code := recvCode(t, unknown); code != codes.Unavailable {
-			t.Fatalf("unknown resource code = %v, want Unavailable", code)
-		}
+		requireCode(t, codes.Unavailable, unknown, "unknown resource code")
 	})
 }
 
@@ -701,21 +629,13 @@ func TestStreamIgnoresNodeIdentity(t *testing.T) {
 	fixture := newStreamFixture(t)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
 
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stream := fixture.dial(t, validToken)
 	// A spoofed node.id must not grant access to another Engine.
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
+	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{
 		Node:          &corev3.Node{Id: "gateway-pod"},
 		ResourceNames: []string{ResourceName(testNamespace, "other", types.UID("other-uid"))},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
+	}))
+	requireCode(t, codes.Unavailable, stream)
 }
 
 func TestFirstAckCannotWatchAnotherEngine(t *testing.T) {
@@ -723,20 +643,14 @@ func TestFirstAckCannotWatchAnotherEngine(t *testing.T) {
 	victim := fixture.snapshotFor(t, "victim-ns", "victim-engine", types.UID("victim-uid"), "victim-v1")
 	require.NoError(t, fixture.store.Replace(victim))
 
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stream := fixture.dial(t, validToken)
 	// No subscription exists, so a name-less first-message ACK is refused and
 	// cannot create a watch on the client-supplied Engine key.
 	send(t, stream, &discoveryv3.DiscoveryRequest{
 		Node:          &corev3.Node{Id: "victim-ns/victim-engine"},
 		ResponseNonce: "spoofed-nonce",
 	})
-	if code := recvCode(t, stream); code != codes.InvalidArgument {
-		t.Fatalf("code = %v, want InvalidArgument", code)
-	}
+	requireCode(t, codes.InvalidArgument, stream)
 	require.Zero(t, fixture.watches(tagNode("victim-ns/victim-engine", tag{epoch: fixture.store.epoch})))
 }
 
@@ -746,23 +660,15 @@ func TestFirstNackCannotBumpAnotherEngine(t *testing.T) {
 	victim := fixture.snapshotFor(t, "victim-ns", "victim-engine", types.UID("victim-uid"), "victim-v1")
 	require.NoError(t, fixture.store.Replace(victim))
 
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&discoveryv3.DiscoveryRequest{
+	stream := fixture.dial(t, validToken)
+	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{
 		Node:          &corev3.Node{Id: "victim-ns/victim-engine"},
 		ResourceNames: []string{victim.ResourceName},
 		VersionInfo:   victim.Version,
 		ResponseNonce: "spoofed-nonce",
 		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
+	}))
+	requireCode(t, codes.Unavailable, stream)
 	fixture.server.deliveries.mu.Lock()
 	records := fixture.server.deliveries.order.Len()
 	fixture.server.deliveries.mu.Unlock()
@@ -799,7 +705,7 @@ func TestNackDelayGrowsAndIsCapped(t *testing.T) {
 // record returns a copy of the delivery record of the proxy with node ID
 // proxyID, or nil.
 func (f *streamFixture) record(proxyID string) *delivery {
-	key := proxyCacheKey(testNamespace+"/"+streamEngine, f.identity, proxyID)
+	key := proxyCacheKey(streamEngineKey, f.identity, proxyID)
 	f.server.deliveries.mu.Lock()
 	defer f.server.deliveries.mu.Unlock()
 	element, ok := f.server.deliveries.byKey[key]
@@ -822,7 +728,7 @@ func (f *streamFixture) awaitAcknowledged(t *testing.T, proxyID string) {
 func (f *streamFixture) seedRejections(t *testing.T, proxyID string, n int) {
 	t.Helper()
 	require.NotNil(t, f.record(proxyID), "a rejection only counts for a proxy that was sent a configuration")
-	key := proxyCacheKey(testNamespace+"/"+streamEngine, f.identity, proxyID)
+	key := proxyCacheKey(streamEngineKey, f.identity, proxyID)
 	for range n {
 		f.server.deliveries.rejected(key, delivered{})
 	}
@@ -842,17 +748,9 @@ func TestRejectionBackoffIsPerProxy(t *testing.T) {
 	streamB := fixture.openAs(t, "proxy-b", fixture.resourceName)
 	second := recv(t, streamB)
 	fixture.awaitWritten(t)
-	if err := streamB.Send(&discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		ResponseNonce: second.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, streamB); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
-	require.Eventually(t, func() bool { return fixture.generation(testNamespace+"/"+streamEngine) == 1 }, time.Second, 5*time.Millisecond)
+	require.NoError(t, streamB.Send(rejectionRequest(fixture.resourceName, second.GetNonce())))
+	requireCode(t, codes.Unavailable, streamB)
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 1 }, time.Second, 5*time.Millisecond)
 	require.Equal(t, 1, fixture.record("proxy-b").attempts)
 	require.Equal(t, 100, fixture.record("proxy-a").attempts)
 }
@@ -880,9 +778,7 @@ func TestStreamRevokedWhenAuthorizationIsRemoved(t *testing.T) {
 	fixture.awaitWritten(t)
 
 	fixture.authz.RevokeAndNotify(fixture.resourceName)
-	if code := recvCode(t, stream); code != codes.PermissionDenied {
-		t.Fatalf("code = %v, want PermissionDenied", code)
-	}
+	requireCode(t, codes.PermissionDenied, stream)
 }
 
 func TestStreamUnavailableWhenServerShutsDown(t *testing.T) {
@@ -894,9 +790,7 @@ func TestStreamUnavailableWhenServerShutsDown(t *testing.T) {
 	fixture.awaitWritten(t)
 
 	fixture.streams.CloseAll()
-	if code := recvCode(t, stream); code != codes.Unavailable {
-		t.Fatalf("code = %v, want Unavailable", code)
-	}
+	requireCode(t, codes.Unavailable, stream)
 }
 
 func TestStreamUnauthenticatedWhenRevalidationFails(t *testing.T) {
@@ -911,9 +805,7 @@ func TestStreamUnauthenticatedWhenRevalidationFails(t *testing.T) {
 	for range revalidationRejectionsToClose {
 		fixture.streams.revalidateAll(context.Background())
 	}
-	if code := recvCode(t, stream); code != codes.Unauthenticated {
-		t.Fatalf("code = %v, want Unauthenticated", code)
-	}
+	requireCode(t, codes.Unauthenticated, stream)
 }
 
 // TestStreamAuthenticationDeadlineDoesNotCutSlowTokenReview pins the deadline
@@ -938,9 +830,7 @@ func TestStreamIdleDeadlineStillCancels(t *testing.T) {
 	fixture := newStreamFixture(t)
 	fixture.server.authDeadline = 20 * time.Millisecond
 
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	stream, err := fixture.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
+	stream := fixture.dial(t, validToken)
 	if _, err := stream.Recv(); err == nil {
 		t.Fatal("idle stream was not cancelled")
 	}
@@ -963,14 +853,8 @@ func TestStreamRejectsIdleStreamBeyondLimit(t *testing.T) {
 
 	// A second stream that never sends a request must still hit the cap at
 	// open time, before authentication could ever run.
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+validToken)
-	idle, err := fixture.client.StreamExtensionConfigs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code := recvCode(t, idle); code != codes.ResourceExhausted {
-		t.Fatalf("code = %v, want ResourceExhausted", code)
-	}
+	idle := fixture.dial(t, validToken)
+	requireCode(t, codes.ResourceExhausted, idle)
 	if got := testutil.ToFloat64(fixture.metrics.streamLimitRejections); got != 1 {
 		t.Fatalf("stream limit rejections = %v, want 1", got)
 	}
@@ -990,9 +874,7 @@ func TestStreamRejectsPerIdentityBeyondLimit(t *testing.T) {
 	// The open-stream cap allows the second stream, but the per-identity cap
 	// rejects it when it registers.
 	second := fixture.open(t, validToken, fixture.resourceName)
-	if code := recvCode(t, second); code != codes.ResourceExhausted {
-		t.Fatalf("code = %v, want ResourceExhausted", code)
-	}
+	requireCode(t, codes.ResourceExhausted, second)
 	if got := testutil.ToFloat64(fixture.metrics.streamLimitRejections); got != 1 {
 		t.Fatalf("stream limit rejections = %v, want 1", got)
 	}
@@ -1004,9 +886,7 @@ func TestAuthSuccessIsNotCountedAsFailure(t *testing.T) {
 
 	// A rejected token is a failure; a successful authentication is not.
 	invalid := fixture.open(t, otherToken, fixture.resourceName)
-	if code := recvCode(t, invalid); code != codes.Unauthenticated {
-		t.Fatalf("invalid token code = %v, want Unauthenticated", code)
-	}
+	requireCode(t, codes.Unauthenticated, invalid, "invalid token code")
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	_ = recv(t, stream)
 
@@ -1035,9 +915,7 @@ func TestAuthFailureStormIsRateLimited(t *testing.T) {
 		if i >= limits.AuthFailureBurst {
 			want = codes.ResourceExhausted
 		}
-		if code := recvCode(t, stream); code != want {
-			t.Fatalf("attempt %d code = %v, want %v", i+1, code, want)
-		}
+		requireCode(t, want, stream, "attempt %d code", i+1)
 	}
 
 	if got := len(fixture.fakeClient.Actions()); got != limits.AuthFailureBurst {
@@ -1285,11 +1163,7 @@ func TestStreamParksRejections(t *testing.T) {
 	first := recv(t, stream)
 	const rejections = 100
 	for range rejections {
-		send(t, stream, &discoveryv3.DiscoveryRequest{
-			ResourceNames: []string{fixture.resourceName},
-			ResponseNonce: first.GetNonce(),
-			ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-		})
+		send(t, stream, rejectionRequest(fixture.resourceName, first.GetNonce()))
 	}
 	// The first rejection is handled, and the others repeat it.
 	fixture.awaitRejections(t, 1, rejections-1)
@@ -1318,11 +1192,7 @@ func TestStreamRejectionWakesOnNewContent(t *testing.T) {
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, stream)
 	fixture.awaitWritten(t)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		ResponseNonce: first.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	})
+	send(t, stream, rejectionRequest(fixture.resourceName, first.GetNonce()))
 	require.Eventually(t, fixture.retryPending, 5*time.Second, 5*time.Millisecond)
 
 	results := startRecv(stream)
@@ -1347,7 +1217,7 @@ func TestStreamRejectionWakesOnNewContent(t *testing.T) {
 func TestStreamServesTheTagAProxyReports(t *testing.T) {
 	fixture := newStreamFixture(t)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
-	require.True(t, fixture.store.Advance(testNamespace+"/"+streamEngine, tag{epoch: fixture.store.epoch}))
+	require.True(t, fixture.store.Advance(streamEngineKey, tag{epoch: fixture.store.epoch}))
 	elsewhere := wireVersion("sha256:v1", tag{epoch: otherProcessEpoch, gen: 6})
 	tests := []struct {
 		name    string
@@ -1382,7 +1252,7 @@ func TestStreamCloseReleasesItsTagSnapshot(t *testing.T) {
 	})
 	_, err := recvNext()
 	require.NoError(t, err)
-	node := heldTag{tag: elsewhere, render: fixture.renders()}.node(testNamespace + "/" + streamEngine)
+	node := heldTag{tag: elsewhere, render: fixture.renders()}.node(streamEngineKey)
 	_, err = fixture.store.cache.GetSnapshot(node)
 	require.NoError(t, err)
 
@@ -1397,23 +1267,21 @@ func TestStreamCloseReleasesItsTagSnapshot(t *testing.T) {
 func (f *streamFixture) renders() uint64 {
 	f.store.mu.RLock()
 	defer f.store.mu.RUnlock()
-	return f.store.engines[testNamespace+"/"+streamEngine].renders
+	return f.store.engines[streamEngineKey].renders
 }
 
 // heldTags is how many tag snapshots the fixture's Engine holds.
 func (f *streamFixture) heldTags() int {
 	f.store.mu.RLock()
 	defer f.store.mu.RUnlock()
-	return len(f.store.engines[testNamespace+"/"+streamEngine].tags)
+	return len(f.store.engines[streamEngineKey].tags)
 }
 
 // openClaiming opens a stream of the proxy with node ID proxyID whose first
 // request reports version as the one the proxy last accepted.
 func (f *streamFixture) openClaiming(t *testing.T, proxyID, version string) extensionv3.ExtensionConfigDiscoveryService_StreamExtensionConfigsClient {
 	t.Helper()
-	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+validToken)
-	stream, err := f.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
+	stream := f.dialContext(t.Context(), t, validToken)
 	send(t, stream, &discoveryv3.DiscoveryRequest{
 		Node: &corev3.Node{Id: proxyID}, ResourceNames: []string{f.resourceName}, VersionInfo: version,
 	})
@@ -1436,9 +1304,7 @@ func TestStreamNeverResendsAnUnacknowledgedTag(t *testing.T) {
 	accepting := fixture.openClaiming(t, "accepting", "")
 	accepted := recv(t, accepting)
 	require.Equal(t, fixture.wire("v1", 2), accepted.GetVersionInfo(), "a proxy that was sent nothing is sent the current tag")
-	send(t, accepting, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: accepted.GetVersionInfo(), ResponseNonce: accepted.GetNonce(),
-	})
+	send(t, accepting, ackRequest(fixture.resourceName, accepted.GetVersionInfo(), accepted.GetNonce()))
 	fixture.awaitAcknowledged(t, "accepting")
 	again := fixture.openClaiming(t, "accepting", accepted.GetVersionInfo())
 	require.Equal(t, fixture.wire("v1", 2), recv(t, again).GetVersionInfo())
@@ -1454,14 +1320,11 @@ func TestStreamReplayedRejectionNamesTheTagItWasSent(t *testing.T) {
 	require.Equal(t, fixture.wire("v1", 0), recv(t, first).GetVersionInfo())
 	fixture.awaitWritten(t)
 
-	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+validToken)
-	replay, err := fixture.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
-	send(t, replay, &discoveryv3.DiscoveryRequest{
-		Node: &corev3.Node{Id: "proxy"}, ResourceNames: []string{fixture.resourceName},
-		ErrorDetail: status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	})
-	require.Eventually(t, func() bool { return fixture.generation(testNamespace+"/"+streamEngine) == 1 }, 5*time.Second, 5*time.Millisecond)
+	replay := fixture.dialContext(t.Context(), t, validToken)
+	nack := rejectionRequest(fixture.resourceName, "")
+	nack.Node = &corev3.Node{Id: "proxy"}
+	send(t, replay, nack)
+	require.Eventually(t, func() bool { return fixture.generation(streamEngineKey) == 1 }, 5*time.Second, 5*time.Millisecond)
 	require.Equal(t, 1, fixture.record("proxy").attempts)
 }
 
@@ -1477,11 +1340,7 @@ func TestStreamRejectionOfOldContentIsRetriedAtOnce(t *testing.T) {
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
 
 	results := startRecv(stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName},
-		ResponseNonce: first.GetNonce(),
-		ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	})
+	send(t, stream, rejectionRequest(fixture.resourceName, first.GetNonce()))
 	select {
 	case result := <-results:
 		require.Equal(t, codes.Unavailable, status.Code(result.err))
@@ -1500,9 +1359,7 @@ func TestStreamIgnoresARejectionOfAnEarlierResponse(t *testing.T) {
 	require.NoError(t, fixture.store.Replace(fixture.snapshotWithContent(t, "v1")))
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 	fixture.awaitAcknowledged(t, fixture.proxyID)
 	require.NoError(t, fixture.store.Replace(fixture.snapshotWithContent(t, "v2")))
 	second := recv(t, stream)
@@ -1512,18 +1369,26 @@ func TestStreamIgnoresARejectionOfAnEarlierResponse(t *testing.T) {
 	// Requests are handled in order: once the acknowledgement of the second has
 	// been, the rejection has.
 	send(t, stream, rejectionRequest(fixture.resourceName, first.GetNonce()))
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: second.GetVersionInfo(), ResponseNonce: second.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, second.GetVersionInfo(), second.GetNonce()))
 	fixture.awaitAcknowledged(t, fixture.proxyID)
 	fixture.awaitRejections(t, 0, 1)
 	require.False(t, fixture.retryPending(), "the stream is not reset for a rejection it has moved past")
 	require.Zero(t, fixture.record(fixture.proxyID).attempts, "the back-off is not lengthened by it")
-	require.Zero(t, fixture.generation(testNamespace+"/"+streamEngine), "no tag is retired for it")
+	require.Zero(t, fixture.generation(streamEngineKey), "no tag is retired for it")
 
 	// The stream still receives new content.
 	require.NoError(t, fixture.store.Replace(fixture.snapshotWithContent(t, "v3")))
 	require.Equal(t, fixture.wire("v3", 0), recv(t, stream).GetVersionInfo())
+}
+
+// ackRequest is a proxy's acknowledgement of the response with nonce, which
+// carried version.
+func ackRequest(resourceName, version, nonce string) *discoveryv3.DiscoveryRequest {
+	return &discoveryv3.DiscoveryRequest{
+		ResourceNames: []string{resourceName},
+		VersionInfo:   version,
+		ResponseNonce: nonce,
+	}
 }
 
 // rejectionRequest is a proxy's rejection of the response with nonce.
@@ -1568,12 +1433,10 @@ func TestStreamIgnoresARepeatedRejection(t *testing.T) {
 	require.Len(t, logs.with("resubscribing proxy"), 1, "one rejection is logged")
 	require.Contains(t, logs.with("resubscribing proxy")[0], `"proxy"="`+fixture.proxyID+`"`)
 	require.Equal(t, 1, fixture.record(fixture.proxyID).attempts, "counted")
-	require.Equal(t, uint64(1), fixture.generation(testNamespace+"/"+streamEngine), "and retired")
+	require.Equal(t, uint64(1), fixture.generation(streamEngineKey), "and retired")
 	require.True(t, fixture.retryPending())
 
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 	fixture.awaitAcknowledged(t, fixture.proxyID)
 	require.Len(t, logs.with("accepted by proxy"), 1)
 	require.Contains(t, logs.with("accepted by proxy")[0], `"proxy"="`+fixture.proxyID+`"`)
@@ -1589,8 +1452,7 @@ func TestStreamIgnoresRejectionsWithOtherNoncesBeforeAnyResponse(t *testing.T) {
 	fixture.server.Logger = logs.logger()
 	fixture.server.RetryDelay = time.Hour
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
-	stream, err := fixture.client.StreamExtensionConfigs(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+validToken))
-	require.NoError(t, err)
+	stream := fixture.dialContext(t.Context(), t, validToken)
 
 	// The first nonce go-control-plane gives a stream is "1".
 	const rejections = 20000
@@ -1660,20 +1522,17 @@ func TestStreamReplayedRejectionOfOldContentIsRetriedAtOnce(t *testing.T) {
 	fixture.awaitWritten(t)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v2")))
 
-	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+validToken)
-	replay, err := fixture.client.StreamExtensionConfigs(ctx)
-	require.NoError(t, err)
-	send(t, replay, &discoveryv3.DiscoveryRequest{
-		Node: &corev3.Node{Id: "proxy"}, ResourceNames: []string{fixture.resourceName},
-		ErrorDetail: status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-	})
+	replay := fixture.dialContext(t.Context(), t, validToken)
+	nack := rejectionRequest(fixture.resourceName, "")
+	nack.Node = &corev3.Node{Id: "proxy"}
+	send(t, replay, nack)
 	select {
 	case result := <-startRecv(replay):
 		require.Equal(t, codes.Unavailable, status.Code(result.err))
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream was not reset although the Engine has new content")
 	}
-	require.Zero(t, fixture.generation(testNamespace+"/"+streamEngine), "bytes of content the Engine has left are not retired")
+	require.Zero(t, fixture.generation(streamEngineKey), "bytes of content the Engine has left are not retired")
 }
 
 // A stale rejection after an acknowledgement is ignored without parking the stream:
@@ -1686,9 +1545,7 @@ func TestStreamKeepsItsWatchForAStaleRejectionAfterAnAcknowledgement(t *testing.
 	require.NoError(t, fixture.store.Replace(fixture.snapshotWithContent(t, "v1")))
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 	fixture.awaitAcknowledged(t, fixture.proxyID)
 
 	send(t, stream, rejectionRequest(fixture.resourceName, "an earlier response"))
@@ -1709,11 +1566,10 @@ func TestStreamKeepsItsWatchForAStaleRejectionAfterAnAcknowledgement(t *testing.
 func TestLeaseForDoesNotServeATagTheEngineWasAdvancedPastMeanwhile(t *testing.T) {
 	fixture := newStreamFixture(t)
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
-	engineKey := testNamespace + "/" + streamEngine
 	rejected := tag{epoch: fixture.store.epoch}
-	entry := &serverStream{engineKey: engineKey, proxyKey: "rejecting-proxy"}
+	entry := &serverStream{engineKey: streamEngineKey, proxyKey: "rejecting-proxy"}
 	records := fixture.server.deliveries
-	records.sent(entry.proxyKey, engineKey, "sha256:v1", rejected)
+	records.sent(entry.proxyKey, streamEngineKey, "sha256:v1", rejected)
 
 	// leaseFor leases and then reads the records, which the test holds.
 	records.mu.Lock()
@@ -1728,7 +1584,7 @@ func TestLeaseForDoesNotServeATagTheEngineWasAdvancedPastMeanwhile(t *testing.T)
 	// Another proxy's response drops the record, and the Engine moves on.
 	records.order.Remove(records.byKey[entry.proxyKey])
 	delete(records.byKey, entry.proxyKey)
-	require.True(t, fixture.store.Advance(engineKey, rejected))
+	require.True(t, fixture.store.Advance(streamEngineKey, rejected))
 	records.mu.Unlock()
 
 	select {
@@ -1746,11 +1602,10 @@ func TestLeaseForDoesNotServeATagTheEngineWasAdvancedPastMeanwhile(t *testing.T)
 // fetch needs.
 func TestWakeRejectedSparesAStreamThatRejectedTheContentPublished(t *testing.T) {
 	fixture := newStreamFixture(t)
-	engineKey := testNamespace + "/" + streamEngine
 	require.NoError(t, fixture.store.Replace(fixture.snapshotWithContent(t, "v2")))
 	woken := make(chan string, 2)
 	wait := func(id int64, version string) {
-		entry := &serverStream{streamID: id, retryEngine: engineKey, retryVersion: version}
+		entry := &serverStream{streamID: id, retryEngine: streamEngineKey, retryVersion: version}
 		entry.retryTimer = time.AfterFunc(time.Hour, func() { woken <- version })
 		t.Cleanup(func() { entry.retryTimer.Stop() })
 		fixture.server.streams.Store(id, entry)
@@ -1758,7 +1613,7 @@ func TestWakeRejectedSparesAStreamThatRejectedTheContentPublished(t *testing.T) 
 	wait(1, "sha256:v1")
 	wait(2, "sha256:v2")
 
-	fixture.server.wakeRejected(engineKey)
+	fixture.server.wakeRejected(streamEngineKey)
 	select {
 	case version := <-woken:
 		require.Equal(t, "sha256:v1", version, "the stream that rejected the earlier content is woken")
@@ -1779,7 +1634,6 @@ func TestWakeRejectedSparesAStreamThatRejectedTheContentPublished(t *testing.T) 
 func TestResubscribeRejectedSeesContentPublishedWhileItSchedules(t *testing.T) {
 	fixture := newStreamFixture(t)
 	fixture.server.RetryDelay = time.Hour
-	engineKey := testNamespace + "/" + streamEngine
 	current := "v0"
 	require.NoError(t, fixture.store.Replace(fixture.snapshotWithContent(t, current)))
 	for i := range 300 {
@@ -1787,7 +1641,7 @@ func TestResubscribeRejectedSeesContentPublishedWhileItSchedules(t *testing.T) {
 		session := fixture.streams.Register(t.Context(), fixture.resourceName, fixture.identity, validToken)
 		entry := &serverStream{streamID: int64(i), session: session, identity: fixture.identity, proxyID: proxyID}
 		fixture.server.streams.Store(entry.streamID, entry)
-		fixture.server.deliveries.sent(proxyCacheKey(engineKey, fixture.identity, proxyID), engineKey, "sha256:"+current, tag{epoch: fixture.store.epoch})
+		fixture.server.deliveries.sent(proxyCacheKey(streamEngineKey, fixture.identity, proxyID), streamEngineKey, "sha256:"+current, tag{epoch: fixture.store.epoch})
 
 		next := fmt.Sprintf("v%d", i+1)
 		snapshot := fixture.snapshotWithContent(t, next)
@@ -1817,17 +1671,14 @@ func TestStreamRejectionsUnderNewNodeIDsEvictNoRecords(t *testing.T) {
 	fixture := newStreamFixtureWithLimits(t, limits)
 	fixture.server.RetryDelay = time.Hour
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
-	engineKey := testNamespace + "/" + streamEngine
 	held := tag{epoch: fixture.store.epoch}
-	fixture.server.deliveries.sent("victim", engineKey, "sha256:v1", held)
+	fixture.server.deliveries.sent("victim", streamEngineKey, "sha256:v1", held)
 
 	nacks := fixture.metrics.nacks.WithLabelValues("rejected")
 	for i := range recordsPerStream*limits.MaxStreams + 1 {
-		cancel, _ := fixture.openRequest(t, &discoveryv3.DiscoveryRequest{
-			Node:          &corev3.Node{Id: fmt.Sprintf("churn-%d", i)},
-			ResourceNames: []string{fixture.resourceName},
-			ErrorDetail:   status.New(codes.InvalidArgument, "rejected by Envoy").Proto(),
-		})
+		nack := rejectionRequest(fixture.resourceName, "")
+		nack.Node = &corev3.Node{Id: fmt.Sprintf("churn-%d", i)}
+		cancel, _ := fixture.openRequest(t, nack)
 		require.Eventually(t, func() bool { return testutil.ToFloat64(nacks) == float64(i+1) }, 5*time.Second, time.Millisecond)
 		cancel()
 	}
@@ -1837,7 +1688,7 @@ func TestStreamRejectionsUnderNewNodeIDsEvictNoRecords(t *testing.T) {
 	records := fixture.server.deliveries.order.Len()
 	fixture.server.deliveries.mu.Unlock()
 	require.Equal(t, 1, records, "the rejections wrote no record")
-	require.Zero(t, fixture.generation(engineKey), "no record was dropped, so the Engine did not move on")
+	require.Zero(t, fixture.generation(streamEngineKey), "no record was dropped, so the Engine did not move on")
 	require.Zero(t, testutil.ToFloat64(fixture.metrics.refusals.WithLabelValues(RefusalResponseBudget)))
 }
 

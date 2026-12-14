@@ -47,6 +47,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
@@ -76,23 +77,34 @@ func newListenerFixtureWithLimits(t *testing.T, limits Limits) *listenerFixture 
 	dir := t.TempDir()
 	ca, caKey, caPEM := newTestCA(t)
 	_, certPEM, keyPEM := issueTestLeaf(t, ca, caKey, 1)
-	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), caPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCertFile(t, dir, "ca.crt", caPEM)
+	writeServingCert(t, dir, certPEM, keyPEM)
 
-	return newListenerFixtureWithConfig(t, ListenerConfig{
+	return newListenerFixtureWithConfig(t, certDirConfig(dir), limits)
+}
+
+// certDirConfig is a loopback listener that reads its certificates from dir.
+func certDirConfig(dir string) ListenerConfig {
+	return ListenerConfig{
 		BindAddress: "127.0.0.1:0",
 		CertDir:     dir,
 		CertName:    "tls.crt",
 		KeyName:     "tls.key",
 		CAPath:      filepath.Join(dir, "ca.crt"),
-	}, limits)
+	}
+}
+
+// writeCertFile writes one file of a certificate directory.
+func writeCertFile(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
+}
+
+// writeServingCert writes the serving certificate and its key into dir.
+func writeServingCert(t *testing.T, dir string, certPEM, keyPEM []byte) {
+	t.Helper()
+	writeCertFile(t, dir, "tls.crt", certPEM)
+	writeCertFile(t, dir, "tls.key", keyPEM)
 }
 
 func newListenerFixtureWithConfig(t *testing.T, config ListenerConfig, limits Limits) *listenerFixture {
@@ -353,37 +365,20 @@ func issueTestLeaf(t *testing.T, ca *x509.Certificate, caKey ed25519.PrivateKey,
 func TestListenerMissingCertificatesStayUpAndRecover(t *testing.T) {
 	dir := t.TempDir()
 	ca, caKey, caPEM := newTestCA(t)
-	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), caPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCertFile(t, dir, "ca.crt", caPEM)
 
-	fixture := newListenerFixtureWithConfig(t, ListenerConfig{
-		BindAddress: "127.0.0.1:0",
-		CertDir:     dir,
-		CertName:    "tls.crt",
-		KeyName:     "tls.key",
-		CAPath:      filepath.Join(dir, "ca.crt"),
-	}, DefaultLimits())
+	fixture := newListenerFixtureWithConfig(t, certDirConfig(dir), DefaultLimits())
 
 	if err := fixture.listener.Ready(); err == nil {
 		t.Fatal("Ready() must fail while the serving certificate is missing")
 	}
 
 	leaf, certPEM, keyPEM := issueTestLeaf(t, ca, caKey, 2)
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeServingCert(t, dir, certPEM, keyPEM)
 
-	deadline := time.Now().Add(15 * time.Second)
-	for err := fixture.listener.Ready(); err != nil; err = fixture.listener.Ready() {
-		if time.Now().After(deadline) {
-			t.Fatalf("readiness must recover once the certificate appears: %v", err)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.NoError(c, fixture.listener.Ready())
+	}, 15*time.Second, 100*time.Millisecond, "readiness must recover once the certificate appears")
 
 	connection, err := tls.Dial("tcp", fixture.listener.Addr().String(), &tls.Config{
 		RootCAs:    fixture.pool,
@@ -404,24 +399,11 @@ func TestListenerMissingCertificatesStayUpAndRecover(t *testing.T) {
 func TestListenerRotatesCertificate(t *testing.T) {
 	dir := t.TempDir()
 	ca, caKey, caPEM := newTestCA(t)
-	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), caPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCertFile(t, dir, "ca.crt", caPEM)
 	_, certPEM, keyPEM := issueTestLeaf(t, ca, caKey, 1)
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeServingCert(t, dir, certPEM, keyPEM)
 
-	fixture := newListenerFixtureWithConfig(t, ListenerConfig{
-		BindAddress: "127.0.0.1:0",
-		CertDir:     dir,
-		CertName:    "tls.crt",
-		KeyName:     "tls.key",
-		CAPath:      filepath.Join(dir, "ca.crt"),
-	}, DefaultLimits())
+	fixture := newListenerFixtureWithConfig(t, certDirConfig(dir), DefaultLimits())
 	address := fixture.listener.Addr().String()
 
 	dial := func() *x509.Certificate {
@@ -442,25 +424,14 @@ func TestListenerRotatesCertificate(t *testing.T) {
 	}
 
 	nextLeaf, nextCertPEM, nextKeyPEM := issueTestLeaf(t, ca, caKey, 2)
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), nextCertPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), nextKeyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeServingCert(t, dir, nextCertPEM, nextKeyPEM)
 
 	// fsnotify picks the rewrite up promptly; the watcher's interval tick is
 	// the backstop.
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		if leaf := dial(); leaf != nil && leaf.Equal(nextLeaf) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the rotated certificate was not served")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	require.Eventually(t, func() bool {
+		leaf := dial()
+		return leaf != nil && leaf.Equal(nextLeaf)
+	}, 15*time.Second, 100*time.Millisecond, "the rotated certificate was not served")
 }
 
 // requireLocalAddress skips the test when address is not a local address,
@@ -534,9 +505,7 @@ func TestListenerKeepsAdmittedConnectionsUnderFlood(t *testing.T) {
 		require.NoError(t, err)
 		send(t, stream, &discoveryv3.DiscoveryRequest{ResourceNames: []string{fixture.resourceName}})
 		first := recv(t, stream)
-		send(t, stream, &discoveryv3.DiscoveryRequest{
-			ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-		})
+		send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 		streams = append(streams, stream)
 	}
 
@@ -563,9 +532,7 @@ func TestListenerClosesConnectionWithoutStream(t *testing.T) {
 	require.NoError(t, fixture.store.Replace(fixture.snapshot(t, "v1")))
 	stream := fixture.open(t, validToken, fixture.resourceName)
 	first := recv(t, stream)
-	send(t, stream, &discoveryv3.DiscoveryRequest{
-		ResourceNames: []string{fixture.resourceName}, VersionInfo: first.GetVersionInfo(), ResponseNonce: first.GetNonce(),
-	})
+	send(t, stream, ackRequest(fixture.resourceName, first.GetVersionInfo(), first.GetNonce()))
 
 	idle, err := tls.Dial("tcp", fixture.listener.Addr().String(), &tls.Config{
 		RootCAs: fixture.pool, ServerName: "localhost", NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS13,

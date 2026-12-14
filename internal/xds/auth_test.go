@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 	authv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -607,13 +608,8 @@ func TestRevalidationRefreshesExpiryClockAfterSlowPass(t *testing.T) {
 		close(done)
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for inFlight.Load() < 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("revalidation pass never reached the TokenReview")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	require.Eventually(t, func() bool { return inFlight.Load() >= 1 }, 5*time.Second, time.Millisecond,
+		"revalidation pass never reached the TokenReview")
 	time.Sleep(400 * time.Millisecond)
 	close(release)
 	<-done

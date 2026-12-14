@@ -685,8 +685,7 @@ func TestProxyModelBackoffRestartsWhenTheContentChanges(t *testing.T) {
 	// and has rejected it long enough for its next rejection to wait the longest
 	// step, 30 seconds.
 	const longLadder = 40
-	engineKey := testNamespace + "/" + streamEngine
-	fixture.server.deliveries.sent(proxyCacheKey(engineKey, fixture.identity, "proxy"), engineKey, "sha256:v1", tag{epoch: otherProcessEpoch})
+	fixture.server.deliveries.sent(proxyCacheKey(streamEngineKey, fixture.identity, "proxy"), streamEngineKey, "sha256:v1", tag{epoch: otherProcessEpoch})
 	fixture.seedRejections(t, "proxy", longLadder)
 	proxy := newProxyModel(fixture.resourceName, "proxy", fixture.newECDSClient(t))
 	proxy.module.failFetches = neverFetched
@@ -851,7 +850,7 @@ func TestProxyModelRejectingEveryConfigurationIsNeverSentTheSameBytes(t *testing
 		distinct[version] = struct{}{}
 	}
 	require.Len(t, distinct, len(state.received), "a response repeated an earlier one")
-	require.LessOrEqual(t, fixture.generation(testNamespace+"/"+streamEngine), uint64(state.stats.nacks)+1)
+	require.LessOrEqual(t, fixture.generation(streamEngineKey), uint64(state.stats.nacks)+1)
 	require.LessOrEqual(t, fixture.heldTags(), 2)
 }
 
@@ -884,7 +883,7 @@ func TestProxyModelConvergesWhenARejectionIsLost(t *testing.T) {
 			proxy.start(t)
 
 			requireConverged(t, proxy)
-			require.Equal(t, uint64(1), fixture.generation(testNamespace+"/"+streamEngine))
+			require.Equal(t, uint64(1), fixture.generation(streamEngineKey))
 		})
 	}
 }
@@ -919,7 +918,7 @@ func TestProxyModelFortyProxiesStartingTogether(t *testing.T) {
 	for _, proxy := range proxies {
 		require.Zero(t, proxy.state().stats.unbuilt)
 	}
-	require.LessOrEqual(t, fixture.generation(testNamespace+"/"+streamEngine), uint64(pods))
+	require.LessOrEqual(t, fixture.generation(streamEngineKey), uint64(pods))
 	require.LessOrEqual(t, fixture.heldTags(), pods)
 	require.Zero(t, testutil.ToFloat64(fixture.metrics.refusals.WithLabelValues(RefusalResponseBudget)))
 }
