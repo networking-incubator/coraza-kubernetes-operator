@@ -340,22 +340,17 @@ func (a *AuthzIndex) RefreshAll(ctx context.Context) {
 
 	for resourceName, key := range keys {
 		var engine wafv1alpha1.Engine
-		if err := a.reader.Get(ctx, key, &engine); err != nil {
-			if apierrors.IsNotFound(err) {
-				a.RevokeAndNotify(resourceName)
-				a.mu.Lock()
-				delete(a.known, resourceName)
-				a.mu.Unlock()
-			} else {
-				a.logRefreshFailure(resourceName, fmt.Errorf("get Engine %s: %w", key, err))
-			}
+		err := a.reader.Get(ctx, key, &engine)
+		if err != nil && !apierrors.IsNotFound(err) {
+			a.logRefreshFailure(resourceName, fmt.Errorf("get Engine %s: %w", key, err))
 			continue
 		}
-		// A delete-and-recreate can coalesce into one event, so the old
-		// UID-based resource name is never revoked explicitly. Re-authorizing
-		// it with the new Engine would keep the stale name (and its streams)
-		// alive forever, so revoke it and let the new name re-register.
-		if ResourceName(engine.Namespace, engine.Name, engine.UID) != resourceName {
+		// A deleted Engine is revoked. A delete-and-recreate can coalesce into
+		// one event, so the old UID-based resource name is never revoked
+		// explicitly. Re-authorizing it with the new Engine would keep the
+		// stale name (and its streams) alive forever, so revoke it and let the
+		// new name re-register.
+		if err != nil || ResourceName(engine.Namespace, engine.Name, engine.UID) != resourceName {
 			a.RevokeAndNotify(resourceName)
 			a.mu.Lock()
 			delete(a.known, resourceName)

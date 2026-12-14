@@ -22,7 +22,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -176,11 +177,7 @@ func (p *PublicationReadiness) Check() error {
 		return nil
 	}
 
-	keys := make([]string, 0, len(p.pending))
-	for key := range p.pending {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(p.pending))
 
 	const maxReported = 5
 	reported := keys
@@ -216,12 +213,7 @@ func (p *PublicationReadiness) reportExpired() {
 	}
 	p.expired = true
 
-	keys := make([]string, 0, len(p.pending))
-	for key := range p.pending {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(p.pending)) {
 		p.Logger.Info("accepted configuration was not reconstructed within the readiness deadline",
 			"engine", key, "reason", p.pending[key])
 		if p.Metrics != nil {

@@ -289,10 +289,9 @@ func (a *Authenticator) identityFromReview(review *authv1.TokenReview) (*Identit
 		return nil, fmt.Errorf("token review backend error: %s", review.Status.Error)
 	}
 
-	if a.audience == "" {
-		// The API server validates the default audience. Only this mode accepts
-		// an empty status.audiences list.
-	} else if !slices.Contains(review.Status.Audiences, a.audience) {
+	// With no audience configured the API server validates the default
+	// audience. Only this mode accepts an empty status.audiences list.
+	if a.audience != "" && !slices.Contains(review.Status.Audiences, a.audience) {
 		return nil, fmt.Errorf("%w: token audience does not match", ErrUnauthenticated)
 	}
 
@@ -576,12 +575,9 @@ func (r *StreamRegistry) revalidateAll(ctx context.Context) {
 			continue
 		}
 		r.clearRejections(target.session)
-		if review.identity.UID != "" && target.identity.UID != "" && review.identity.UID != target.identity.UID {
-			r.metrics.AuthFailure("unauthorized")
-			target.session.cancel(ErrRevoked)
-			continue
-		}
-		if !r.authz.Authorize(target.resourceName, *review.identity) {
+		// A recreated ServiceAccount is revoked without consulting Authorize.
+		if (review.identity.UID != "" && target.identity.UID != "" && review.identity.UID != target.identity.UID) ||
+			!r.authz.Authorize(target.resourceName, *review.identity) {
 			r.metrics.AuthFailure("unauthorized")
 			target.session.cancel(ErrRevoked)
 		}
