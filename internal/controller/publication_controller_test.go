@@ -69,8 +69,6 @@ func newPublicationReconcilerWithMetrics(t *testing.T, revoke xds.RevokeFunc) (*
 	readiness.Initialize(nil)
 	return &PublicationReconciler{
 		Client:    k8sClient,
-		APIReader: k8sClient,
-		Scheme:    scheme,
 		Store:     xds.NewSnapshotStore(),
 		Authz:     xds.NewAuthzIndex(k8sClient, k8sClient, 5*time.Minute, revoke),
 		Readiness: readiness,

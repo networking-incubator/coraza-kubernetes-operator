@@ -455,7 +455,7 @@ func (r *RuleSetReconciler) loadSources(
 
 		skipFragmentValidation := rs.Annotations[wafv1alpha1.AnnotationSkipValidation] == "false"
 
-		if ruleSourceInvalidForGeneration(rs.Status.Conditions, rs.Generation) {
+		if isConditionCurrent(rs.Status.Conditions, conditionDegraded, ruleSourceDegradedReasonInvalidRules, rs.Generation) {
 			msg := fmt.Sprintf("Referenced RuleSource %s has invalid rules (see RuleSource status for details)", rs.Name)
 			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "ReferencedRuleSourceInvalid", msg); patchErr != nil {
 				return nil, true, 0, patchErr

@@ -27,7 +27,6 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
@@ -69,7 +68,6 @@ const ruleSourceValidationRequeue = 3 * time.Second
 // RuleSetReconciler reconciles a RuleSet object
 type RuleSetReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
 	Recorder events.EventRecorder
 	Metrics  *CorazaMetrics
 	// RulePolicy is the cluster rule policy applied to content not accepted yet.
@@ -122,7 +120,8 @@ func (r *RuleSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&wafv1alpha1.RuleData{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueForRuleDataChange),
-			builder.WithPredicates(ruleDataWatchPredicate()),
+			// Create, delete and spec changes enqueue referencing RuleSets (or refresh RuleData totals).
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		).
 		WithOptions(controller.Options{
 			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[ctrl.Request](
@@ -230,12 +229,8 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// Annotation-only reconciles (e.g. removing skip-unsupported-rules-check) do not
 		// bump generation; still re-run unsupported-rule policy before skipping work.
 		if ruleset.Annotations[wafv1alpha1.AnnotationSkipUnsupportedRulesCheck] != "true" {
-			foundUnsupportedRules, _, err := r.rejectUnsupportedRules(ctx, log, req, &ruleset, content.Rules)
-			if err != nil {
+			if _, _, err := r.rejectUnsupportedRules(ctx, log, req, &ruleset, content.Rules); err != nil {
 				return ctrl.Result{}, err
-			}
-			if foundUnsupportedRules {
-				return ctrl.Result{}, nil
 			}
 		}
 		return ctrl.Result{}, nil
@@ -501,19 +496,5 @@ func ruleSourceWatchPredicate() predicate.Predicate {
 		predicate.GenerationChangedPredicate{},
 		annotationChangedPredicate(wafv1alpha1.AnnotationSkipValidation),
 		statusChanged,
-	)
-}
-
-// ruleDataWatchPredicate enqueues referencing RuleSets (or refreshes namespace
-// ruledata totals) when RuleData is created, updated, or deleted.
-func ruleDataWatchPredicate() predicate.Predicate {
-	return predicate.Or(
-		predicate.GenerationChangedPredicate{},
-		predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return true },
-			DeleteFunc:  func(event.DeleteEvent) bool { return true },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
-			GenericFunc: func(event.GenericEvent) bool { return false },
-		},
 	)
 }

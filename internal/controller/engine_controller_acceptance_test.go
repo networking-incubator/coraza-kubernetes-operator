@@ -759,7 +759,6 @@ func TestEngineReconciler_KeepsAcceptedConfigurationOnInvalidEdit(t *testing.T) 
 			require.NoError(t, err)
 			_, err = (&RuleSetReconciler{
 				Client:     k8sClient,
-				Scheme:     scheme,
 				Recorder:   utils.NewTestRecorder(),
 				RulePolicy: tt.policy,
 			}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleSet)})

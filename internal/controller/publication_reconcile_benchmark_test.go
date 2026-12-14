@@ -176,8 +176,6 @@ func benchmarkPublicationReconcileEnvtest(b *testing.B, cold, updateMetadata boo
 	readiness.Initialize(nil)
 	publisher := &PublicationReconciler{
 		Client:    measuredClient,
-		APIReader: k8sClient,
-		Scheme:    scheme,
 		Store:     xds.NewSnapshotStore(),
 		Authz:     xds.NewAuthzIndex(measuredClient, k8sClient, 5*time.Minute, nil),
 		Readiness: readiness,

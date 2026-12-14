@@ -30,7 +30,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -54,13 +53,11 @@ import (
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
 // PublicationReconciler publishes the accepted Engine configuration on every
-// replica. It never writes status, never renders desired state, and keeps the
-// previous snapshot whenever its local reconstruction does not reproduce the
-// accepted record byte-for-byte.
+// replica. It never writes status, renders only from the accepted record (not
+// the Engine's desired spec), and keeps the previous snapshot whenever its
+// local reconstruction does not reproduce the accepted record byte-for-byte.
 type PublicationReconciler struct {
 	client.Client
-	APIReader client.Reader
-	Scheme    *runtime.Scheme
 
 	Store     *xds.SnapshotStore
 	Authz     *xds.AuthzIndex
@@ -111,8 +108,8 @@ func (r *PublicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // publicationRateLimiter pairs the per-item exponential backoff with the
 // controller-runtime default overall token bucket (10 qps, 100 burst). Without
-// the bucket, a burst of successfully-reconciling items — the Pod and
-// ServiceAccount watches fan out into this controller — is unthrottled.
+// the bucket, a burst of successfully-reconciling items — the Pod watch fans
+// out into this controller — is unthrottled.
 func publicationRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
 	return workqueue.NewTypedMaxOfRateLimiter[reconcile.Request](
 		workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](1*time.Second, 1*time.Minute),

@@ -139,7 +139,7 @@ func TestEngineReconciler_UsesVerifiedRenderAfterCacheEviction(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Zero(t, result.RequeueAfter)
-	require.True(t, accepted.hasCachedRender)
+	require.NotNil(t, accepted.cachedRender)
 	require.Empty(t, accepted.content.Rules)
 	require.Equal(t, acceptedBefore.RuleSetContentHash, accepted.contentHash)
 
@@ -152,7 +152,7 @@ func TestEngineReconciler_UsesVerifiedRenderAfterCacheEviction(t *testing.T) {
 		engineKey,
 		input,
 		accepted.contentLimits,
-		&accepted.cachedRender,
+		accepted.cachedRender,
 	)
 	require.NoError(t, err, failureMessage)
 	require.Equal(t, acceptedBefore.Version, artifact.Version)

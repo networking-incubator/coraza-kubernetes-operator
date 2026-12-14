@@ -67,7 +67,6 @@ func TestReservedDataFileNameBlocksAcceptance(t *testing.T) {
 	metrics, _ := newTestMetrics(t)
 	ruleSetReconciler := &RuleSetReconciler{
 		Client:   c,
-		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
 		Metrics:  metrics,
 	}
@@ -143,7 +142,6 @@ func TestHostWritingDirectiveInIncludedRuleDataBlocksAcceptance(t *testing.T) {
 	metrics, _ := newTestMetrics(t)
 	ruleSetReconciler := &RuleSetReconciler{
 		Client:   c,
-		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
 		Metrics:  metrics,
 	}
@@ -276,7 +274,6 @@ func TestLegacyAcceptedContentIsRevalidatedOnUpgrade(t *testing.T) {
 			metrics, _ := newTestMetrics(t)
 			ruleSetReconciler := &RuleSetReconciler{
 				Client:   c,
-				Scheme:   scheme,
 				Recorder: utils.NewTestRecorder(),
 				Metrics:  metrics,
 				MaxRules: tc.maxRules,
@@ -413,7 +410,6 @@ func TestAcceptedContentIsCheckedForGatewayParity(t *testing.T) {
 			require.NoError(t, err)
 			ruleSetReconciler := &RuleSetReconciler{
 				Client:   c,
-				Scheme:   scheme,
 				Recorder: utils.NewTestRecorder(),
 				Metrics:  metrics,
 			}
@@ -548,7 +544,6 @@ func TestMarkRulesInvalidClearsOnlyRejectedAcceptedContent(t *testing.T) {
 			metrics, _ := newTestMetrics(t)
 			reconciler := &RuleSetReconciler{
 				Client:   c,
-				Scheme:   scheme,
 				Recorder: utils.NewTestRecorder(),
 				Metrics:  metrics,
 			}

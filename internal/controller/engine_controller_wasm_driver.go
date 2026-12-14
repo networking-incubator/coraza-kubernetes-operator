@@ -247,11 +247,7 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 	logDebug(log, req, "Engine", "Rendering Engine configuration")
 	input := engineRenderInput(engine, ruleSet, content, contentHash, binary)
 	engineKey := types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}
-	var verifiedEntry *engineRenderCacheEntry
-	if accepted.hasCachedRender {
-		verifiedEntry = &accepted.cachedRender
-	}
-	artifact, failureMessage, err := r.renderEngineArtifact(engineKey, input, accepted.contentLimits, verifiedEntry)
+	artifact, failureMessage, err := r.renderEngineArtifact(engineKey, input, accepted.contentLimits, accepted.cachedRender)
 	if err != nil {
 		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "RenderFailed", failureMessage); patchErr != nil {
 			return ctrl.Result{}, patchErr
@@ -296,14 +292,13 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		return ctrl.Result{}, err
 	}
 
-	result = ctrl.Result{}
 	if applied != failurePolicy {
 		// Status-only updates do not bump the Engine generation, so the
 		// generation-gated watch will not fire. Requeue to converge a deferred
 		// bootstrap weakening after the accepted configuration exists.
-		result = earlierRequeue(result, bootstrapConvergeRetryAfter)
+		return ctrl.Result{RequeueAfter: bootstrapConvergeRetryAfter}, nil
 	}
-	return result, nil
+	return ctrl.Result{}, nil
 }
 
 // acceptedRuleSet has verified the RuleSet's accepted content for this Engine.
@@ -315,9 +310,9 @@ type acceptedRuleSet struct {
 	contentHash      string
 	inputFingerprint string
 	contentLimits    contentLimitSummary
-	// A fast-path result must carry its verified cache entry through rendering.
-	cachedRender    engineRenderCacheEntry
-	hasCachedRender bool
+	// A fast-path result must carry its verified cache entry through rendering;
+	// nil otherwise.
+	cachedRender *engineRenderCacheEntry
 }
 
 // acceptedRuleSetContent waits for the referenced RuleSet to accept the current
@@ -374,8 +369,7 @@ func (r *EngineReconciler) acceptedRuleSetContent(
 			contentHash:      acceptedContentHash,
 			inputFingerprint: inputFingerprint,
 			contentLimits:    entry.contentLimits,
-			cachedRender:     entry,
-			hasCachedRender:  true,
+			cachedRender:     &entry,
 		}, ctrl.Result{}, nil
 	}
 
