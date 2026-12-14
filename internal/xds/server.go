@@ -461,26 +461,14 @@ func (s *Server) StreamInterceptor() grpc.StreamServerInterceptor {
 			wrapped.body = admission.body
 		}
 		err := handler(srv, wrapped)
-		if err != nil || ctx.Err() != nil {
-			s.Logger.V(1).Info("ECDS stream ended", "err", err, "cause", context.Cause(ctx))
+		// cause is nil while the stream context is live.
+		cause := context.Cause(ctx)
+		if err != nil || cause != nil {
+			s.Logger.V(1).Info("ECDS stream ended", "err", err, "cause", cause)
 		}
-		if ctx.Err() != nil {
-			if mapped := lifecycleStatus(context.Cause(ctx)); mapped != nil {
-				return mapped
-			}
-		}
-		if err == nil {
-			return nil
-		}
-		// Preserve explicit auth/authz/subscription errors. Only map errors that
-		// come from the lifecycle cancellation below.
-		if st, ok := status.FromError(err); ok && st.Code() != codes.Canceled && st.Code() != codes.Unknown {
-			return err
-		}
-		if ctx.Err() != nil {
-			if mapped := lifecycleStatus(context.Cause(ctx)); mapped != nil {
-				return mapped
-			}
+		// A lifecycle close takes precedence over the handler's error.
+		if mapped := lifecycleStatus(cause); mapped != nil {
+			return mapped
 		}
 		return err
 	}
