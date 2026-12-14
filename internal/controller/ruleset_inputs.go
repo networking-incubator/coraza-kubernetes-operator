@@ -82,55 +82,46 @@ func loadRuleSetInputs(ctx context.Context, reader client.Reader, ruleset *wafv1
 // RuleSet input changed after they were read. A changed read must never be
 // accepted as if it were one consistent configuration.
 func (r *EngineReconciler) engineInputsChanged(ctx context.Context, engine *wafv1alpha1.Engine, ruleset *wafv1alpha1.RuleSet, inputs assemble.Inputs) (bool, error) {
-	var currentEngine wafv1alpha1.Engine
-	if err := r.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}, &currentEngine); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
+	key := types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}
+	if changed, err := objectChanged(ctx, r.Client, key, &wafv1alpha1.Engine{}, engine.UID, engine.Generation); changed || err != nil {
+		return changed, err
 	}
-	if currentEngine.UID != engine.UID || currentEngine.Generation != engine.Generation {
-		return true, nil
-	}
+	return ruleSetInputsChanged(ctx, r.Client, ruleset, inputs)
+}
 
-	var currentRuleSet wafv1alpha1.RuleSet
-	if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &currentRuleSet); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
+// ruleSetInputsChanged reports whether the RuleSet or any of its resolved
+// inputs changed after they were read into inputs.
+func ruleSetInputsChanged(ctx context.Context, reader client.Reader, ruleset *wafv1alpha1.RuleSet, inputs assemble.Inputs) (bool, error) {
+	key := types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}
+	if changed, err := objectChanged(ctx, reader, key, &wafv1alpha1.RuleSet{}, ruleset.UID, ruleset.Generation); changed || err != nil {
+		return changed, err
 	}
-	if currentRuleSet.UID != ruleset.UID || currentRuleSet.Generation != ruleset.Generation {
-		return true, nil
-	}
-
 	for _, input := range inputs.Sources {
-		var source wafv1alpha1.RuleSource
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &source); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if source.UID != input.UID || source.Generation != input.Generation {
-			return true, nil
+		key := types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}
+		if changed, err := objectChanged(ctx, reader, key, &wafv1alpha1.RuleSource{}, input.UID, input.Generation); changed || err != nil {
+			return changed, err
 		}
 	}
-
 	for _, input := range inputs.Data {
-		var data wafv1alpha1.RuleData
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &data); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if data.UID != input.UID || data.Generation != input.Generation {
-			return true, nil
+		key := types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}
+		if changed, err := objectChanged(ctx, reader, key, &wafv1alpha1.RuleData{}, input.UID, input.Generation); changed || err != nil {
+			return changed, err
 		}
 	}
-
 	return false, nil
+}
+
+// objectChanged reads key into obj and reports whether it is no longer the
+// object with uid at generation. A missing object counts as changed (the
+// caller requeues), not as an error.
+func objectChanged(ctx context.Context, reader client.Reader, key types.NamespacedName, obj client.Object, uid types.UID, generation int64) (bool, error) {
+	if err := reader.Get(ctx, key, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return obj.GetUID() != uid || obj.GetGeneration() != generation, nil
 }
 
 // -----------------------------------------------------------------------------

@@ -212,38 +212,24 @@ func (r *EngineReconciler) hasTargetConflict(ctx context.Context, log logr.Logge
 
 // findEnginesForRuleSet maps a RuleSet to the Engines in the same namespace that reference it.
 func (r *EngineReconciler) findEnginesForRuleSet(ctx context.Context, ruleSet client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-
-	var engineList wafv1alpha1.EngineList
-	if err := r.List(ctx, &engineList,
-		client.InNamespace(ruleSet.GetNamespace()),
-		client.MatchingFields{engineRuleSetIndex: ruleSet.GetName()},
-	); err != nil {
-		log.Error(err, "Engine: Failed to list Engines", "namespace", ruleSet.GetNamespace())
+	requests, err := listEngineRequests(ctx, r.Client, ruleSet.GetNamespace(), client.MatchingFields{engineRuleSetIndex: ruleSet.GetName()})
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Engine: Failed to list Engines", "namespace", ruleSet.GetNamespace())
 		return nil
 	}
-
-	return collectRequests(engineList.Items, func(*wafv1alpha1.Engine) bool { return true })
+	return requests
 }
 
 // findEnginesForGateway maps a Gateway to the Engines in the same namespace
 // that target this specific Gateway by name. Uses the spec.target index.
 func (r *EngineReconciler) findEnginesForGateway(ctx context.Context, gateway client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-
-	var engineList wafv1alpha1.EngineList
-	if err := r.List(ctx, &engineList,
-		client.InNamespace(gateway.GetNamespace()),
-		client.MatchingFields{engineTargetIndex: engineTargetKey(wafv1alpha1.EngineTargetTypeGateway, gateway.GetName())},
-	); err != nil {
-		log.Error(err, "Engine: Failed to list Engines", "namespace", gateway.GetNamespace())
+	requests, err := listEngineRequests(ctx, r.Client, gateway.GetNamespace(),
+		client.MatchingFields{engineTargetIndex: engineTargetKey(wafv1alpha1.EngineTargetTypeGateway, gateway.GetName())})
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Engine: Failed to list Engines", "namespace", gateway.GetNamespace())
 		return nil
 	}
-
-	return collectRequests(engineList.Items, func(e *wafv1alpha1.Engine) bool {
-		// we collect all of the items, given we are already matching them using the index of 'engineTargetIndex'
-		return true
-	})
+	return requests
 }
 
 // findCompetingEngines maps an Engine to all other Engines in the same

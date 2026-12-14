@@ -1242,22 +1242,8 @@ func TestPublicationMappersUseFieldIndexes(t *testing.T) {
 		WithObjects(objects...).
 		WithIndex(&wafv1alpha1.Engine{}, engineRuleSetIndex, engineRuleSetIndexValues).
 		WithIndex(&wafv1alpha1.Engine{}, engineTargetNameIndex, engineTargetNameIndexValues).
-		WithIndex(&wafv1alpha1.RuleSet{}, "spec.sources.name", func(obj client.Object) []string {
-			ruleSet := obj.(*wafv1alpha1.RuleSet)
-			names := make([]string, len(ruleSet.Spec.Sources))
-			for i, source := range ruleSet.Spec.Sources {
-				names[i] = source.Name
-			}
-			return names
-		}).
-		WithIndex(&wafv1alpha1.RuleSet{}, "spec.data.name", func(obj client.Object) []string {
-			ruleSet := obj.(*wafv1alpha1.RuleSet)
-			names := make([]string, len(ruleSet.Spec.Data))
-			for i, data := range ruleSet.Spec.Data {
-				names[i] = data.Name
-			}
-			return names
-		}).
+		WithIndex(&wafv1alpha1.RuleSet{}, ruleSetSourcesIndex, ruleSetSourcesIndexValues).
+		WithIndex(&wafv1alpha1.RuleSet{}, ruleSetDataIndex, ruleSetDataIndexValues).
 		Build()
 	mappingClient := &publicationMappingClient{Client: baseClient}
 	publication := &PublicationReconciler{Client: mappingClient}

@@ -633,18 +633,7 @@ func hasGatewayLabel(object client.Object) bool {
 // -----------------------------------------------------------------------------
 
 func (r *PublicationReconciler) mapRuleSet(ctx context.Context, object client.Object) []reconcile.Request {
-	var engines wafv1alpha1.EngineList
-	if err := r.List(ctx, &engines,
-		client.InNamespace(object.GetNamespace()),
-		client.MatchingFields{engineRuleSetIndex: object.GetName()},
-	); err != nil {
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(engines.Items))
-	for i := range engines.Items {
-		engine := &engines.Items[i]
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}})
-	}
+	requests, _ := listEngineRequests(ctx, r.Client, object.GetNamespace(), client.MatchingFields{engineRuleSetIndex: object.GetName()})
 	return requests
 }
 
@@ -652,9 +641,9 @@ func (r *PublicationReconciler) mapRuleInput(ctx context.Context, object client.
 	index := ""
 	switch object.(type) {
 	case *wafv1alpha1.RuleSource:
-		index = "spec.sources.name"
+		index = ruleSetSourcesIndex
 	case *wafv1alpha1.RuleData:
-		index = "spec.data.name"
+		index = ruleSetDataIndex
 	default:
 		return nil
 	}
@@ -695,17 +684,6 @@ func (r *PublicationReconciler) mapPod(ctx context.Context, object client.Object
 }
 
 func (r *PublicationReconciler) enginesTargetingGateway(ctx context.Context, namespace, gateway string) []reconcile.Request {
-	var engines wafv1alpha1.EngineList
-	if err := r.List(ctx, &engines,
-		client.InNamespace(namespace),
-		client.MatchingFields{engineTargetNameIndex: gateway},
-	); err != nil {
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(engines.Items))
-	for i := range engines.Items {
-		engine := &engines.Items[i]
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}})
-	}
+	requests, _ := listEngineRequests(ctx, r.Client, namespace, client.MatchingFields{engineTargetNameIndex: gateway})
 	return requests
 }

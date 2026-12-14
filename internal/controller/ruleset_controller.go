@@ -83,28 +83,38 @@ type RuleSetReconciler struct {
 	results   map[types.NamespacedName]contentResults
 }
 
+// RuleSet field indexes: the RuleSource and RuleData names a RuleSet references.
+const (
+	ruleSetSourcesIndex = "spec.sources.name"
+	ruleSetDataIndex    = "spec.data.name"
+)
+
+func ruleSetSourcesIndexValues(obj client.Object) []string {
+	rs := obj.(*wafv1alpha1.RuleSet)
+	names := make([]string, len(rs.Spec.Sources))
+	for i, src := range rs.Spec.Sources {
+		names[i] = src.Name
+	}
+	return names
+}
+
+func ruleSetDataIndexValues(obj client.Object) []string {
+	rs := obj.(*wafv1alpha1.RuleSet)
+	names := make([]string, len(rs.Spec.Data))
+	for i, d := range rs.Spec.Data {
+		names[i] = d.Name
+	}
+	return names
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *RuleSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, "spec.sources.name", func(obj client.Object) []string {
-		rs := obj.(*wafv1alpha1.RuleSet)
-		names := make([]string, len(rs.Spec.Sources))
-		for i, src := range rs.Spec.Sources {
-			names[i] = src.Name
-		}
-		return names
-	}); err != nil {
-		return fmt.Errorf("index spec.sources.name: %w", err)
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, ruleSetSourcesIndex, ruleSetSourcesIndexValues); err != nil {
+		return fmt.Errorf("index %s: %w", ruleSetSourcesIndex, err)
 	}
 
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, "spec.data.name", func(obj client.Object) []string {
-		rs := obj.(*wafv1alpha1.RuleSet)
-		names := make([]string, len(rs.Spec.Data))
-		for i, d := range rs.Spec.Data {
-			names[i] = d.Name
-		}
-		return names
-	}); err != nil {
-		return fmt.Errorf("index spec.data.name: %w", err)
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, ruleSetDataIndex, ruleSetDataIndexValues); err != nil {
+		return fmt.Errorf("index %s: %w", ruleSetDataIndex, err)
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -438,13 +448,13 @@ func (r *RuleSetReconciler) patchRuleSetAwaitingRuleSources(ctx context.Context,
 // findRuleSetsForRuleSource maps a RuleSource to the RuleSets that reference it
 // using the spec.sources.name field index registered in SetupWithManager.
 func (r *RuleSetReconciler) findRuleSetsForRuleSource(ctx context.Context, ruleSource client.Object) []reconcile.Request {
-	return r.findRuleSetsBy(ctx, ruleSource.GetNamespace(), "spec.sources.name", ruleSource.GetName())
+	return r.findRuleSetsBy(ctx, ruleSource.GetNamespace(), ruleSetSourcesIndex, ruleSource.GetName())
 }
 
 // findRuleSetsForRuleData maps a RuleData to the RuleSets that reference it
 // using the spec.data.name field index registered in SetupWithManager.
 func (r *RuleSetReconciler) findRuleSetsForRuleData(ctx context.Context, ruleData client.Object) []reconcile.Request {
-	return r.findRuleSetsBy(ctx, ruleData.GetNamespace(), "spec.data.name", ruleData.GetName())
+	return r.findRuleSetsBy(ctx, ruleData.GetNamespace(), ruleSetDataIndex, ruleData.GetName())
 }
 
 // enqueueForRuleDataChange maps RuleData events to RuleSet reconciles when

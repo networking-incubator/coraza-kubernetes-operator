@@ -99,6 +99,14 @@ func engineTargetKey(targetType wafv1alpha1.EngineTargetType, name string) strin
 	return string(targetType) + "/" + name
 }
 
+func engineTargetIndexValues(obj client.Object) []string {
+	engine := obj.(*wafv1alpha1.Engine)
+	if engine.Spec.Target.Name == "" {
+		return nil
+	}
+	return []string{engineTargetKey(engine.Spec.Target.Type, engine.Spec.Target.Name)}
+}
+
 func engineRuleSetIndexValues(obj client.Object) []string {
 	name := obj.(*wafv1alpha1.Engine).Spec.RuleSet.Name
 	if name == "" {
@@ -135,13 +143,7 @@ func ownedObjectDriftPredicate() predicate.Predicate {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineTargetIndex, func(obj client.Object) []string {
-		engine := obj.(*wafv1alpha1.Engine)
-		if engine.Spec.Target.Name == "" {
-			return nil
-		}
-		return []string{engineTargetKey(engine.Spec.Target.Type, engine.Spec.Target.Name)}
-	}); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineTargetIndex, engineTargetIndexValues); err != nil {
 		return fmt.Errorf("index %s: %w", engineTargetIndex, err)
 	}
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineRuleSetIndex, engineRuleSetIndexValues); err != nil {

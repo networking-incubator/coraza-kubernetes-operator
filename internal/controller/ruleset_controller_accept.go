@@ -21,8 +21,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -48,7 +46,7 @@ func (r *RuleSetReconciler) acceptRules(
 	inputs assemble.Inputs,
 	unsupportedMsg string,
 ) (ctrl.Result, error) {
-	changed, err := r.inputsChanged(ctx, ruleset, inputs)
+	changed, err := ruleSetInputsChanged(ctx, r.Client, ruleset, inputs)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -63,49 +61,6 @@ func (r *RuleSetReconciler) acceptRules(
 	}
 	logInfo(log, req, "RuleSet", "Accepted rules", "contentHash", hash)
 	return ctrl.Result{}, nil
-}
-
-// inputsChanged reports whether the RuleSet or any of its resolved inputs
-// changed after they were read into inputs.
-func (r *RuleSetReconciler) inputsChanged(ctx context.Context, ruleset *wafv1alpha1.RuleSet, inputs assemble.Inputs) (bool, error) {
-	var current wafv1alpha1.RuleSet
-	if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &current); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
-	}
-	if current.UID != ruleset.UID || current.Generation != ruleset.Generation {
-		return true, nil
-	}
-
-	for _, input := range inputs.Sources {
-		var source wafv1alpha1.RuleSource
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &source); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if source.UID != input.UID || source.Generation != input.Generation {
-			return true, nil
-		}
-	}
-
-	for _, input := range inputs.Data {
-		var data wafv1alpha1.RuleData
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &data); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if data.UID != input.UID || data.Generation != input.Generation {
-			return true, nil
-		}
-	}
-
-	return false, nil
 }
 
 // isRuleSetContentAccepted reports whether status.acceptedContent already

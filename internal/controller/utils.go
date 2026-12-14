@@ -35,6 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 )
 
 // readOnlyList lists objects the caller only counts or reads, such as for a
@@ -378,6 +380,16 @@ func collectRequests[E any, P interface {
 		}
 	}
 	return requests
+}
+
+// listEngineRequests lists the Engines in namespace that match fields and
+// returns a reconcile.Request for each. Callers decide how to report errors.
+func listEngineRequests(ctx context.Context, c client.Reader, namespace string, fields client.MatchingFields) ([]reconcile.Request, error) {
+	var engines wafv1alpha1.EngineList
+	if err := c.List(ctx, &engines, client.InNamespace(namespace), fields); err != nil {
+		return nil, err
+	}
+	return collectRequests(engines.Items, func(*wafv1alpha1.Engine) bool { return true }), nil
 }
 
 // -----------------------------------------------------------------------------
