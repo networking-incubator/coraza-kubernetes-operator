@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -38,7 +39,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	yamlv3 "gopkg.in/yaml.v3"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -47,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -136,19 +137,13 @@ func TestRequiredCRDsMatchWatchedCRDResources(t *testing.T) {
 	require.NoError(t, err)
 
 	watchedByGroup := make(map[string][]string)
-	dec := yamlv3.NewDecoder(bytes.NewReader(rawRBAC))
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(rawRBAC)))
 	for {
-		var node map[string]any
-		if decErr := dec.Decode(&node); errors.Is(decErr, io.EOF) {
+		docBytes, readErr := reader.Read()
+		if errors.Is(readErr, io.EOF) {
 			break
-		} else {
-			require.NoError(t, decErr)
 		}
-		if len(node) == 0 {
-			continue
-		}
-		docBytes, marshalErr := yamlv3.Marshal(node)
-		require.NoError(t, marshalErr)
+		require.NoError(t, readErr)
 		var role rbacv1.ClusterRole
 		require.NoError(t, sigsyaml.Unmarshal(docBytes, &role))
 		for _, rule := range role.Rules {

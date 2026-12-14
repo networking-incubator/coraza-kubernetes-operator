@@ -21,7 +21,6 @@ limitations under the License.
 package assets
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -31,7 +30,7 @@ import (
 	"strings"
 	"sync"
 
-	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/yaml"
 )
 
 // -----------------------------------------------------------------------------
@@ -60,29 +59,29 @@ var embedded embed.FS
 // Manifest describes the WASM module bundled with the operator.
 type Manifest struct {
 	// SchemaVersion is the manifest schema version.
-	SchemaVersion int `yaml:"schema_version"`
+	SchemaVersion int `json:"schema_version"`
 
 	// Module is the module name.
-	Module string `yaml:"module"`
+	Module string `json:"module"`
 
 	// File is the path of the raw WASM module relative to the manifest.
-	File string `yaml:"file"`
+	File string `json:"file"`
 
 	// SHA256 is the lowercase hexadecimal SHA-256 of File.
-	SHA256 string `yaml:"sha256"`
+	SHA256 string `json:"sha256"`
 
 	// GitSHA is the source revision the module was built from.
-	GitSHA string `yaml:"git_sha"`
+	GitSHA string `json:"git_sha"`
 
 	// CorazaVersion is the Coraza version linked into the module.
-	CorazaVersion string `yaml:"coraza_version"`
+	CorazaVersion string `json:"coraza_version"`
 
 	// ProxyWasmSDKVersion is the proxy-wasm SDK version linked into the module.
-	ProxyWasmSDKVersion string `yaml:"proxy_wasm_sdk_version"`
+	ProxyWasmSDKVersion string `json:"proxy_wasm_sdk_version"`
 
 	// CRSVersion is the OWASP CoreRuleSet release embedded in the module, or
 	// "none" when the module was built without the embed-crs feature.
-	CRSVersion string `yaml:"crs_version,omitempty"`
+	CRSVersion string `json:"crs_version,omitempty"`
 }
 
 // Load reads, decodes, and shape-validates the manifest from fsys.
@@ -93,9 +92,7 @@ func Load(fsys fs.FS) (*Manifest, error) {
 	}
 
 	var manifest Manifest
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&manifest); err != nil {
+	if err := yaml.UnmarshalStrict(data, &manifest); err != nil {
 		return nil, fmt.Errorf("decode asset manifest %s: %w", ManifestFile, err)
 	}
 	if err := manifest.validate(); err != nil {

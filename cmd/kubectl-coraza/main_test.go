@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -28,7 +29,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 )
 
 // -----------------------------------------------------------------------------
@@ -331,15 +333,16 @@ func testdataDir(t *testing.T, fixture string) string {
 // It returns the number of documents successfully decoded; use this to catch invalid indentation and other parse errors.
 func requireMultiDocYAMLParses(t *testing.T, s string) int {
 	t.Helper()
-	dec := yaml.NewDecoder(strings.NewReader(s))
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(s)))
 	n := 0
 	for {
-		var doc any
-		err := dec.Decode(&doc)
+		raw, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		require.NoError(t, err, "YAML document %d", n+1)
+		var doc any
+		require.NoError(t, yaml.Unmarshal(raw, &doc), "YAML document %d", n+1)
 		n++
 	}
 	return n

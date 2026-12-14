@@ -40,7 +40,7 @@ import (
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/framework"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/yaml"
 )
 
 const (

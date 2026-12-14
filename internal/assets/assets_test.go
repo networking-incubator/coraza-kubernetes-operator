@@ -98,7 +98,12 @@ func TestLoad(t *testing.T) {
 		{
 			name:     "unknown field",
 			manifest: manifestFor(digest(module), SupportedSchemaVersion) + "extra: true\n",
-			wantErr:  "field extra not found",
+			wantErr:  `unknown field "extra"`,
+		},
+		{
+			name:     "duplicate field",
+			manifest: manifestFor(digest(module), SupportedSchemaVersion) + "schema_version: 1\n",
+			wantErr:  `key "schema_version" already set`,
 		},
 	}
 
