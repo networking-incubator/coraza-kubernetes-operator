@@ -87,8 +87,13 @@ The operator serves ECDS over its own listener (`internal/xds/`): EnvoyFilter-ge
 | RBAC permissions | `+kubebuilder:rbac` markers in controllers | `make manifests helm.sync` |
 | Helm templates | `charts/.../templates/*.yaml` | nothing |
 | Helm values | `charts/.../values.yaml` | nothing |
+| Grafana dashboards | `tools/grafana-dashboards/internal/**` (Go) | `make observability.dashboard.generate` |
 
-**Never edit directly**: `config/crd/bases/*.yaml`, `config/rbac/role.yaml`, `charts/.../crds/*.yaml` - these are all regenerated.
+**Never edit directly**: `config/crd/bases/*.yaml`, `config/rbac/role.yaml`, `charts/.../crds/*.yaml`, `charts/.../dashboards/*.json` - these are all regenerated.
+
+## Grafana dashboards
+
+Read [`tools/grafana-dashboards/README.md`](tools/grafana-dashboards/README.md) before adding, moving or restyling a dashboard panel. It holds the layout, color and query rules the dashboards follow, the workflow to regenerate and check them, and the design sources the rules come from. `TestBuildOverview` and the golden files check structure (visible panel limit, descriptions, panel IDs, rows and positions) but not colors, so check a styling change in a rendered Grafana.
 
 ## Controller patterns and conventions
 
