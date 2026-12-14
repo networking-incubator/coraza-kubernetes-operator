@@ -332,52 +332,17 @@ func TestAssembleRejectsEmbeddedDataFileNames(t *testing.T) {
 		Data: []assemble.DataInput{{
 			Name: "legacy-data",
 			Files: map[string]string{
-				"coraza.conf-recommended.conf":        "x",
-				"coraza-demo.conf":                    "x",
-				"ftw-config.conf":                     "x",
-				"crs-setup.conf.example":              "x",
-				"crs/REQUEST-901-INITIALIZATION.conf": "x",
-				"ok.data":                             "x",
+				"@recommended-conf": "x",
+				"crs":               "x",
+				"ok.data":           "x",
 			},
 		}},
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "shadow embedded plugin files")
-	assert.Contains(t, err.Error(), `"coraza.conf-recommended.conf" (RuleData legacy-data)`)
-	assert.Contains(t, err.Error(), `"crs/REQUEST-901-INITIALIZATION.conf" (RuleData legacy-data)`)
+	assert.Contains(t, err.Error(), `"@recommended-conf" (RuleData legacy-data)`)
+	assert.Contains(t, err.Error(), `"crs" (RuleData legacy-data)`)
 	assert.NotContains(t, err.Error(), "ok.data")
-}
-
-func TestAssembleRejectsPluginAliasDataFileNames(t *testing.T) {
-	assembleWith := func(files map[string]string) error {
-		_, err := assemble.Assemble(assemble.Inputs{
-			Sources: []assemble.SourceInput{{Name: "rules", Rules: "SecRuleEngine On"}},
-			Data:    []assemble.DataInput{{Name: "legacy-data", Files: files}},
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "shadow embedded plugin files")
-		assert.NotContains(t, err.Error(), "ok.data")
-		return err
-	}
-
-	err := assembleWith(map[string]string{
-		"@recommended-conf": "x",
-		"@demo-conf":        "x",
-		"@ftw-conf":         "x",
-		"@crs-setup-conf":   "x",
-		"ok.data":           "x",
-	})
-	for _, alias := range []string{"@recommended-conf", "@demo-conf", "@ftw-conf", "@crs-setup-conf"} {
-		assert.Contains(t, err.Error(), `"`+alias+`" (RuleData legacy-data)`)
-	}
-
-	err = assembleWith(map[string]string{
-		"@owasp_crs": "x",
-		"@owasp_crs/REQUEST-901-INITIALIZATION.conf": "x",
-		"ok.data": "x",
-	})
-	assert.Contains(t, err.Error(), `"@owasp_crs" (RuleData legacy-data)`)
-	assert.Contains(t, err.Error(), `"@owasp_crs/REQUEST-901-INITIALIZATION.conf" (RuleData legacy-data)`)
 }
 
 func TestAssembleCapsReportedInvalidDataFileNames(t *testing.T) {

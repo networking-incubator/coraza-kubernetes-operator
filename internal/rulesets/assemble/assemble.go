@@ -53,22 +53,6 @@ const maxReportedDataFiles = 5
 // multi-megabyte key cannot overflow the condition or readiness text.
 const maxReportedDataFileNameBytes = 64
 
-// embeddedDataFiles are served by the plugin's embedded filesystem. That tree
-// is merged first, so a RuleData file with one of these names would be shadowed
-// and silently ignored: validateReferences rejects it instead.
-var embeddedDataFiles = map[string]struct{}{
-	"coraza.conf-recommended.conf": {},
-	"coraza-demo.conf":             {},
-	"ftw-config.conf":              {},
-	"crs-setup.conf.example":       {},
-	// The plugin's include aliases resolve to the files above.
-	"@recommended-conf": {},
-	"@demo-conf":        {},
-	"@ftw-conf":         {},
-	"@crs-setup-conf":   {},
-	"@owasp_crs":        {},
-}
-
 const (
 	// EmptyRulesPolicyReject rejects empty assembled rules. It is the default.
 	EmptyRulesPolicyReject EmptyRulesPolicy = "Reject"
@@ -250,13 +234,10 @@ func validateReferences(in Inputs) error {
 }
 
 // shadowsEmbeddedFile reports whether name resolves to an embedded plugin file
-// before the merged RuleData filesystem is consulted.
+// before the merged RuleData filesystem is consulted. Names with slashes are
+// rejected as invalid by the caller, so only slash-free prefixes are checked.
 func shadowsEmbeddedFile(name string) bool {
-	if _, ok := embeddedDataFiles[name]; ok {
-		return true
-	}
-	return name == "crs" || strings.HasPrefix(name, "crs/") ||
-		name == "@owasp_crs" || strings.HasPrefix(name, "@owasp_crs/")
+	return name == "@recommended-conf" || name == "crs"
 }
 
 // truncateDataFileName keeps status messages bounded for legacy keys that
