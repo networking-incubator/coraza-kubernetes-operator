@@ -148,6 +148,20 @@ make manifests generate helm.sync
 ```
 For cluster tests, also redeploy: `make deploy`.
 
+## Cleanup passes
+
+Use this process when the task is to remove redundant tests, comments, docs or dead code, or to simplify code structure. It does not apply to ordinary changes.
+
+- Find candidates with these tools, and name the ones used in the pull request:
+  - [`deslop-please`](https://github.com/deterministic-machines/deslop-please) (`--lang go`) for structure: module cycles, tangles, field leaks, shallow modules, long files. A change must not add diagnostics. Fix a diagnostic by deciding which module owns what; do not move code only to silence it.
+  - The `code-simplifier` plugin ([anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official)) and Claude Code's built-in `simplify` skill, when available, for duplicated and over-complex code.
+  - `improve-codebase-architecture` from [mattpocock/skills](https://github.com/mattpocock/skills) for module-level candidates.
+  - If a tool is not available, apply its criteria by reading the code.
+- These tools propose; they prove nothing. Write the findings as a report first and wait for a maintainer to approve the scope before editing. Re-verify each finding on the current tree before applying it.
+- Remove or merge a test only with proof: mutate the code it guards and confirm that a remaining test fails. Reading two tests side by side is not proof. When tests merge into a table, keep every distinct input and assertion.
+- Keep comments that give a reason the code cannot show: an invariant, a security reason, a Kubernetes or Istio constraint.
+- Not cleanup candidates: the rules under "Rules that must not be relaxed" and their tests, generated files (see "Source of truth and generation pipeline"), and CRD fields, flags and Helm values, which are API.
+
 ## Integration test framework
 
 ### Scenario pattern (mandatory)
