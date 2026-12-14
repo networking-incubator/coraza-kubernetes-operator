@@ -618,3 +618,21 @@ func TestRevalidationRefreshesExpiryClockAfterSlowPass(t *testing.T) {
 		t.Fatalf("context cause = %v, want ErrLifetimeExpired", cause)
 	}
 }
+
+// A ServiceAccount recreated under the same name is revoked on revalidation
+// even though Authorize would still grant the new identity.
+func TestStreamRegistryRevokesRecreatedServiceAccount(t *testing.T) {
+	registry, authz, resourceName, identity, _ := newRegistryFixture(t)
+	ctx := context.Background()
+	if !authz.Authorize(resourceName, identity) {
+		t.Fatal("fixture identity must be authorized, so only the UID check can revoke")
+	}
+	registered := identity
+	registered.UID = "old-sa-uid"
+	session := registry.Register(ctx, resourceName, registered, validToken)
+
+	registry.revalidateAll(ctx)
+	if cause := context.Cause(session.Context()); !errors.Is(cause, ErrRevoked) {
+		t.Fatalf("context cause = %v, want ErrRevoked for a changed ServiceAccount UID", cause)
+	}
+}
