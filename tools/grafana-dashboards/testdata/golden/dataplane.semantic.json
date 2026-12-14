@@ -1,0 +1,514 @@
+{
+  "uid": "coraza-operator-dataplane",
+  "title": "Coraza Operator — WAF dataplane",
+  "tags": [
+    "coraza",
+    "data-plane",
+    "operator",
+    "waf"
+  ],
+  "panels": [
+    {
+      "id": 1000,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 1001,
+      "type": "row",
+      "title": "Health summary",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 3
+      }
+    },
+    {
+      "id": 1002,
+      "type": "stat",
+      "title": "Requests reported",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 4
+      },
+      "exprs": [
+        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m]))"
+      ]
+    },
+    {
+      "id": 1003,
+      "type": "stat",
+      "title": "Blocked requests",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 4
+      },
+      "exprs": [
+        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0"
+      ]
+    },
+    {
+      "id": 1004,
+      "type": "stat",
+      "title": "Block ratio",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 4
+      },
+      "exprs": [
+        "(sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0) / sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) and sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) \u003e 0"
+      ]
+    },
+    {
+      "id": 1005,
+      "type": "stat",
+      "title": "Engines not ready",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 4
+      },
+      "exprs": [
+        "count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"} != 1) or vector(0)"
+      ]
+    },
+    {
+      "id": 1006,
+      "type": "stat",
+      "title": "Wasm VMs per pod (min)",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 4
+      },
+      "exprs": [
+        "min((label_replace(max by (namespace, pod) (envoy_wasm_envoy_wasm_runtime_v8_active{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])) or (label_replace(max by (namespace, pod) (envoy_server_live{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])) * 0)"
+      ]
+    },
+    {
+      "id": 1007,
+      "type": "stat",
+      "title": "Gateway 5xx ratio",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 4
+      },
+      "exprs": [
+        "(sum ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\", response_code=~\"5..\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) or sum ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) * 0) / sum ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) and sum ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) \u003e 0"
+      ]
+    },
+    {
+      "id": 1010,
+      "type": "row",
+      "title": "WAF traffic",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      }
+    },
+    {
+      "id": 1011,
+      "type": "timeseries",
+      "title": "Requests by outcome",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "exprs": [
+        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0",
+        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"pass\"}[5m]))",
+        "sum by (outcome) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome!~\"pass|block\"}[5m]))"
+      ]
+    },
+    {
+      "id": 1012,
+      "type": "timeseries",
+      "title": "Block ratio (5m)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "exprs": [
+        "(sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) or sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0) / sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) and sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) \u003e 0"
+      ]
+    },
+    {
+      "id": 1013,
+      "type": "timeseries",
+      "title": "Requests by Engine",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "exprs": [
+        "sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m]))"
+      ]
+    },
+    {
+      "id": 1014,
+      "type": "timeseries",
+      "title": "Blocked requests by Engine",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "exprs": [
+        "sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) or sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0"
+      ]
+    },
+    {
+      "id": 1020,
+      "type": "row",
+      "title": "Attack breakdown",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      }
+    },
+    {
+      "id": 1021,
+      "type": "timeseries",
+      "title": "Blocked requests by category",
+      "row": 1020,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "exprs": [
+        "sum by (category) (rate(coraza_waf_blocked_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m]))"
+      ]
+    },
+    {
+      "id": 1022,
+      "type": "timeseries",
+      "title": "Blocked requests by severity",
+      "row": 1020,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "exprs": [
+        "sum by (severity) (rate(coraza_waf_blocked_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m]))"
+      ]
+    },
+    {
+      "id": 1023,
+      "type": "table",
+      "title": "Blocked requests by category and severity",
+      "row": 1020,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "exprs": [
+        "sum by (category, severity) (increase(coraza_waf_blocked_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[$__range]))"
+      ],
+      "transformationIds": [
+        "organize"
+      ]
+    },
+    {
+      "id": 1030,
+      "type": "row",
+      "title": "Rule analysis",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      }
+    },
+    {
+      "id": 1031,
+      "type": "table",
+      "title": "Top 10 rules by hits",
+      "row": 1030,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 27
+      },
+      "exprs": [
+        "topk(10, sum by (rule_id, outcome) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\"}[$__range])))"
+      ],
+      "transformationIds": [
+        "organize"
+      ]
+    },
+    {
+      "id": 1032,
+      "type": "timeseries",
+      "title": "Top 5 blocking rules",
+      "row": 1030,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
+      },
+      "exprs": [
+        "sum by (rule_id) (rate(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) and on (rule_id) topk(5, sum by (rule_id) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[$__range] @ end())))"
+      ]
+    },
+    {
+      "id": 1040,
+      "type": "row",
+      "title": "Istio traffic",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      }
+    },
+    {
+      "id": 1041,
+      "type": "timeseries",
+      "title": "Gateway responses by status code",
+      "row": 1040,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "exprs": [
+        "sum by (response_code) ((label_replace(label_replace(sum by (source_workload_namespace, source_workload, response_code) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\", response_code!~\"5..\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])))",
+        "sum by (response_code) ((label_replace(label_replace(sum by (source_workload_namespace, source_workload, response_code) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\", response_code=~\"5..\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])))"
+      ]
+    },
+    {
+      "id": 1042,
+      "type": "timeseries",
+      "title": "Gateway 5xx ratio (5m)",
+      "row": 1040,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "exprs": [
+        "(sum by (source_workload_namespace, source_workload) ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\", response_code=~\"5..\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) or sum by (source_workload_namespace, source_workload) ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) * 0) / sum by (source_workload_namespace, source_workload) ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) and sum by (source_workload_namespace, source_workload) ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))) \u003e 0"
+      ]
+    },
+    {
+      "id": 1043,
+      "type": "timeseries",
+      "title": "Gateway request duration (p50, p99)",
+      "row": 1040,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 36
+      },
+      "exprs": [
+        "histogram_quantile(0.50, sum by (le, source_workload_namespace, source_workload) ((label_replace(label_replace(sum by (le, source_workload_namespace, source_workload) (rate(istio_request_duration_milliseconds_bucket{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))))",
+        "histogram_quantile(0.99, sum by (le, source_workload_namespace, source_workload) ((label_replace(label_replace(sum by (le, source_workload_namespace, source_workload) (rate(istio_request_duration_milliseconds_bucket{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))))"
+      ]
+    },
+    {
+      "id": 1044,
+      "type": "timeseries",
+      "title": "WAF-reported vs Gateway requests",
+      "row": 1040,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 36
+      },
+      "exprs": [
+        "sum ((label_replace(label_replace(sum by (source_workload_namespace, source_workload) (rate(istio_requests_total{reporter=\"source\", source_workload_namespace=~\"$namespace\", source_workload=~\"${gateway}-(${gateway_class})\"}[5m])), \"namespace\", \"$1\", \"source_workload_namespace\", \"(.+)\"), \"target_name\", \"$1\", \"source_workload\", \"(.+)-(?:${gateway_class})\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])))",
+        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m]))"
+      ]
+    },
+    {
+      "id": 1050,
+      "type": "row",
+      "title": "Envoy internals",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      }
+    },
+    {
+      "id": 1051,
+      "type": "timeseries",
+      "title": "Wasm VMs per pod",
+      "row": 1050,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "exprs": [
+        "(label_replace(max by (namespace, pod) (envoy_wasm_envoy_wasm_runtime_v8_active{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])) or (label_replace(max by (namespace, pod) (envoy_server_live{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m])) * 0"
+      ]
+    },
+    {
+      "id": 1052,
+      "type": "timeseries",
+      "title": "Wasm VMs created",
+      "row": 1050,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "exprs": [
+        "(label_replace(sum by (namespace, pod) (increase(envoy_wasm_envoy_wasm_runtime_v8_created{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))"
+      ]
+    },
+    {
+      "id": 1053,
+      "type": "timeseries",
+      "title": "Wasm module loads",
+      "row": 1050,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 37
+      },
+      "exprs": [
+        "(label_replace(sum by (namespace, pod) (increase(envoy_wasm_remote_load_cache_hits{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))",
+        "(label_replace(sum by (namespace, pod) (increase(envoy_wasm_remote_load_fetch_failures{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))",
+        "(label_replace(sum by (namespace, pod) (increase(envoy_wasm_remote_load_fetch_successes{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))"
+      ]
+    },
+    {
+      "id": 1054,
+      "type": "timeseries",
+      "title": "Listener updates (LDS)",
+      "row": 1050,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 37
+      },
+      "exprs": [
+        "(label_replace(sum by (namespace, pod) (increase(envoy_listener_manager_lds_update_failure{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))",
+        "(label_replace(sum by (namespace, pod) (increase(envoy_listener_manager_lds_update_rejected{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))",
+        "(label_replace(sum by (namespace, pod) (increase(envoy_listener_manager_lds_update_success{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))"
+      ]
+    },
+    {
+      "id": 1055,
+      "type": "timeseries",
+      "title": "Gateway proxy CPU (cores)",
+      "row": 1050,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 45
+      },
+      "exprs": [
+        "(label_replace(sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\", container=\"istio-proxy\"}[5m])), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))"
+      ]
+    },
+    {
+      "id": 1056,
+      "type": "timeseries",
+      "title": "Gateway proxy memory",
+      "row": 1050,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 45
+      },
+      "exprs": [
+        "(label_replace(max by (namespace, pod) (container_memory_working_set_bytes{namespace=~\"$namespace\", pod=~\"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?\", container=\"istio-proxy\"}), \"target_name\", \"$1\", \"pod\", \"(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?\") and on (namespace, target_name) last_over_time(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\", target_name=~\"$gateway\"}[15m]))"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "title": "Overview",
+      "url": "/d/coraza-operator-overview/coraza-operator-overview?${__url_time_range}"
+    },
+    {
+      "title": "Resource drill-down",
+      "url": "/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}"
+    }
+  ],
+  "variables": [
+    {
+      "name": "DS_PROMETHEUS",
+      "type": "datasource"
+    },
+    {
+      "name": "engine",
+      "type": "query",
+      "definition": "label_values(coraza_engine_info{namespace=~\"$namespace\"}, name)",
+      "multi": true,
+      "includeAll": true
+    },
+    {
+      "name": "gateway",
+      "type": "query",
+      "definition": "label_values(coraza_engine_info{namespace=~\"$namespace\", name=~\"$engine\"}, target_name)",
+      "multi": true,
+      "includeAll": true
+    },
+    {
+      "name": "gateway_class",
+      "type": "textbox"
+    },
+    {
+      "name": "namespace",
+      "type": "query",
+      "definition": "label_values(coraza_engine_info, namespace)",
+      "multi": true,
+      "includeAll": true
+    }
+  ]
+}

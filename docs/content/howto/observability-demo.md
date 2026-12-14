@@ -43,6 +43,7 @@ Dashboards appear under folder **Coraza WAF**:
 
 - **Coraza Operator — Overview** — health summary, validation rates/latency, reconciliation, Kubernetes API & workqueue, ECDS serving
 - **Coraza Operator — Resources** — per-namespace CR drill-down with condition tables
+- **Coraza Operator — WAF dataplane** — WAF traffic and filter health on the Gateways; this demo does not deploy the WAF access-log collector it reads, see [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic#grafana-dashboard" >}})
 
 Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 
@@ -195,6 +196,7 @@ KIND cluster remain (`make clean.cluster.kind` destroys the cluster).
 | `observability.grafana.port-forward` | Forward Grafana to localhost:3000 |
 | `observability.dashboard.generate` | Regenerate dashboard JSON (Go generator) |
 | `observability.dashboard.test` | Run generator unit and golden parity tests |
+| `observability.dashboard.test-update` | Rewrite the golden files from the generator |
 | `observability.dashboard.validate` | Go tests + chart JSON lint (metric refs, size budget) |
 
 ## Troubleshooting

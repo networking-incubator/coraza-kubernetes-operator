@@ -746,6 +746,10 @@ observability.dashboard.generate: ## Regenerate Grafana dashboard JSON via Go Fo
 observability.dashboard.test: ## Run grafana-dashboards unit and golden tests
 	cd tools/grafana-dashboards && go test ./...
 
+.PHONY: observability.dashboard.test-update
+observability.dashboard.test-update: ## Rewrite the grafana-dashboards golden files from the generator
+	cd tools/grafana-dashboards && go test ./internal/dashboards/ -update
+
 .PHONY: observability.dashboard.validate
 observability.dashboard.validate: observability.dashboard.test ## Go tests + lint committed chart dashboard JSON
 	hack/observability/validate-dashboards.sh
@@ -889,6 +893,7 @@ observability.grafana.url: ## Print Grafana URL, credentials, and dashboard link
 	@echo "Dashboards (folder: Coraza WAF):"
 	@echo "  - Coraza Operator — Overview:   /d/coraza-operator-overview"
 	@echo "  - Coraza Operator — Resources:  /d/coraza-operator-resources"
+	@echo "  - Coraza Operator — WAF dataplane: /d/coraza-operator-dataplane"
 
 # -------------------------------------------------------------------------------
 # Documentation

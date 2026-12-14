@@ -312,6 +312,12 @@ sum(rate(coraza_waf_requests_total{outcome="block"}[5m]))
 clamp_min(sum(rate(coraza_waf_requests_total[5m])), 1e-9)
 ```
 
+## Grafana dashboard
+
+When the chart's Grafana dashboards are enabled (`metrics.grafanaDashboard.enabled=true`), the **Coraza Operator — WAF dataplane** dashboard shows these metrics: requests by outcome, the block ratio, and blocks per Engine, category and severity. Pick the Engine's namespace, the Engine and its Gateway at the top of the dashboard.
+
+Its Gateway panels read metrics the operator does not provide: the **Wasm VMs per pod (min)** and **Gateway 5xx ratio** stats and the **Istio traffic** and **Envoy internals** rows need your platform to scrape the Gateway pods' Istio and Envoy metrics (`/stats/prometheus` on port `15020`) and the kubelet's cAdvisor metrics. They find a Gateway's pods by their name, `<gateway>-<class>`: set **Gateway class** when your Gateways use a GatewayClass other than `istio` or `openshift-default`. Its **Rule analysis** row stays empty with this collector, which produces no per-rule metric.
+
 ## Metrics reference
 
 | Metric | Type | Labels |

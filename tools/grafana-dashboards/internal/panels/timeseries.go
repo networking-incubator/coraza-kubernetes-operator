@@ -36,7 +36,7 @@ const ProblemHue = "red"
 // problemSeries matches legends of series that count problems, so they stay
 // warm whatever the panel's hue. Grafana reads /.../i as a substring regex; a
 // word counts only at the start or after a space, so a pod name never matches.
-const problemSeries = "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+const problemSeries = "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
 
 // TimeseriesPanel builds a timeseries panel: series in shades of one calm hue,
 // problem series in ProblemHue.

@@ -8,7 +8,7 @@ The dashboards are Go code in `tools/grafana-dashboards/`, built with the [Grafa
 
 1. Change the Go code in `internal/dashboards/` (layout, panels, queries) or `internal/panels/` (shared panel styling).
 2. Run `make observability.dashboard.generate` to rewrite the chart JSON.
-3. Run `(cd tools/grafana-dashboards && go test ./internal/dashboards/ -update)` to rewrite the golden file `testdata/golden/*.semantic.json`, and review its diff.
+3. Run `make observability.dashboard.test-update` to rewrite the golden files `testdata/golden/*.semantic.json`, and review their diff.
 4. Run `make observability.dashboard.validate` and `make helm.validate`.
 5. Check each new query against a live Prometheus, and look at the rendered dashboard: `make observability.demo` on a KIND cluster, then `make observability.grafana.port-forward`.
 
@@ -24,13 +24,21 @@ The Overview reads top to bottom in three tiers: what needs attention, then the 
 | 2. First questions | **ECDS delivery** ("is WAF configuration reaching Gateways?"), **Reconciliation** ("are controllers converging?") | Open |
 | 3. Detail | **ECDS security & internals**, **Validation**, **Kubernetes API & workqueue**, **Resource counts by namespace** (tables last) | Collapsed |
 
+The WAF dataplane dashboard uses the same tiers, with panel IDs from 1000:
+
+| Tier | Rows | State on load |
+|---|---|---|
+| 1. Health stats | **Health summary**: WAF traffic, Engine readiness, Wasm VMs and the Gateway 5xx ratio | Open |
+| 2. First questions | **WAF traffic** ("what does the WAF do with Gateway traffic?") | Open |
+| 3. Detail | **Attack breakdown**, **Rule analysis**, **Istio traffic**, **Envoy internals** | Collapsed |
+
 Rules:
 
-- **At most 20 data panels visible on load.** About 7±2 panels fit on one screen. `TestBuildOverview` fails past `maxVisibleDataPanels`, so put new detail in a collapsed row rather than raising the limit. Collapsed rows also run their queries only when opened.
+- **At most 20 data panels visible on load.** About 7±2 panels fit on one screen. `TestBuildOverview` and `TestBuildDataplane` fail past `maxVisibleDataPanels`, so put new detail in a collapsed row rather than raising the limit. Collapsed rows also run their queries only when opened.
 - **Order rows by the question the reader asks, most user-facing first.** Whether Gateways get their WAF configuration comes before controller internals.
 - **Build rows with `section` and `addSection`.** They place two panels per line, give an odd last panel the full width, and nest a collapsed row's panels inside it. Do not hand-write `GridPos` for panels in a row.
-- **Every panel has a description** that says what it shows and, for a problem metric, which alert watches it. `TestBuildOverview` enforces it.
-- **Keep panel IDs stable.** Links can point at a panel by ID (`viewPanel`). Give a new panel a new ID; `TestBuildOverview` rejects duplicates.
+- **Every panel has a description** that says what it shows and, for a problem metric, which alert watches it. `TestBuildOverview` and `TestBuildDataplane` enforce it.
+- **Keep panel IDs stable.** Links can point at a panel by ID (`viewPanel`). Give a new panel a new ID; `TestBuildOverview` and `TestBuildDataplane` reject duplicates.
 - **One click from a problem to its detail.** A stat that counts broken resources links to the Resources dashboard through `resourcesDrillDown()`.
 
 ## Color

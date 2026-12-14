@@ -1,0 +1,474 @@
+package dashboards
+
+import (
+	cog "github.com/grafana/grafana-foundation-sdk/go/cog"
+	"github.com/grafana/grafana-foundation-sdk/go/common"
+	"github.com/grafana/grafana-foundation-sdk/go/dashboard"
+	"github.com/grafana/grafana-foundation-sdk/go/text"
+
+	"github.com/networking-incubator/coraza-kubernetes-operator/tools/grafana-dashboards/internal/panels"
+	"github.com/networking-incubator/coraza-kubernetes-operator/tools/grafana-dashboards/internal/prom"
+)
+
+// The WAF dataplane dashboard reads top to bottom: filter health stats, then
+// the time series that answer "what does the WAF do with Gateway traffic?",
+// then collapsed rows for attacks, rules, Gateway traffic and Envoy internals.
+// Its panel IDs start at 1000, apart from the other dashboards' ranges.
+//
+// envoy-coraza publishes no Prometheus metrics. It sets filter state that the
+// Engine's coraza-als-<engine> access logger sends to a platform-owned
+// collector, which counts the records into coraza_waf_requests_total and
+// coraza_waf_blocked_requests_total (docs/content/howto/monitoring-waf-traffic.md).
+// Istio, Envoy and cAdvisor metrics come from the platform's own scrape.
+
+const (
+	// dataplaneHealthEndY is the first line below the health stat row.
+	dataplaneHealthEndY uint32 = 8
+
+	// dataplaneWindow is the rate window of every dataplane stat and graph.
+	dataplaneWindow = "[5m]"
+
+	// wafSelector scopes coraza_waf_* series to the selected Engines. The
+	// collector's ServiceMonitor keeps the Engine's namespace in the namespace
+	// label only with honorLabels: true.
+	wafSelector = `namespace=~"$namespace", engine=~"$engine"`
+
+	// workloadLabels are Istio's labels for the workload that sent a request;
+	// a Gateway reports as the source of the requests it proxies.
+	workloadLabels = "source_workload_namespace, source_workload"
+
+	// gatewayIstioSelector narrows Istio request metrics to the selected
+	// Gateways' Deployments, which Istio names <gateway>-<class>.
+	gatewayIstioSelector = `reporter="source", source_workload_namespace=~"$namespace", ` +
+		`source_workload=~"${gateway}-(${gateway_class})"`
+
+	// gatewayPodSelector narrows per-pod Envoy and cAdvisor metrics to the
+	// selected Gateways' pods, <gateway>-<class>-<hash>-<suffix>. A long name
+	// loses its last dash: the API server cuts a generated name to 58
+	// characters before it appends the suffix.
+	gatewayPodSelector = `namespace=~"$namespace", pod=~"${gateway}-(${gateway_class})-[^-]+(-[^-]+)?"`
+
+	// engineTargets is one series per selected Engine, its Gateway in
+	// target_name. The selectors above also match a Gateway of the same name in
+	// another selected namespace; joining on (namespace, target_name) keeps
+	// only the Gateways the Engines protect. The last 15m bridge an operator
+	// restart, when the series is gone until the Engines reconcile again.
+	engineTargets = `last_over_time(coraza_engine_info{namespace=~"$namespace", name=~"$engine", target_name=~"$gateway"}[15m])`
+)
+
+// BuildDataplane generates the WAF dataplane dashboard.
+func BuildDataplane() (dashboard.Dashboard, error) {
+	builder := dataplaneBaseBuilder()
+	addDataplaneIntro(builder)
+	addDataplaneHealth(builder)
+	y := dataplaneHealthEndY
+	for _, s := range []section{
+		wafTraffic(),
+		attackBreakdown(),
+		ruleAnalysis(),
+		istioTraffic(),
+		envoyInternals(),
+	} {
+		y = addSection(builder, s, y)
+	}
+	return builder.Build()
+}
+
+func addDataplaneIntro(builder *dashboard.DashboardBuilder) {
+	builder.WithPanel(text.NewPanelBuilder().
+		Id(1000).
+		Title("").
+		GridPos(dashboard.GridPos{H: 3, W: 24, X: 0, Y: 0}).
+		Mode(text.TextModeMarkdown).
+		Content(
+			"WAF traffic and filter health on the Gateways that Coraza Engines protect. " +
+				"Request and block counts come from the WAF access-log collector (`coraza_waf_*`; see the " +
+				"*Monitoring WAF traffic* guide), because the bundled envoy-coraza filter publishes no Prometheus " +
+				"metrics; the Gateway panels read the platform's own Istio, Envoy and cAdvisor metrics and find " +
+				"the Gateways through the operator's Engine metrics and **Gateway class**. Use **Overview** " +
+				"(top-right link) for WAF configuration delivery and **Resource drill-down** for per-Engine status.",
+		),
+	)
+}
+
+// addDataplaneHealth adds the stat row. No alert watches the traffic stats,
+// so they stay calm; only a broken Engine or filter takes a color.
+func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
+	builder.WithRow(dashboard.NewRowBuilder("Health summary").
+		Id(1001).
+		GridPos(dashboard.GridPos{H: 1, W: 24, X: 0, Y: 3}),
+	)
+
+	calm := []panels.ThresholdStep{{Color: "text"}}
+	health := []healthStat{
+		{
+			title:       "Requests reported",
+			expr:        wafRequests("", ""),
+			description: "Gateway requests the WAF access logs reported for the selected Engines, per second over 5m. No data means no request reached a Gateway whose Engine has observability enabled, or its logs do not reach a collector that Prometheus scrapes.",
+			unit:        "reqps",
+			steps:       calm,
+			graph:       common.BigValueGraphModeArea,
+		},
+		{
+			title:       "Blocked requests",
+			expr:        wafBlocked(""),
+			description: "Requests the WAF blocked, per second over 5m: the blocked line of Requests by outcome. It reads 0 while requests are reported and none is blocked.",
+			unit:        "reqps",
+			steps:       calm,
+			graph:       common.BigValueGraphModeArea,
+		},
+		{
+			title:       "Block ratio",
+			expr:        blockRatio(""),
+			description: "Blocked requests per request reported over 5m, across the selected Engines: the window the Block ratio graph uses. No data when no request was reported. Passed requests are inferred from access logs, so this is a share of logged Gateway requests.",
+			unit:        "percentunit",
+			steps:       calm,
+			graph:       common.BigValueGraphModeArea,
+		},
+		{
+			title:       "Engines not ready",
+			expr:        `count(coraza_engine_condition{condition="Ready", namespace=~"$namespace", name=~"$engine"} != 1) or vector(0)`,
+			description: "Selected Engines whose Ready condition is not True; their Gateways may not run the latest WAF configuration. CorazaEngineNotReady fires when any Engine stays not ready for 5m. Open Resource drill-down to find them.",
+			unit:        "none",
+			steps:       []panels.ThresholdStep{{Color: "text"}, {Value: floatPtr(1), Color: "red"}},
+			links:       []cog.Builder[dashboard.DashboardLink]{resourcesDrillDown()},
+		},
+		{
+			title:       "Wasm VMs per pod (min)",
+			expr:        "min(" + wasmVMsByPod() + ")",
+			description: "Fewest Wasm VMs on any selected Gateway pod: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. No chart alert watches it. No data when the platform does not scrape the Gateways' Envoy stats.",
+			unit:        "none",
+			steps:       []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "text"}},
+		},
+		{
+			title:       "Gateway 5xx ratio",
+			expr:        gatewayErrorRatio(""),
+			description: "5xx responses per response the selected Gateways sent over 5m, from Istio: the window the Gateway 5xx ratio graph uses. It includes upstream errors and the WAF connector's 501, 502 and 503 refusals, which the WAF metrics count as passed. No data when the Gateways sent nothing or Istio metrics are not scraped.",
+			unit:        "percentunit",
+			steps:       calm,
+			graph:       common.BigValueGraphModeArea,
+		},
+	}
+
+	addStatRow(builder, health, 1002, 4)
+}
+
+// sumBy sums v by labels, a comma-separated list, or into one series when
+// labels is empty.
+func sumBy(labels, v string) string {
+	if labels == "" {
+		return "sum (" + v + ")"
+	}
+	return "sum by (" + labels + ") (" + v + ")"
+}
+
+// wafRequests is the rate of requests the WAF access logs reported for the
+// selected Engines, summed by labels. matcher, when set, is one more label
+// matcher.
+func wafRequests(by, matcher string) string {
+	selector := wafSelector
+	if matcher != "" {
+		selector += ", " + matcher
+	}
+	return sumBy(by, "rate(coraza_waf_requests_total{"+selector+"}"+dataplaneWindow+")")
+}
+
+// wafBlocked is the rate of blocked requests. The block series exists only
+// after a first block, so it defaults to 0 wherever requests were reported.
+func wafBlocked(by string) string {
+	return wafRequests(by, `outcome="block"`) + " or " + wafRequests(by, "") + " * 0"
+}
+
+// blockRatio is blocked requests per request reported. The stat and the graph
+// share it so they cannot disagree.
+func blockRatio(by string) string {
+	requests := wafRequests(by, "")
+	return "(" + wafBlocked(by) + ") / " + requests + " and " + requests + " > 0"
+}
+
+// onGatewayWorkloads keeps the series of v, which carry Istio's workload
+// labels, whose workload is a selected Gateway in the Engine's namespace.
+func onGatewayWorkloads(v string) string {
+	return `(label_replace(label_replace(` + v + `, "namespace", "$1", "source_workload_namespace", "(.+)"), ` +
+		`"target_name", "$1", "source_workload", "(.+)-(?:${gateway_class})") and on (namespace, target_name) ` +
+		engineTargets + `)`
+}
+
+// onGatewayPods keeps the series of v, which carry namespace and pod, whose pod
+// belongs to a selected Gateway in the Engine's namespace.
+func onGatewayPods(v string) string {
+	return `(label_replace(` + v + `, "target_name", "$1", "pod", "(.+)-(?:${gateway_class})-[^-]+(?:-[^-]+)?") ` +
+		`and on (namespace, target_name) ` + engineTargets + `)`
+}
+
+// gatewayResponses is the rate of responses the selected Gateways sent, as
+// Istio counts them, summed by labels. matcher, when set, is one more label
+// matcher.
+func gatewayResponses(by, matcher string) string {
+	selector := gatewayIstioSelector
+	if matcher != "" {
+		selector += ", " + matcher
+	}
+	inner := workloadLabels
+	if by != "" && by != workloadLabels {
+		inner += ", " + by
+	}
+	return sumBy(by, onGatewayWorkloads(sumBy(inner, "rate(istio_requests_total{"+selector+"}"+dataplaneWindow+")")))
+}
+
+// gatewayErrorRatio is 5xx responses per response the selected Gateways sent.
+// A 5xx series exists only after a first 5xx, so it defaults to 0.
+func gatewayErrorRatio(by string) string {
+	responses := gatewayResponses(by, "")
+	return "(" + gatewayResponses(by, `response_code=~"5.."`) + " or " + responses + " * 0) / " +
+		responses + " and " + responses + " > 0"
+}
+
+// istioDurationQuantile is a request duration quantile per Gateway workload.
+func istioDurationQuantile(q string) string {
+	buckets := sumBy("le, "+workloadLabels,
+		"rate(istio_request_duration_milliseconds_bucket{"+gatewayIstioSelector+"}"+dataplaneWindow+")")
+	return "histogram_quantile(" + q + ", " + sumBy("le, "+workloadLabels, onGatewayWorkloads(buckets)) + ")"
+}
+
+// gatewayPodGauge is a gauge's value on each selected Gateway pod. matcher,
+// when set, is one more label matcher.
+func gatewayPodGauge(metric, matcher string) string {
+	selector := gatewayPodSelector
+	if matcher != "" {
+		selector += ", " + matcher
+	}
+	return onGatewayPods("max by (namespace, pod) (" + metric + "{" + selector + "})")
+}
+
+// gatewayPodIncrease is a counter's increase on each selected Gateway pod.
+func gatewayPodIncrease(metric string) string {
+	return onGatewayPods(sumBy("namespace, pod", "increase("+metric+"{"+gatewayPodSelector+"}"+dataplaneWindow+")"))
+}
+
+// wasmVMsByPod is the Wasm VMs running on each selected Gateway pod. Envoy
+// creates the gauge with its first VM, so a pod that never loaded the WAF
+// reads 0 through envoy_server_live, which every Envoy has. The stat shows the
+// lowest pod and the graph every pod.
+func wasmVMsByPod() string {
+	return gatewayPodGauge("envoy_wasm_envoy_wasm_runtime_v8_active", "") + " or " +
+		gatewayPodGauge("envoy_server_live", "") + " * 0"
+}
+
+func countTable(cfg panels.CountTableConfig) placed {
+	return func(pos dashboard.GridPos) cog.Builder[dashboard.Panel] {
+		cfg.GridPos = pos
+		return panels.CountTable(cfg)
+	}
+}
+
+// wafTraffic answers "what does the WAF do with Gateway traffic?".
+func wafTraffic() section {
+	return section{id: 1010, title: "WAF traffic", height: 8, panels: []placed{
+		series(panels.TimeseriesPanelConfig{
+			ID:          1011,
+			Title:       "Requests by outcome",
+			Description: "Requests the WAF access logs reported for the selected Engines, by outcome (5m rate). Passed is inferred: the collector counts each logged Gateway request without a WAF block as passed, including requests the WAF connector refused, such as 421 for a host no policy covers, and requests it did not inspect. A collector that reports other outcomes adds a line for each.",
+			Unit:        "reqps",
+			Queries: []prom.QuerySpec{
+				{Expr: wafRequests("", `outcome="pass"`), Legend: "passed"},
+				{Expr: wafBlocked(""), Legend: "blocked"},
+				{Expr: wafRequests("outcome", `outcome!~"pass|block"`), Legend: "{{outcome}}"},
+			},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1012,
+			Title:       "Block ratio (5m)",
+			Description: "Blocked requests per request reported, per Engine, over 5m; the Block ratio stat is the same ratio across the selected Engines. No data when an Engine reported no request. A rise is an attack, or a rule that started matching legitimate traffic.",
+			Unit:        "percentunit",
+			Hue:         panels.ProblemHue,
+			SoftMax:     floatPtr(1),
+			Queries:     []prom.QuerySpec{{Expr: blockRatio("namespace, engine"), Legend: "{{namespace}}/{{engine}}"}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1013,
+			Title:       "Requests by Engine",
+			Description: "Requests reported per Engine, every outcome together (5m rate). An Engine missing here sends no access logs: check its observability mode, its ObservabilityReady condition and the collector.",
+			Unit:        "reqps",
+			Queries:     []prom.QuerySpec{{Expr: wafRequests("namespace, engine", ""), Legend: "{{namespace}}/{{engine}}"}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1014,
+			Title:       "Blocked requests by Engine",
+			Description: "Requests the WAF blocked per Engine (5m rate); together they make the blocked line of Requests by outcome.",
+			Unit:        "reqps",
+			Hue:         panels.ProblemHue,
+			Queries:     []prom.QuerySpec{{Expr: wafBlocked("namespace, engine"), Legend: "{{namespace}}/{{engine}}"}},
+		}),
+	}}
+}
+
+// attackBreakdown splits blocks by what the blocking rule says about the attack.
+func attackBreakdown() section {
+	blocked := "coraza_waf_blocked_requests_total{" + wafSelector + "}"
+	return section{id: 1020, title: "Attack breakdown", collapsed: true, height: 8, panels: []placed{
+		series(panels.TimeseriesPanelConfig{
+			ID:          1021,
+			Title:       "Blocked requests by category",
+			Description: "Blocked requests by attack category (5m rate): the lowercase suffix of the blocking rule's first attack- tag, such as sqli, or other. With CRS anomaly scoring the blocking rule is 949110, which has no attack tag, so most blocks read other; a rule that blocks on its own shows its category.",
+			Unit:        "reqps",
+			Hue:         panels.ProblemHue,
+			Queries:     []prom.QuerySpec{{Expr: sumBy("category", "rate("+blocked+dataplaneWindow+")"), Legend: "{{category}}"}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1022,
+			Title:       "Blocked requests by severity",
+			Description: "Blocked requests by the severity of the blocking rule (5m rate), in lowercase: critical, error, warning and so on. unknown means the rule sets no severity, as CRS 949110 does.",
+			Unit:        "reqps",
+			Hue:         panels.ProblemHue,
+			Queries:     []prom.QuerySpec{{Expr: sumBy("severity", "rate("+blocked+dataplaneWindow+")"), Legend: "{{severity}}"}},
+		}),
+		countTable(panels.CountTableConfig{
+			ID:          1023,
+			Title:       "Blocked requests by category and severity",
+			Description: "Blocked requests over the dashboard time range by category and severity, largest first; the graphs above say what the labels mean.",
+			Expr:        sumBy("category, severity", "increase("+blocked+"[$__range])"),
+			Labels:      []string{"category", "severity"},
+			CountName:   "Blocked",
+		}),
+	}}
+}
+
+// ruleAnalysis reads the per-rule counter of the driver metrics contract.
+func ruleAnalysis() section {
+	hits := "coraza_waf_rule_hits_total{" + wafSelector + "}"
+	blockingHits := "coraza_waf_rule_hits_total{" + wafSelector + `, outcome="block"}`
+	return section{id: 1030, title: "Rule analysis", collapsed: true, height: 8, panels: []placed{
+		countTable(panels.CountTableConfig{
+			ID:          1031,
+			Title:       "Top 10 rules by hits",
+			Description: "The ten rule and outcome pairs with the most hits over the dashboard time range, from coraza_waf_rule_hits_total in the driver metrics contract (top 200 rules per Engine, the rest as other). The bundled envoy-coraza filter and the sample collector do not produce it, so this row has no data until a driver or collector does.",
+			Expr:        "topk(10, " + sumBy("rule_id, outcome", "increase("+hits+"[$__range])") + ")",
+			Labels:      []string{"rule_id", "outcome"},
+			CountName:   "Hits",
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1032,
+			Title:       "Top 5 blocking rules",
+			Description: "Blocking hits per second (5m rate) of the five rules with the most blocking hits over the dashboard time range, from coraza_waf_rule_hits_total; see Top 10 rules by hits for when it has data.",
+			Unit:        "ops",
+			Hue:         panels.ProblemHue,
+			Queries: []prom.QuerySpec{{
+				Expr: sumBy("rule_id", "rate("+blockingHits+dataplaneWindow+")") + " and on (rule_id) topk(5, " +
+					sumBy("rule_id", "increase("+blockingHits+"[$__range] @ end())") + ")",
+				Legend: "rule {{rule_id}}",
+			}},
+		}),
+	}}
+}
+
+// istioTraffic shows what the selected Gateways answered, from Istio's metrics.
+func istioTraffic() section {
+	return section{id: 1040, title: "Istio traffic", collapsed: true, height: 8, panels: []placed{
+		series(panels.TimeseriesPanelConfig{
+			ID:          1041,
+			Title:       "Gateway responses by status code",
+			Description: "Responses the selected Gateways sent per second by HTTP status (5m rate, Istio istio_requests_total). A WAF block answers with its rule's status, 403 by default; the WAF connector refuses with 400, 413, 415, 421, 431, 501, 502 or 503. 5xx lines are red.",
+			Unit:        "reqps",
+			Queries: []prom.QuerySpec{
+				{Expr: gatewayResponses("response_code", `response_code!~"5.."`), Legend: "{{response_code}}"},
+				{Expr: gatewayResponses("response_code", `response_code=~"5.."`), Legend: "{{response_code}} error"},
+			},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1042,
+			Title:       "Gateway 5xx ratio (5m)",
+			Description: "5xx responses per response, per Gateway workload (namespace/Deployment), over 5m; the Gateway 5xx ratio stat is the same ratio across the selected Gateways. No data when a Gateway sent nothing.",
+			Unit:        "percentunit",
+			Hue:         panels.ProblemHue,
+			SoftMax:     floatPtr(1),
+			Queries: []prom.QuerySpec{{
+				Expr:   gatewayErrorRatio(workloadLabels),
+				Legend: "{{source_workload_namespace}}/{{source_workload}}",
+			}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1043,
+			Title:       "Gateway request duration (p50, p99)",
+			Description: "Request duration at the selected Gateways, which includes WAF inspection and the backend: median and 99th percentile per Gateway workload (Istio istio_request_duration_milliseconds).",
+			Unit:        "ms",
+			Queries: []prom.QuerySpec{
+				{Expr: istioDurationQuantile("0.99"), Legend: "{{source_workload_namespace}}/{{source_workload}} p99"},
+				{Expr: istioDurationQuantile("0.50"), Legend: "{{source_workload_namespace}}/{{source_workload}} p50"},
+			},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1044,
+			Title:       "WAF-reported vs Gateway requests",
+			Description: "Requests the WAF access logs reported for the selected Engines next to the requests Istio counted on the selected Gateways (5m rate). When the Gateway picker holds those Engines' Gateways, as with All, the two lines track each other while every selected Engine has observability enabled; a WAF line below the Gateway line means access logs are lost on the way to the collector.",
+			Unit:        "reqps",
+			Queries: []prom.QuerySpec{
+				{Expr: wafRequests("", ""), Legend: "WAF-reported"},
+				{Expr: gatewayResponses("", ""), Legend: "Gateway (Istio)"},
+			},
+		}),
+	}}
+}
+
+// envoyInternals shows the WAF filter's runtime inside the Gateway proxies.
+func envoyInternals() section {
+	return section{id: 1050, title: "Envoy internals", collapsed: true, height: 8, panels: []placed{
+		series(panels.TimeseriesPanelConfig{
+			ID:          1051,
+			Title:       "Wasm VMs per pod",
+			Description: "Wasm VMs running on each selected Gateway pod (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line.",
+			Unit:        "none",
+			Queries:     []prom.QuerySpec{{Expr: wasmVMsByPod(), Legend: "{{pod}}"}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1052,
+			Title:       "Wasm VMs created",
+			Description: "Wasm VMs each selected Gateway pod created (5m increase). Envoy creates them when a pod starts and when the VM's identity changes: a new WAF module, or a new delivery tag in the VM ID, which the operator sets after it restarts or a proxy rejects a configuration. Other rule updates reuse the running VMs.",
+			Unit:        "none",
+			Queries:     []prom.QuerySpec{{Expr: gatewayPodIncrease("envoy_wasm_envoy_wasm_runtime_v8_created"), Legend: "{{pod}} created"}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1053,
+			Title:       "Wasm module loads",
+			Description: "WAF module downloads from the operator's asset server per selected Gateway pod, and loads served from Envoy's module cache (5m increase). A fetch failure keeps a new module from loading; compare WASM asset requests on the Overview.",
+			Unit:        "none",
+			Queries: []prom.QuerySpec{
+				{Expr: gatewayPodIncrease("envoy_wasm_remote_load_fetch_successes"), Legend: "{{pod}} fetched"},
+				{Expr: gatewayPodIncrease("envoy_wasm_remote_load_cache_hits"), Legend: "{{pod}} cache hit"},
+				{Expr: gatewayPodIncrease("envoy_wasm_remote_load_fetch_failures"), Legend: "{{pod}} fetch failure"},
+			},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1054,
+			Title:       "Listener updates (LDS)",
+			Description: "Listener configuration from istiod that each selected Gateway pod accepted, rejected or failed to fetch (5m increase). The WAF filter and its access logger reach the listeners through EnvoyFilters in these updates; after a rejection the pod keeps its previous listeners.",
+			Unit:        "none",
+			Queries: []prom.QuerySpec{
+				{Expr: gatewayPodIncrease("envoy_listener_manager_lds_update_success"), Legend: "{{pod}} accepted"},
+				{Expr: gatewayPodIncrease("envoy_listener_manager_lds_update_rejected"), Legend: "{{pod}} rejected"},
+				{Expr: gatewayPodIncrease("envoy_listener_manager_lds_update_failure"), Legend: "{{pod}} failure"},
+			},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1055,
+			Title:       "Gateway proxy CPU (cores)",
+			Description: "CPU the istio-proxy container of each selected Gateway pod uses (cAdvisor, 5m rate), WAF inspection included; it grows with the rules in force and the bodies inspected.",
+			Unit:        "short",
+			Queries: []prom.QuerySpec{{
+				Expr: onGatewayPods(sumBy("namespace, pod",
+					"rate(container_cpu_usage_seconds_total{"+gatewayPodSelector+`, container="istio-proxy"}`+dataplaneWindow+")")),
+				Legend: "{{pod}}",
+			}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1056,
+			Title:       "Gateway proxy memory",
+			Description: "Working-set memory of the istio-proxy container of each selected Gateway pod (cAdvisor), Wasm VMs included. Each WAF root context, one per Envoy worker, may retain 64 MiB of bodies, and Wasm memory never shrinks, so a peak stays.",
+			Unit:        "bytes",
+			Queries: []prom.QuerySpec{{
+				Expr:   gatewayPodGauge("container_memory_working_set_bytes", `container="istio-proxy"`),
+				Legend: "{{pod}}",
+			}},
+		}),
+	}}
+}

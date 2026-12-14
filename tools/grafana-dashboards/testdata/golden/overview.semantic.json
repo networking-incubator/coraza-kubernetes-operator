@@ -697,6 +697,10 @@
     {
       "title": "Resource drill-down",
       "url": "/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}"
+    },
+    {
+      "title": "WAF dataplane",
+      "url": "/d/coraza-operator-dataplane/coraza-operator-dataplane?${__url_time_range}"
     }
   ],
   "variables": [
