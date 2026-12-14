@@ -38,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/managedfields"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
@@ -221,7 +220,7 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 	if ws == nil {
 		err := fmt.Errorf("target is required: cannot derive workload selector")
 		logError(log, req, "Engine", err, "Invalid target configuration")
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidConfiguration", err.Error()); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "InvalidConfiguration", err.Error()); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		return ctrl.Result{}, err
@@ -229,7 +228,7 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 
 	binary, err := r.resolveBinaryRef(engine)
 	if err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidConfiguration", err.Error()); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "InvalidConfiguration", err.Error()); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		return ctrl.Result{}, err
@@ -248,13 +247,9 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 	logDebug(log, req, "Engine", "Rendering Engine configuration")
 	input := engineRenderInput(engine, ruleSet, content, contentHash, binary)
 	engineKey := types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}
-	var verifiedEntry *engineRenderCacheEntry
-	if accepted.hasCachedRender {
-		verifiedEntry = &accepted.cachedRender
-	}
-	artifact, failureMessage, err := r.renderEngineArtifact(engineKey, input, accepted.contentLimits, verifiedEntry)
+	artifact, failureMessage, err := r.renderEngineArtifact(engineKey, input, accepted.contentLimits, accepted.cachedRender)
 	if err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RenderFailed", failureMessage); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "RenderFailed", failureMessage); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		return ctrl.Result{}, err
@@ -280,7 +275,7 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 	// Apply NetworkPolicy first: the WAF must never be attached without its
 	// intended network restrictions.
 	if err := r.applyNetworkPolicy(ctx, log, req, engine); err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "NetworkPolicyFailed", fmt.Sprintf("Failed to apply NetworkPolicy: %v", err)); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "NetworkPolicyFailed", fmt.Sprintf("Failed to apply NetworkPolicy: %v", err)); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		return ctrl.Result{}, err
@@ -297,14 +292,13 @@ func (r *EngineReconciler) provisionWasmDriver(ctx context.Context, log logr.Log
 		return ctrl.Result{}, err
 	}
 
-	result = ctrl.Result{}
 	if applied != failurePolicy {
 		// Status-only updates do not bump the Engine generation, so the
 		// generation-gated watch will not fire. Requeue to converge a deferred
 		// bootstrap weakening after the accepted configuration exists.
-		result = earlierRequeue(result, bootstrapConvergeRetryAfter)
+		return ctrl.Result{RequeueAfter: bootstrapConvergeRetryAfter}, nil
 	}
-	return result, nil
+	return ctrl.Result{}, nil
 }
 
 // acceptedRuleSet has verified the RuleSet's accepted content for this Engine.
@@ -316,9 +310,9 @@ type acceptedRuleSet struct {
 	contentHash      string
 	inputFingerprint string
 	contentLimits    contentLimitSummary
-	// A fast-path result must carry its verified cache entry through rendering.
-	cachedRender    engineRenderCacheEntry
-	hasCachedRender bool
+	// A fast-path result must carry its verified cache entry through rendering;
+	// nil otherwise.
+	cachedRender *engineRenderCacheEntry
 }
 
 // acceptedRuleSetContent waits for the referenced RuleSet to accept the current
@@ -336,7 +330,7 @@ func (r *EngineReconciler) acceptedRuleSetContent(
 	if err := r.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: engine.Spec.RuleSet.Name}, &ruleSet); err != nil {
 		if apierrors.IsNotFound(err) {
 			msg := fmt.Sprintf("RuleSet %s not found", engine.Spec.RuleSet.Name)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetNotFound", msg, func() { clearAcceptedConfiguration(engine) }); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "RuleSetNotFound", msg, func() { clearAcceptedConfiguration(engine) }); patchErr != nil {
 				return nil, ctrl.Result{}, patchErr
 			}
 			return nil, ctrl.Result{}, err
@@ -364,7 +358,7 @@ func (r *EngineReconciler) acceptedRuleSetContent(
 		// relies on assemble.Fingerprint's precondition that each input's
 		// UID+generation matches the spec represented by cached content.
 		if err := validateContentLimitSummary(entry.contentLimits, r.Limits.WithDefaults()); err != nil {
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidRuleSet", fmt.Sprintf("RuleSet %s content exceeds delivery limits: %v", ruleSet.Name, err)); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "InvalidRuleSet", fmt.Sprintf("RuleSet %s content exceeds delivery limits: %v", ruleSet.Name, err)); patchErr != nil {
 				return nil, ctrl.Result{}, patchErr
 			}
 			return nil, ctrl.Result{}, err
@@ -375,8 +369,7 @@ func (r *EngineReconciler) acceptedRuleSetContent(
 			contentHash:      acceptedContentHash,
 			inputFingerprint: inputFingerprint,
 			contentLimits:    entry.contentLimits,
-			cachedRender:     entry,
-			hasCachedRender:  true,
+			cachedRender:     &entry,
 		}, ctrl.Result{}, nil
 	}
 
@@ -389,7 +382,7 @@ func (r *EngineReconciler) acceptedRuleSetContent(
 	}
 	content, err := assemble.Assemble(inputs)
 	if err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidRuleSet", fmt.Sprintf("Failed to assemble RuleSet content: %v", err)); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "InvalidRuleSet", fmt.Sprintf("Failed to assemble RuleSet content: %v", err)); patchErr != nil {
 			return nil, ctrl.Result{}, patchErr
 		}
 		return nil, ctrl.Result{}, err
@@ -411,7 +404,7 @@ func (r *EngineReconciler) acceptedRuleSetContent(
 	// checked it; the accepted configuration keeps serving.
 	contentLimits, err := summarizeAndValidateContentLimits(content, r.Limits.WithDefaults())
 	if err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidRuleSet", fmt.Sprintf("RuleSet %s content exceeds delivery limits: %v", ruleSet.Name, err)); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "InvalidRuleSet", fmt.Sprintf("RuleSet %s content exceeds delivery limits: %v", ruleSet.Name, err)); patchErr != nil {
 			return nil, ctrl.Result{}, patchErr
 		}
 		return nil, ctrl.Result{}, err
@@ -444,7 +437,7 @@ func (r *EngineReconciler) ruleSetInputsUnavailable(
 	if acceptedRecordUnjustified(engine, ruleSet) {
 		clear = append(clear, func() { clearAcceptedConfiguration(engine) })
 	}
-	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetInputsUnavailable", fmt.Sprintf("Failed to load RuleSet inputs: %v", err), clear...); patchErr != nil {
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "RuleSetInputsUnavailable", fmt.Sprintf("Failed to load RuleSet inputs: %v", err), clear...); patchErr != nil {
 		return nil, ctrl.Result{}, patchErr
 	}
 	return nil, ctrl.Result{}, err
@@ -522,17 +515,14 @@ func (r *EngineReconciler) awaitRuleSetAcceptance(ctx context.Context, log logr.
 		conditionStale = true
 	}
 	if conditionStale || (clearAccepted && engine.Status.AcceptedConfiguration != nil) {
-		patch := client.MergeFrom(engine.DeepCopy())
-		before := snapshotConditions(engine.Status.Conditions)
-		if clearAccepted {
-			clearAcceptedConfiguration(engine)
-		}
-		applyStatusProgressing(&engine.Status.Conditions, engine.Generation, reasonAwaitingRuleSetAcceptance, message)
-		if err := r.Status().Patch(ctx, engine, patch); err != nil {
-			logAPIError(log, req, "Engine", err, "Failed to patch status", engine)
+		if err := patchStatus(ctx, r.Status(), log, req, "Engine", engine, &engine.Status.Conditions, "Failed to patch status", func() {
+			if clearAccepted {
+				clearAcceptedConfiguration(engine)
+			}
+			applyStatusProgressing(&engine.Status.Conditions, engine.Generation, reasonAwaitingRuleSetAcceptance, message)
+		}); err != nil {
 			return ctrl.Result{}, err
 		}
-		logConditionTransitions(log, req, "Engine", before, engine.Status.Conditions)
 	}
 
 	logInfo(log, req, "Engine", "Awaiting RuleSet acceptance", "message", message)
@@ -553,7 +543,7 @@ func (r *EngineReconciler) applyEnvoyFilter(
 	caPEM := r.xdsConfig.caPEM()
 	if len(caPEM) == 0 {
 		err := fmt.Errorf("CA PEM is not configured: set --xds-ca-path so the Gateway can verify the operator certificate")
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, reasonTLSNotConfigured, err.Error()); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, reasonTLSNotConfigured, err.Error()); patchErr != nil {
 			return "", patchErr
 		}
 		return "", err
@@ -588,7 +578,7 @@ func (r *EngineReconciler) applyEnvoyFilter(
 		IstioRevision:    r.istioRevision,
 	}, applied)
 	if err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "ProvisioningFailed", fmt.Sprintf("Failed to build EnvoyFilter: %v", err)); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "ProvisioningFailed", fmt.Sprintf("Failed to build EnvoyFilter: %v", err)); patchErr != nil {
 			return "", patchErr
 		}
 		return "", err
@@ -604,7 +594,7 @@ func (r *EngineReconciler) applyEnvoyFilter(
 	}
 
 	if err := serverSideApply(ctx, r.Client, envoyFilter); err != nil {
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "ProvisioningFailed", fmt.Sprintf("Failed to create or update EnvoyFilter: %v", err)); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "ProvisioningFailed", fmt.Sprintf("Failed to create or update EnvoyFilter: %v", err)); patchErr != nil {
 			return "", patchErr
 		}
 		return "", err
@@ -781,17 +771,11 @@ func (r *EngineReconciler) patchAcceptedConfiguration(
 		apimeta.FindStatusCondition(engine.Status.Conditions, conditionProgressing) == nil {
 		return nil
 	}
-	patch := client.MergeFrom(engine.DeepCopy())
-	before := snapshotConditions(engine.Status.Conditions)
-	engine.Status.AcceptedConfiguration = desired
-	applyStatusReady(&engine.Status.Conditions, engine.Generation, reasonConfigurationAccepted, message)
-	r.Recorder.Eventf(engine, nil, "Normal", reasonConfigurationAccepted, "Provision", truncateEventNote(message))
-	if err := r.Status().Patch(ctx, engine, patch); err != nil {
-		logAPIError(log, req, "Engine", err, "Failed to patch status", engine)
-		return err
-	}
-	logConditionTransitions(log, req, "Engine", before, engine.Status.Conditions)
-	return nil
+	return patchStatus(ctx, r.Status(), log, req, "Engine", engine, &engine.Status.Conditions, "Failed to patch status", func() {
+		engine.Status.AcceptedConfiguration = desired
+		applyStatusReady(&engine.Status.Conditions, engine.Generation, reasonConfigurationAccepted, message)
+		r.Recorder.Eventf(engine, nil, "Normal", reasonConfigurationAccepted, "Provision", truncateEventNote(message))
+	})
 }
 
 func engineFailurePolicy(engine *wafv1alpha1.Engine) string {

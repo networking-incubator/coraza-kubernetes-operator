@@ -82,55 +82,46 @@ func loadRuleSetInputs(ctx context.Context, reader client.Reader, ruleset *wafv1
 // RuleSet input changed after they were read. A changed read must never be
 // accepted as if it were one consistent configuration.
 func (r *EngineReconciler) engineInputsChanged(ctx context.Context, engine *wafv1alpha1.Engine, ruleset *wafv1alpha1.RuleSet, inputs assemble.Inputs) (bool, error) {
-	var currentEngine wafv1alpha1.Engine
-	if err := r.Get(ctx, types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}, &currentEngine); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
+	key := types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}
+	if changed, err := objectChanged(ctx, r.Client, key, &wafv1alpha1.Engine{}, engine.UID, engine.Generation); changed || err != nil {
+		return changed, err
 	}
-	if currentEngine.UID != engine.UID || currentEngine.Generation != engine.Generation {
-		return true, nil
-	}
+	return ruleSetInputsChanged(ctx, r.Client, ruleset, inputs)
+}
 
-	var currentRuleSet wafv1alpha1.RuleSet
-	if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}, &currentRuleSet); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
+// ruleSetInputsChanged reports whether the RuleSet or any of its resolved
+// inputs changed after they were read into inputs.
+func ruleSetInputsChanged(ctx context.Context, reader client.Reader, ruleset *wafv1alpha1.RuleSet, inputs assemble.Inputs) (bool, error) {
+	key := types.NamespacedName{Namespace: ruleset.Namespace, Name: ruleset.Name}
+	if changed, err := objectChanged(ctx, reader, key, &wafv1alpha1.RuleSet{}, ruleset.UID, ruleset.Generation); changed || err != nil {
+		return changed, err
 	}
-	if currentRuleSet.UID != ruleset.UID || currentRuleSet.Generation != ruleset.Generation {
-		return true, nil
-	}
-
 	for _, input := range inputs.Sources {
-		var source wafv1alpha1.RuleSource
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &source); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if source.UID != input.UID || source.Generation != input.Generation {
-			return true, nil
+		key := types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}
+		if changed, err := objectChanged(ctx, reader, key, &wafv1alpha1.RuleSource{}, input.UID, input.Generation); changed || err != nil {
+			return changed, err
 		}
 	}
-
 	for _, input := range inputs.Data {
-		var data wafv1alpha1.RuleData
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}, &data); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, err
-		}
-		if data.UID != input.UID || data.Generation != input.Generation {
-			return true, nil
+		key := types.NamespacedName{Namespace: ruleset.Namespace, Name: input.Name}
+		if changed, err := objectChanged(ctx, reader, key, &wafv1alpha1.RuleData{}, input.UID, input.Generation); changed || err != nil {
+			return changed, err
 		}
 	}
-
 	return false, nil
+}
+
+// objectChanged reads key into obj and reports whether it is no longer the
+// object with uid at generation. A missing object counts as changed (the
+// caller requeues), not as an error.
+func objectChanged(ctx context.Context, reader client.Reader, key types.NamespacedName, obj client.Object, uid types.UID, generation int64) (bool, error) {
+	if err := reader.Get(ctx, key, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return obj.GetUID() != uid || obj.GetGeneration() != generation, nil
 }
 
 // -----------------------------------------------------------------------------
@@ -258,7 +249,7 @@ func (r *RuleSetReconciler) markDegraded(ctx context.Context, log logr.Logger, r
 		degradedConditionMessage(ruleset, reason) == msg {
 		return nil
 	}
-	return patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, reason, msg, mutate...)
+	return patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, reason, msg, mutate...)
 }
 
 // invalidRuleSetMessage is the Degraded message of a RuleSet whose content
@@ -306,7 +297,7 @@ func (r *RuleSetReconciler) rejectUnsupportedRules(
 		return false, msg, nil
 	}
 
-	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "UnsupportedRules", msg); patchErr != nil {
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "UnsupportedRules", msg); patchErr != nil {
 		return true, "", patchErr
 	}
 
@@ -380,14 +371,14 @@ func (r *RuleSetReconciler) loadData(
 				logInfo(log, req, "RuleSet", "Referenced RuleData not found; waiting for it to appear", "ruleDataName", ref.Name)
 				r.Metrics.ForgetRuleData(ruleset.Namespace, ref.Name)
 				msg := fmt.Sprintf("Referenced RuleData %s does not exist", ref.Name)
-				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataNotFound", msg); patchErr != nil {
+				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleDataNotFound", msg); patchErr != nil {
 					return nil, true, patchErr
 				}
 				return nil, true, nil
 			}
 			logError(log, req, "RuleSet", err, "Failed to get RuleData", "ruleDataName", ref.Name)
 			msg := fmt.Sprintf("Failed to access RuleData %s: %v", ref.Name, err)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataAccessError", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleDataAccessError", msg); patchErr != nil {
 				return nil, true, patchErr
 			}
 			return nil, true, err
@@ -395,7 +386,7 @@ func (r *RuleSetReconciler) loadData(
 
 		if !isConditionCurrent(rd.Status.Conditions, conditionReady, "Loaded", rd.Generation) {
 			rdReq := ctrl.Request{NamespacedName: types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace}}
-			if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, rdReq, "RuleData", &rd, &rd.Status.Conditions, rd.Generation, "Loaded", "Data loaded successfully"); patchErr != nil {
+			if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, rdReq, "RuleData", &rd, &rd.Status.Conditions, "Loaded", "Data loaded successfully"); patchErr != nil {
 				return nil, true, patchErr
 			}
 		}
@@ -440,14 +431,14 @@ func (r *RuleSetReconciler) loadSources(
 			if apierrors.IsNotFound(err) {
 				logInfo(log, req, "RuleSet", "Referenced RuleSource not found; waiting for it to appear", "ruleSourceName", src.Name)
 				msg := fmt.Sprintf("Referenced RuleSource %s does not exist", src.Name)
-				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceNotFound", msg); patchErr != nil {
+				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleSourceNotFound", msg); patchErr != nil {
 					return nil, true, 0, patchErr
 				}
 				return nil, true, 0, nil
 			}
 			logError(log, req, "RuleSet", err, "Failed to get RuleSource", "ruleSourceName", src.Name)
 			msg := fmt.Sprintf("Failed to access RuleSource %s: %v", src.Name, err)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceAccessError", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleSourceAccessError", msg); patchErr != nil {
 				return nil, true, 0, patchErr
 			}
 			return nil, true, 0, err
@@ -455,9 +446,9 @@ func (r *RuleSetReconciler) loadSources(
 
 		skipFragmentValidation := rs.Annotations[wafv1alpha1.AnnotationSkipValidation] == "false"
 
-		if ruleSourceInvalidForGeneration(rs.Status.Conditions, rs.Generation) {
+		if isConditionCurrent(rs.Status.Conditions, conditionDegraded, ruleSourceDegradedReasonInvalidRules, rs.Generation) {
 			msg := fmt.Sprintf("Referenced RuleSource %s has invalid rules (see RuleSource status for details)", rs.Name)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "ReferencedRuleSourceInvalid", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "ReferencedRuleSourceInvalid", msg); patchErr != nil {
 				return nil, true, 0, patchErr
 			}
 			return nil, true, 0, nil

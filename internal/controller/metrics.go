@@ -30,8 +30,9 @@ import (
 // Condition type lists
 // -----------------------------------------------------------------------------
 
-// Condition types tracked per resource kind. These must match the types
-// actually set by each reconciler so that ForgetXxx can clean up all series.
+// Condition types exported per resource kind; an absent one is emitted as -1.
+// The Engine's ObservabilityReady condition is not exported. ForgetXxx deletes
+// series by namespace and name, so it does not depend on these lists.
 var (
 	engineConditionTypes     = []string{conditionReady, conditionProgressing, conditionDegraded, conditionAccepted}
 	rulesetConditionTypes    = []string{conditionReady, conditionProgressing, conditionDegraded}
@@ -205,6 +206,17 @@ func conditionStatusToFloat(status metav1.ConditionStatus) float64 {
 	}
 }
 
+// setNamespaceTotal sets a per-namespace count gauge. At zero it deletes the
+// series instead, so namespaces with no resources do not accumulate stale
+// zero-value series over the operator's lifetime.
+func setNamespaceTotal(vec *prometheus.GaugeVec, ns string, count int) {
+	if count == 0 {
+		vec.DeleteLabelValues(ns)
+		return
+	}
+	vec.WithLabelValues(ns).Set(float64(count))
+}
+
 func setConditions(vec *prometheus.GaugeVec, ns, name string, conditions []metav1.Condition, types []string) {
 	for _, ct := range types {
 		val := float64(-1)
@@ -266,11 +278,7 @@ func (m *CorazaMetrics) SetEnginesTotal(ns string, count int) {
 	if m == nil {
 		return
 	}
-	if count == 0 {
-		m.engines.DeleteLabelValues(ns)
-		return
-	}
-	m.engines.WithLabelValues(ns).Set(float64(count))
+	setNamespaceTotal(m.engines, ns, count)
 }
 
 // -----------------------------------------------------------------------------
@@ -305,11 +313,7 @@ func (m *CorazaMetrics) SetRuleSetsTotal(ns string, count int) {
 	if m == nil {
 		return
 	}
-	if count == 0 {
-		m.rulesets.DeleteLabelValues(ns)
-		return
-	}
-	m.rulesets.WithLabelValues(ns).Set(float64(count))
+	setNamespaceTotal(m.rulesets, ns, count)
 }
 
 // -----------------------------------------------------------------------------
@@ -340,11 +344,7 @@ func (m *CorazaMetrics) SetRuleSourcesTotal(ns string, count int) {
 	if m == nil {
 		return
 	}
-	if count == 0 {
-		m.rulesources.DeleteLabelValues(ns)
-		return
-	}
-	m.rulesources.WithLabelValues(ns).Set(float64(count))
+	setNamespaceTotal(m.rulesources, ns, count)
 }
 
 // -----------------------------------------------------------------------------
@@ -377,11 +377,7 @@ func (m *CorazaMetrics) SetRuleDatasTotal(ns string, count int) {
 	if m == nil {
 		return
 	}
-	if count == 0 {
-		m.ruledatas.DeleteLabelValues(ns)
-		return
-	}
-	m.ruledatas.WithLabelValues(ns).Set(float64(count))
+	setNamespaceTotal(m.ruledatas, ns, count)
 }
 
 // -----------------------------------------------------------------------------

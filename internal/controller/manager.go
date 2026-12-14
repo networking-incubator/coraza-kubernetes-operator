@@ -86,7 +86,6 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 
 	if err := (&RuleSetReconciler{
 		Client:     mgr.GetClient(),
-		Scheme:     mgr.GetScheme(),
 		Recorder:   mgr.GetEventRecorder("ruleset-controller"),
 		Metrics:    corazaMetrics,
 		RulePolicy: deps.RulePolicy,
@@ -123,8 +122,6 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 	if deps.XDS != nil {
 		if err := (&PublicationReconciler{
 			Client:    mgr.GetClient(),
-			APIReader: mgr.GetAPIReader(),
-			Scheme:    mgr.GetScheme(),
 			Store:     deps.XDS.Store,
 			Authz:     deps.XDS.Authz,
 			Readiness: deps.XDS.Readiness,

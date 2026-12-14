@@ -1588,7 +1588,6 @@ func TestRuleSetReconciler_MetricsRuleDataDeleteRefreshesNamespaceTotal(t *testi
 
 	reconciler := &RuleSetReconciler{
 		Client:  k8sClient,
-		Scheme:  scheme,
 		Metrics: m,
 	}
 

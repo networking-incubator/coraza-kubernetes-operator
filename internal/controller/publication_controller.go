@@ -30,7 +30,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -54,13 +53,11 @@ import (
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
 // PublicationReconciler publishes the accepted Engine configuration on every
-// replica. It never writes status, never renders desired state, and keeps the
-// previous snapshot whenever its local reconstruction does not reproduce the
-// accepted record byte-for-byte.
+// replica. It never writes status, renders only from the accepted record (not
+// the Engine's desired spec), and keeps the previous snapshot whenever its
+// local reconstruction does not reproduce the accepted record byte-for-byte.
 type PublicationReconciler struct {
 	client.Client
-	APIReader client.Reader
-	Scheme    *runtime.Scheme
 
 	Store     *xds.SnapshotStore
 	Authz     *xds.AuthzIndex
@@ -111,8 +108,8 @@ func (r *PublicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // publicationRateLimiter pairs the per-item exponential backoff with the
 // controller-runtime default overall token bucket (10 qps, 100 burst). Without
-// the bucket, a burst of successfully-reconciling items — the Pod and
-// ServiceAccount watches fan out into this controller — is unthrottled.
+// the bucket, a burst of successfully-reconciling items — the Pod watch fans
+// out into this controller — is unthrottled.
 func publicationRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
 	return workqueue.NewTypedMaxOfRateLimiter[reconcile.Request](
 		workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](1*time.Second, 1*time.Minute),
@@ -636,18 +633,7 @@ func hasGatewayLabel(object client.Object) bool {
 // -----------------------------------------------------------------------------
 
 func (r *PublicationReconciler) mapRuleSet(ctx context.Context, object client.Object) []reconcile.Request {
-	var engines wafv1alpha1.EngineList
-	if err := r.List(ctx, &engines,
-		client.InNamespace(object.GetNamespace()),
-		client.MatchingFields{engineRuleSetIndex: object.GetName()},
-	); err != nil {
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(engines.Items))
-	for i := range engines.Items {
-		engine := &engines.Items[i]
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}})
-	}
+	requests, _ := listEngineRequests(ctx, r.Client, object.GetNamespace(), client.MatchingFields{engineRuleSetIndex: object.GetName()})
 	return requests
 }
 
@@ -655,9 +641,9 @@ func (r *PublicationReconciler) mapRuleInput(ctx context.Context, object client.
 	index := ""
 	switch object.(type) {
 	case *wafv1alpha1.RuleSource:
-		index = "spec.sources.name"
+		index = ruleSetSourcesIndex
 	case *wafv1alpha1.RuleData:
-		index = "spec.data.name"
+		index = ruleSetDataIndex
 	default:
 		return nil
 	}
@@ -698,17 +684,6 @@ func (r *PublicationReconciler) mapPod(ctx context.Context, object client.Object
 }
 
 func (r *PublicationReconciler) enginesTargetingGateway(ctx context.Context, namespace, gateway string) []reconcile.Request {
-	var engines wafv1alpha1.EngineList
-	if err := r.List(ctx, &engines,
-		client.InNamespace(namespace),
-		client.MatchingFields{engineTargetNameIndex: gateway},
-	); err != nil {
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(engines.Items))
-	for i := range engines.Items {
-		engine := &engines.Items[i]
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: engine.Namespace, Name: engine.Name}})
-	}
+	requests, _ := listEngineRequests(ctx, r.Client, namespace, client.MatchingFields{engineTargetNameIndex: gateway})
 	return requests
 }

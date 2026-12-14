@@ -237,7 +237,6 @@ func TestRuleSetReconciler_BoundsContentBeforeAssembly(t *testing.T) {
 
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
@@ -430,7 +429,6 @@ func TestRuleSetReconciler_RefusesRulesPastTheLimit(t *testing.T) {
 	createAll(t, ctx, source, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 		MaxRules: 3,
 	}
@@ -468,7 +466,6 @@ func TestRuleSetReconciler_DoesNotRecompileRejectedContent(t *testing.T) {
 	createAll(t, ctx, first, second, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
@@ -621,7 +618,6 @@ func TestRuleSetReconciler_RefusesContentThatCompressesPastTheLimit(t *testing.T
 	require.NoError(t, k8sClient.Create(ctx, ruleSet))
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
@@ -669,7 +665,6 @@ func TestRuleSetReconciler_BoundsCompileErrors(t *testing.T) {
 	createAll(t, ctx, source, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 	}
 	nn := client.ObjectKeyFromObject(ruleSet)
@@ -700,7 +695,7 @@ func TestPatchDegradedBoundsTheMessage(t *testing.T) {
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleSet)}
 
 	message := strings.Repeat("é", 700<<10)
-	require.NoError(t, patchDegraded(ctx, k8sClient.Status(), utils.NewTestRecorder(), logr.Discard(), req, "RuleSet", ruleSet, &ruleSet.Status.Conditions, ruleSet.Generation, "Long", message))
+	require.NoError(t, patchDegraded(ctx, k8sClient.Status(), utils.NewTestRecorder(), logr.Discard(), req, "RuleSet", ruleSet, &ruleSet.Status.Conditions, "Long", message))
 
 	var current wafv1alpha1.RuleSet
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, &current))

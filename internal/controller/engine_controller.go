@@ -99,6 +99,14 @@ func engineTargetKey(targetType wafv1alpha1.EngineTargetType, name string) strin
 	return string(targetType) + "/" + name
 }
 
+func engineTargetIndexValues(obj client.Object) []string {
+	engine := obj.(*wafv1alpha1.Engine)
+	if engine.Spec.Target.Name == "" {
+		return nil
+	}
+	return []string{engineTargetKey(engine.Spec.Target.Type, engine.Spec.Target.Name)}
+}
+
 func engineRuleSetIndexValues(obj client.Object) []string {
 	name := obj.(*wafv1alpha1.Engine).Spec.RuleSet.Name
 	if name == "" {
@@ -135,13 +143,7 @@ func ownedObjectDriftPredicate() predicate.Predicate {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *EngineReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineTargetIndex, func(obj client.Object) []string {
-		engine := obj.(*wafv1alpha1.Engine)
-		if engine.Spec.Target.Name == "" {
-			return nil
-		}
-		return []string{engineTargetKey(engine.Spec.Target.Type, engine.Spec.Target.Name)}
-	}); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineTargetIndex, engineTargetIndexValues); err != nil {
 		return fmt.Errorf("index %s: %w", engineTargetIndex, err)
 	}
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.Engine{}, engineRuleSetIndex, engineRuleSetIndexValues); err != nil {
@@ -263,14 +265,11 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		engine.Status = &wafv1alpha1.EngineStatus{}
 	}
 	if apimeta.FindStatusCondition(engine.Status.Conditions, conditionReady) == nil {
-		patch := client.MergeFrom(engine.DeepCopy())
-		before := snapshotConditions(engine.Status.Conditions)
-		applyStatusProgressing(&engine.Status.Conditions, engine.Generation, "Reconciling", "Starting reconciliation")
-		if err := r.Status().Patch(ctx, &engine, patch); err != nil {
-			logAPIError(log, req, "Engine", err, "Failed to patch initial status", &engine)
+		if err := patchStatus(ctx, r.Status(), log, req, "Engine", &engine, &engine.Status.Conditions, "Failed to patch initial status", func() {
+			applyStatusProgressing(&engine.Status.Conditions, engine.Generation, "Reconciling", "Starting reconciliation")
+		}); err != nil {
 			return ctrl.Result{}, err
 		}
-		logConditionTransitions(log, req, "Engine", before, engine.Status.Conditions)
 	}
 
 	logDebug(log, req, "Engine", "Checking target availability")
@@ -298,14 +297,11 @@ func (r *EngineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// Target is valid and uncontested — ensure Accepted=True. This clears any
 	// stale Accepted=False from a prior TargetNotFound or TargetConflict state.
 	if needsAcceptedUpdate(engine.Status.Conditions, engine.Generation) {
-		patch := client.MergeFrom(engine.DeepCopy())
-		before := snapshotConditions(engine.Status.Conditions)
-		setConditionTrue(&engine.Status.Conditions, engine.Generation, conditionAccepted, "Accepted", "Target is available and not conflicting")
-		if err := r.Status().Patch(ctx, &engine, patch); err != nil {
-			logAPIError(log, req, "Engine", err, "Failed to patch Accepted status", &engine)
+		if err := patchStatus(ctx, r.Status(), log, req, "Engine", &engine, &engine.Status.Conditions, "Failed to patch Accepted status", func() {
+			setCondition(&engine.Status.Conditions, engine.Generation, conditionAccepted, metav1.ConditionTrue, "Accepted", "Target is available and not conflicting")
+		}); err != nil {
 			return ctrl.Result{}, err
 		}
-		logConditionTransitions(log, req, "Engine", before, engine.Status.Conditions)
 	}
 
 	logDebug(log, req, "Engine", "Checking referenced RuleSet status")
@@ -361,7 +357,7 @@ func (r *EngineReconciler) handleInvalidDriverConfiguration(ctx context.Context,
 	if engine.Status == nil {
 		engine.Status = &wafv1alpha1.EngineStatus{}
 	}
-	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "InvalidConfiguration", err.Error()); patchErr != nil {
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "InvalidConfiguration", err.Error()); patchErr != nil {
 		return fmt.Errorf("validation failed: %w (status patch also failed: %v)", err, patchErr)
 	}
 
@@ -409,7 +405,7 @@ func (r *EngineReconciler) isRuleSetDegraded(ctx context.Context, log logr.Logge
 		if apierrors.IsNotFound(err) {
 			msg := fmt.Sprintf("RuleSet %s not found", engine.Spec.RuleSet.Name)
 			logInfo(log, req, "Engine", "RuleSet not found; marking Engine degraded", "ruleSet", engine.Spec.RuleSet.Name)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetNotFound", msg, func() { clearAcceptedConfiguration(engine) }); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "RuleSetNotFound", msg, func() { clearAcceptedConfiguration(engine) }); patchErr != nil {
 				return true, patchErr
 			}
 			return true, nil
@@ -435,7 +431,7 @@ func (r *EngineReconciler) isRuleSetDegraded(ctx context.Context, log logr.Logge
 	if acceptedRecordUnjustified(engine, &ruleSet) {
 		clear = append(clear, func() { clearAcceptedConfiguration(engine) })
 	}
-	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, "RuleSetDegraded", msg, clear...); patchErr != nil {
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, "RuleSetDegraded", msg, clear...); patchErr != nil {
 		return true, patchErr
 	}
 

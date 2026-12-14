@@ -88,7 +88,6 @@ func TestIncludedRuleDataIsAcceptedAndDelivered(t *testing.T) {
 	metrics, _ := newTestMetrics(t)
 	ruleSetReconciler := &RuleSetReconciler{
 		Client:   c,
-		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
 		Metrics:  metrics,
 	}
@@ -244,7 +243,6 @@ func TestInvalidIncludedRuleDataIsDegraded(t *testing.T) {
 			metrics, _ := newTestMetrics(t)
 			ruleSetReconciler := &RuleSetReconciler{
 				Client:     c,
-				Scheme:     scheme,
 				Recorder:   utils.NewTestRecorder(),
 				Metrics:    metrics,
 				RulePolicy: tt.policy,
@@ -339,7 +337,6 @@ SecRule ARGS "@pmFromFile crs/restricted-files.data" "id:1,phase:1,pass"`,
 			metrics, _ := newTestMetrics(t)
 			reconciler := &RuleSetReconciler{
 				Client:   c,
-				Scheme:   scheme,
 				Recorder: utils.NewTestRecorder(),
 				Metrics:  metrics,
 			}
@@ -398,7 +395,6 @@ func TestRuleSetValidationRejectsCRSWithoutBundledCRS(t *testing.T) {
 	metrics, _ := newTestMetrics(t)
 	reconciler := &RuleSetReconciler{
 		Client:   c,
-		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
 		Metrics:  metrics,
 	}

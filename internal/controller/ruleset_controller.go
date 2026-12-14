@@ -27,7 +27,6 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
@@ -69,7 +68,6 @@ const ruleSourceValidationRequeue = 3 * time.Second
 // RuleSetReconciler reconciles a RuleSet object
 type RuleSetReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
 	Recorder events.EventRecorder
 	Metrics  *CorazaMetrics
 	// RulePolicy is the cluster rule policy applied to content not accepted yet.
@@ -85,28 +83,38 @@ type RuleSetReconciler struct {
 	results   map[types.NamespacedName]contentResults
 }
 
+// RuleSet field indexes: the RuleSource and RuleData names a RuleSet references.
+const (
+	ruleSetSourcesIndex = "spec.sources.name"
+	ruleSetDataIndex    = "spec.data.name"
+)
+
+func ruleSetSourcesIndexValues(obj client.Object) []string {
+	rs := obj.(*wafv1alpha1.RuleSet)
+	names := make([]string, len(rs.Spec.Sources))
+	for i, src := range rs.Spec.Sources {
+		names[i] = src.Name
+	}
+	return names
+}
+
+func ruleSetDataIndexValues(obj client.Object) []string {
+	rs := obj.(*wafv1alpha1.RuleSet)
+	names := make([]string, len(rs.Spec.Data))
+	for i, d := range rs.Spec.Data {
+		names[i] = d.Name
+	}
+	return names
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *RuleSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, "spec.sources.name", func(obj client.Object) []string {
-		rs := obj.(*wafv1alpha1.RuleSet)
-		names := make([]string, len(rs.Spec.Sources))
-		for i, src := range rs.Spec.Sources {
-			names[i] = src.Name
-		}
-		return names
-	}); err != nil {
-		return fmt.Errorf("index spec.sources.name: %w", err)
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, ruleSetSourcesIndex, ruleSetSourcesIndexValues); err != nil {
+		return fmt.Errorf("index %s: %w", ruleSetSourcesIndex, err)
 	}
 
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, "spec.data.name", func(obj client.Object) []string {
-		rs := obj.(*wafv1alpha1.RuleSet)
-		names := make([]string, len(rs.Spec.Data))
-		for i, d := range rs.Spec.Data {
-			names[i] = d.Name
-		}
-		return names
-	}); err != nil {
-		return fmt.Errorf("index spec.data.name: %w", err)
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &wafv1alpha1.RuleSet{}, ruleSetDataIndex, ruleSetDataIndexValues); err != nil {
+		return fmt.Errorf("index %s: %w", ruleSetDataIndex, err)
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -122,7 +130,8 @@ func (r *RuleSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&wafv1alpha1.RuleData{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueForRuleDataChange),
-			builder.WithPredicates(ruleDataWatchPredicate()),
+			// Create, delete and spec changes enqueue referencing RuleSets (or refresh RuleData totals).
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		).
 		WithOptions(controller.Options{
 			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[ctrl.Request](
@@ -230,12 +239,8 @@ func (r *RuleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// Annotation-only reconciles (e.g. removing skip-unsupported-rules-check) do not
 		// bump generation; still re-run unsupported-rule policy before skipping work.
 		if ruleset.Annotations[wafv1alpha1.AnnotationSkipUnsupportedRulesCheck] != "true" {
-			foundUnsupportedRules, _, err := r.rejectUnsupportedRules(ctx, log, req, &ruleset, content.Rules)
-			if err != nil {
+			if _, _, err := r.rejectUnsupportedRules(ctx, log, req, &ruleset, content.Rules); err != nil {
 				return ctrl.Result{}, err
-			}
-			if foundUnsupportedRules {
-				return ctrl.Result{}, nil
 			}
 		}
 		return ctrl.Result{}, nil
@@ -297,7 +302,7 @@ func (r *RuleSetReconciler) prepareRuleSetInputs(ctx context.Context, log logr.L
 
 	if msg := findDuplicateReferences(ruleset); msg != "" {
 		logInfo(log, req, "RuleSet", "Duplicate references detected", "detail", msg)
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "DuplicateReference", msg); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "DuplicateReference", msg); patchErr != nil {
 			return nil, ctrl.Result{}, patchErr
 		}
 		return nil, ctrl.Result{}, nil
@@ -343,7 +348,7 @@ func (r *RuleSetReconciler) prepareRuleSetInputs(ctx context.Context, log logr.L
 		msg := truncateMessage(fmt.Sprintf("Ruleset is invalid\n%v", err), maxConditionMessageBytes)
 		if !alreadyInvalid || degradedConditionMessage(ruleset, ruleSetDegradedReasonInvalidRuleSet) != msg {
 			assembleDur := time.Since(assembleStart)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, ruleSetDegradedReasonInvalidRuleSet, msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleSetDegradedReasonInvalidRuleSet, msg); patchErr != nil {
 				return nil, ctrl.Result{}, patchErr
 			}
 			r.Metrics.IncRuleSetValidation(req.Namespace, "invalid")
@@ -423,29 +428,17 @@ func (r *RuleSetReconciler) initializeStatus(ctx context.Context, log logr.Logge
 		return nil
 	}
 
-	patch := client.MergeFrom(ruleset.DeepCopy())
-	before := snapshotConditions(ruleset.Status.Conditions)
-	applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "Reconciling", "Starting reconciliation")
-	if err := r.Status().Patch(ctx, ruleset, patch); err != nil {
-		logAPIError(log, req, "RuleSet", err, "Failed to patch initial status", ruleset)
-		return err
-	}
-	logConditionTransitions(log, req, "RuleSet", before, ruleset.Status.Conditions)
-	return nil
+	return patchStatus(ctx, r.Status(), log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "Failed to patch initial status", func() {
+		applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "Reconciling", "Starting reconciliation")
+	})
 }
 
 // patchRuleSetAwaitingRuleSources marks the RuleSet as Progressing while
 // referenced RuleSources are not yet validated by the RuleSource controller.
 func (r *RuleSetReconciler) patchRuleSetAwaitingRuleSources(ctx context.Context, log logr.Logger, req ctrl.Request, ruleset *wafv1alpha1.RuleSet, message string) error {
-	patch := client.MergeFrom(ruleset.DeepCopy())
-	before := snapshotConditions(ruleset.Status.Conditions)
-	applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "AwaitingRuleSourceValidation", message)
-	if err := r.Status().Patch(ctx, ruleset, patch); err != nil {
-		logAPIError(log, req, "RuleSet", err, "Failed to patch status", ruleset)
-		return err
-	}
-	logConditionTransitions(log, req, "RuleSet", before, ruleset.Status.Conditions)
-	return nil
+	return patchStatus(ctx, r.Status(), log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "Failed to patch status", func() {
+		applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "AwaitingRuleSourceValidation", message)
+	})
 }
 
 // -----------------------------------------------------------------------------
@@ -455,13 +448,13 @@ func (r *RuleSetReconciler) patchRuleSetAwaitingRuleSources(ctx context.Context,
 // findRuleSetsForRuleSource maps a RuleSource to the RuleSets that reference it
 // using the spec.sources.name field index registered in SetupWithManager.
 func (r *RuleSetReconciler) findRuleSetsForRuleSource(ctx context.Context, ruleSource client.Object) []reconcile.Request {
-	return r.findRuleSetsBy(ctx, ruleSource.GetNamespace(), "spec.sources.name", ruleSource.GetName())
+	return r.findRuleSetsBy(ctx, ruleSource.GetNamespace(), ruleSetSourcesIndex, ruleSource.GetName())
 }
 
 // findRuleSetsForRuleData maps a RuleData to the RuleSets that reference it
 // using the spec.data.name field index registered in SetupWithManager.
 func (r *RuleSetReconciler) findRuleSetsForRuleData(ctx context.Context, ruleData client.Object) []reconcile.Request {
-	return r.findRuleSetsBy(ctx, ruleData.GetNamespace(), "spec.data.name", ruleData.GetName())
+	return r.findRuleSetsBy(ctx, ruleData.GetNamespace(), ruleSetDataIndex, ruleData.GetName())
 }
 
 // enqueueForRuleDataChange maps RuleData events to RuleSet reconciles when
@@ -513,19 +506,5 @@ func ruleSourceWatchPredicate() predicate.Predicate {
 		predicate.GenerationChangedPredicate{},
 		annotationChangedPredicate(wafv1alpha1.AnnotationSkipValidation),
 		statusChanged,
-	)
-}
-
-// ruleDataWatchPredicate enqueues referencing RuleSets (or refreshes namespace
-// ruledata totals) when RuleData is created, updated, or deleted.
-func ruleDataWatchPredicate() predicate.Predicate {
-	return predicate.Or(
-		predicate.GenerationChangedPredicate{},
-		predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return true },
-			DeleteFunc:  func(event.DeleteEvent) bool { return true },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
-			GenericFunc: func(event.GenericEvent) bool { return false },
-		},
 	)
 }

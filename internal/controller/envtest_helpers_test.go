@@ -82,7 +82,6 @@ func requireCondition(t *testing.T, conditions []metav1.Condition, conditionType
 func newTestRuleSetReconciler() *RuleSetReconciler {
 	return &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewTestRecorder(),
 	}
 }

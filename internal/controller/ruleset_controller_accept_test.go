@@ -96,7 +96,6 @@ func TestRuleSetReconciler_AcceptsContentByHash(t *testing.T) {
 	recorder := utils.NewFakeRecorder()
 	reconciler := &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: recorder,
 	}
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
@@ -163,7 +162,6 @@ func TestRuleSetReconciler_PreservesAcceptedContentOnInvalidUpdate(t *testing.T)
 
 			reconciler := &RuleSetReconciler{
 				Client:     k8sClient,
-				Scheme:     scheme,
 				Recorder:   utils.NewFakeRecorder(),
 				RulePolicy: tt.policy,
 			}
@@ -228,7 +226,6 @@ func TestRuleSetReconciler_RulePolicyKeepsAcceptedContent(t *testing.T) {
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 	})
 	require.NoError(t, err)
@@ -240,7 +237,6 @@ func TestRuleSetReconciler_RulePolicyKeepsAcceptedContent(t *testing.T) {
 	require.Error(t, validation.CheckRulePolicy(rules, nil, policy), "the new policy denies the accepted rule")
 	restarted := &RuleSetReconciler{
 		Client:     k8sClient,
-		Scheme:     scheme,
 		Recorder:   utils.NewFakeRecorder(),
 		RulePolicy: policy,
 	}
@@ -298,7 +294,6 @@ func TestRuleSetReconciler_LoweredRequestBodyLimitKeepsAcceptedContent(t *testin
 	nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
 	_, err := reconcileRuleSetWithRuleSources(ctx, t, nn, &RuleSetReconciler{
 		Client:   k8sClient,
-		Scheme:   scheme,
 		Recorder: utils.NewFakeRecorder(),
 	})
 	require.NoError(t, err)
@@ -310,7 +305,6 @@ func TestRuleSetReconciler_LoweredRequestBodyLimitKeepsAcceptedContent(t *testin
 	require.Error(t, validation.CheckRulePolicy(rules, nil, policy), "the lowered cap refuses the accepted rule text")
 	restarted := &RuleSetReconciler{
 		Client:     k8sClient,
-		Scheme:     scheme,
 		Recorder:   utils.NewFakeRecorder(),
 		RulePolicy: policy,
 	}
@@ -370,7 +364,6 @@ func TestRuleSetReconciler_RulePolicyRevertToAcceptedContent(t *testing.T) {
 	createAll(t, ctx, source, ruleSet)
 	reconciler := &RuleSetReconciler{
 		Client:     k8sClient,
-		Scheme:     scheme,
 		Recorder:   utils.NewFakeRecorder(),
 		RulePolicy: validation.RulePolicy{DeniedOperators: []string{"pm"}},
 	}
@@ -420,7 +413,6 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 
 		reconciler := &RuleSetReconciler{
 			Client:   k8sClient,
-			Scheme:   scheme,
 			Recorder: utils.NewFakeRecorder(),
 		}
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}
@@ -449,7 +441,6 @@ func TestRuleSetReconciler_EmptyRulesPolicyAcceptance(t *testing.T) {
 
 		reconciler := &RuleSetReconciler{
 			Client:   k8sClient,
-			Scheme:   scheme,
 			Recorder: utils.NewFakeRecorder(),
 		}
 		nn := types.NamespacedName{Name: ruleSet.Name, Namespace: ruleSet.Namespace}

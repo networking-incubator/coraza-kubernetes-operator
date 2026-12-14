@@ -21,7 +21,6 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
@@ -109,7 +108,7 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if isConditionCurrent(rs.Status.Conditions, conditionReady, ruleSourceReadyReasonValidationSkipped, rs.Generation) {
 			return ctrl.Result{}, nil
 		}
-		if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceReadyReasonValidationSkipped, "Per-fragment validation skipped by annotation"); patchErr != nil {
+		if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, ruleSourceReadyReasonValidationSkipped, "Per-fragment validation skipped by annotation"); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		r.Metrics.IncRuleSourceValidation(req.Namespace, "skipped")
@@ -127,7 +126,7 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if isConditionCurrent(rs.Status.Conditions, conditionDegraded, ruleSourceDegradedReasonInvalidRules, rs.Generation) {
 			return ctrl.Result{}, nil
 		}
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceDegradedReasonInvalidRules, err.Error()); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, ruleSourceDegradedReasonInvalidRules, err.Error()); patchErr != nil {
 			return ctrl.Result{}, patchErr
 		}
 		r.Metrics.IncRuleSourceValidation(req.Namespace, "invalid")
@@ -139,7 +138,7 @@ func (r *RuleSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if isConditionCurrent(rs.Status.Conditions, conditionReady, ruleSourceReadyReasonValidated, rs.Generation) {
 		return ctrl.Result{}, nil
 	}
-	if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, rs.Generation, ruleSourceReadyReasonValidated, "Rules validated successfully"); patchErr != nil {
+	if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, req, "RuleSource", &rs, &rs.Status.Conditions, ruleSourceReadyReasonValidated, "Rules validated successfully"); patchErr != nil {
 		return ctrl.Result{}, patchErr
 	}
 	if patchOnly {
@@ -157,13 +156,6 @@ const (
 	ruleSourceReadyReasonValidationSkipped = "ValidationSkipped"
 	ruleSourceDegradedReasonInvalidRules   = "InvalidRules"
 )
-
-// ruleSourceInvalidForGeneration reports whether the RuleSource is degraded
-// for invalid rules at the given spec generation.
-func ruleSourceInvalidForGeneration(conditions []metav1.Condition, generation int64) bool {
-	c := apimeta.FindStatusCondition(conditions, conditionDegraded)
-	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == ruleSourceDegradedReasonInvalidRules && c.ObservedGeneration == generation
-}
 
 // ruleSourceValidatedForGeneration reports whether RuleSource validation (or
 // explicit skip) has completed for the current spec generation.

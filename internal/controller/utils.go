@@ -35,6 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 )
 
 // readOnlyList lists objects the caller only counts or reads, such as for a
@@ -188,23 +190,12 @@ func isConditionCurrent(conditions []metav1.Condition, condType, reason string, 
 	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == reason && c.ObservedGeneration == generation
 }
 
-// setConditionTrue is a helper function to set metav1.Conditions to True.
-func setConditionTrue(conditions *[]metav1.Condition, generation int64, conditionType, reason, message string) {
+// setCondition sets conditionType to status, stamped with generation and a
+// message truncated to the API limit.
+func setCondition(conditions *[]metav1.Condition, generation int64, conditionType string, status metav1.ConditionStatus, reason, message string) {
 	apimeta.SetStatusCondition(conditions, metav1.Condition{
 		Type:               conditionType,
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: generation,
-		LastTransitionTime: metav1.Now(),
-		Reason:             reason,
-		Message:            truncateMessage(message, maxConditionMessageBytes),
-	})
-}
-
-// setConditionFalse is a helper function to set metav1.Conditions to False.
-func setConditionFalse(conditions *[]metav1.Condition, generation int64, conditionType, reason, message string) {
-	apimeta.SetStatusCondition(conditions, metav1.Condition{
-		Type:               conditionType,
-		Status:             metav1.ConditionFalse,
+		Status:             status,
 		ObservedGeneration: generation,
 		LastTransitionTime: metav1.Now(),
 		Reason:             reason,
@@ -215,16 +206,16 @@ func setConditionFalse(conditions *[]metav1.Condition, generation int64, conditi
 // applyStatusConditionDegraded mutates conditions to a Degraded state. It does
 // not log; call logConditionTransitions after a successful Status().Patch.
 func applyStatusConditionDegraded(conditions *[]metav1.Condition, generation int64, reason, message string) {
-	setConditionFalse(conditions, generation, conditionReady, reason, message)
-	setConditionTrue(conditions, generation, conditionDegraded, reason, message)
+	setCondition(conditions, generation, conditionReady, metav1.ConditionFalse, reason, message)
+	setCondition(conditions, generation, conditionDegraded, metav1.ConditionTrue, reason, message)
 	apimeta.RemoveStatusCondition(conditions, conditionProgressing)
 }
 
 // applyStatusProgressing mutates conditions to a Progressing state. It does not
 // log; call logConditionTransitions after a successful Status().Patch.
 func applyStatusProgressing(conditions *[]metav1.Condition, generation int64, reason, message string) {
-	setConditionFalse(conditions, generation, conditionReady, reason, message)
-	setConditionTrue(conditions, generation, conditionProgressing, reason, message)
+	setCondition(conditions, generation, conditionReady, metav1.ConditionFalse, reason, message)
+	setCondition(conditions, generation, conditionProgressing, metav1.ConditionTrue, reason, message)
 }
 
 // maxEventNoteBytes is the maximum size of the note field in events.k8s.io/v1.
@@ -254,9 +245,33 @@ func truncateMessage(msg string, limit int) string {
 	return msg[:cut] + "..."
 }
 
-// patchDegraded marks a resource as Degraded, emits a Warning event, and
-// patches the status in a single call. It consolidates the repeated pattern of
-// Eventf → DeepCopy → apply status → Status().Patch → logConditionTransitions on success.
+// patchStatus takes the merge baseline, runs mutate, patches the status
+// subresource and logs condition transitions once the patch succeeds. On
+// failure it logs failMsg with the API error details and returns the error.
+func patchStatus(
+	ctx context.Context,
+	statusWriter client.StatusWriter,
+	log logr.Logger,
+	req ctrl.Request,
+	kind string,
+	obj client.Object,
+	conditions *[]metav1.Condition,
+	failMsg string,
+	mutate func(),
+) error {
+	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
+	before := snapshotConditions(*conditions)
+	mutate()
+	if err := statusWriter.Patch(ctx, obj, patch); err != nil {
+		logAPIError(log, req, kind, err, failMsg, obj)
+		return err
+	}
+	logConditionTransitions(log, req, kind, before, *conditions)
+	return nil
+}
+
+// patchDegraded marks a resource as Degraded at its current generation, emits
+// a Warning event (even when the patch then fails), and patches the status.
 // Optional mutations run after the merge baseline is taken, so a caller can
 // drop fields (e.g. an accepted record that cannot be delivered) in the same
 // patch.
@@ -269,37 +284,30 @@ func patchDegraded(
 	kind string,
 	obj client.Object,
 	conditions *[]metav1.Condition,
-	generation int64,
 	reason, message string,
 	mutate ...func(),
 ) error {
 	recorder.Eventf(obj, nil, "Warning", reason, "Reconcile", truncateEventNote(message))
-	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
-	before := snapshotConditions(*conditions)
-	for _, m := range mutate {
-		m()
-	}
-	applyStatusConditionDegraded(conditions, generation, reason, message)
-	if err := statusWriter.Patch(ctx, obj, patch); err != nil {
-		logAPIError(log, req, kind, err, "Failed to patch status", obj)
-		return err
-	}
-	logConditionTransitions(log, req, kind, before, *conditions)
-	return nil
+	return patchStatus(ctx, statusWriter, log, req, kind, obj, conditions, "Failed to patch status", func() {
+		for _, m := range mutate {
+			m()
+		}
+		applyStatusConditionDegraded(conditions, obj.GetGeneration(), reason, message)
+	})
 }
 
 // applyStatusNotAccepted mutates conditions to signal that the Engine is not
 // accepted (e.g., target not found or target conflict). It clears Progressing
 // and Degraded and sets Ready=False.
 func applyStatusNotAccepted(conditions *[]metav1.Condition, generation int64, reason, message string) {
-	setConditionFalse(conditions, generation, conditionAccepted, reason, message)
-	setConditionFalse(conditions, generation, conditionReady, reason, message)
+	setCondition(conditions, generation, conditionAccepted, metav1.ConditionFalse, reason, message)
+	setCondition(conditions, generation, conditionReady, metav1.ConditionFalse, reason, message)
 	apimeta.RemoveStatusCondition(conditions, conditionDegraded)
 	apimeta.RemoveStatusCondition(conditions, conditionProgressing)
 }
 
-// patchNotAccepted marks a resource as not accepted, emits a Warning event,
-// and patches the status in a single call.
+// patchNotAccepted marks a resource as not accepted at its current
+// generation, emits a Warning event, and patches the status in a single call.
 func patchNotAccepted(
 	ctx context.Context,
 	statusWriter client.StatusWriter,
@@ -309,35 +317,29 @@ func patchNotAccepted(
 	kind string,
 	obj client.Object,
 	conditions *[]metav1.Condition,
-	generation int64,
 	reason, message string,
 	mutate ...func(),
 ) error {
 	recorder.Eventf(obj, nil, "Warning", reason, "Reconcile", truncateEventNote(message))
-	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
-	before := snapshotConditions(*conditions)
-	for _, m := range mutate {
-		m()
-	}
-	applyStatusNotAccepted(conditions, generation, reason, message)
-	if err := statusWriter.Patch(ctx, obj, patch); err != nil {
-		logAPIError(log, req, kind, err, "Failed to patch status", obj)
-		return err
-	}
-	logConditionTransitions(log, req, kind, before, *conditions)
-	return nil
+	return patchStatus(ctx, statusWriter, log, req, kind, obj, conditions, "Failed to patch status", func() {
+		for _, m := range mutate {
+			m()
+		}
+		applyStatusNotAccepted(conditions, obj.GetGeneration(), reason, message)
+	})
 }
 
 // applyStatusReady mutates conditions to Ready=True, clears Degraded and
 // Progressing. Accepted is managed separately by the Engine reconciler.
 func applyStatusReady(conditions *[]metav1.Condition, generation int64, reason, message string) {
-	setConditionTrue(conditions, generation, conditionReady, reason, message)
+	setCondition(conditions, generation, conditionReady, metav1.ConditionTrue, reason, message)
 	apimeta.RemoveStatusCondition(conditions, conditionDegraded)
 	apimeta.RemoveStatusCondition(conditions, conditionProgressing)
 }
 
-// patchReady marks a resource as Ready, emits a Normal event, and patches the
-// status in a single call. It mirrors patchDegraded for the success path.
+// patchReady marks a resource as Ready at its current generation, emits a
+// Normal event, and patches the status in a single call. It mirrors
+// patchDegraded for the success path.
 func patchReady(
 	ctx context.Context,
 	statusWriter client.StatusWriter,
@@ -347,19 +349,12 @@ func patchReady(
 	kind string,
 	obj client.Object,
 	conditions *[]metav1.Condition,
-	generation int64,
 	reason, message string,
 ) error {
 	recorder.Eventf(obj, nil, "Normal", reason, "Reconcile", truncateEventNote(message))
-	patch := client.MergeFrom(obj.DeepCopyObject().(client.Object))
-	before := snapshotConditions(*conditions)
-	applyStatusReady(conditions, generation, reason, message)
-	if err := statusWriter.Patch(ctx, obj, patch); err != nil {
-		logAPIError(log, req, kind, err, "Failed to patch status", obj)
-		return err
-	}
-	logConditionTransitions(log, req, kind, before, *conditions)
-	return nil
+	return patchStatus(ctx, statusWriter, log, req, kind, obj, conditions, "Failed to patch status", func() {
+		applyStatusReady(conditions, obj.GetGeneration(), reason, message)
+	})
 }
 
 // -----------------------------------------------------------------------------
@@ -385,6 +380,16 @@ func collectRequests[E any, P interface {
 		}
 	}
 	return requests
+}
+
+// listEngineRequests lists the Engines in namespace that match fields and
+// returns a reconcile.Request for each. Callers decide how to report errors.
+func listEngineRequests(ctx context.Context, c client.Reader, namespace string, fields client.MatchingFields) ([]reconcile.Request, error) {
+	var engines wafv1alpha1.EngineList
+	if err := c.List(ctx, &engines, client.InNamespace(namespace), fields); err != nil {
+		return nil, err
+	}
+	return collectRequests(engines.Items, func(*wafv1alpha1.Engine) bool { return true }), nil
 }
 
 // -----------------------------------------------------------------------------
