@@ -81,7 +81,7 @@ func needsAcceptedUpdate(conditions []metav1.Condition, generation int64) bool {
 // is removed only when the access-log cleanup succeeds.
 func (r *EngineReconciler) rejectTarget(ctx context.Context, log logr.Logger, req ctrl.Request, engine *wafv1alpha1.Engine, reason, message string) error {
 	accessLogCleaned, cleanupErr := r.cleanupNotAccepted(ctx, log, req, engine)
-	patchErr := patchNotAccepted(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, engine.Generation, reason, message,
+	patchErr := patchNotAccepted(ctx, r.Status(), r.Recorder, log, req, "Engine", engine, &engine.Status.Conditions, reason, message,
 		func() {
 			if accessLogCleaned && engine.Status != nil {
 				apimeta.RemoveStatusCondition(&engine.Status.Conditions, conditionObservabilityReady)

@@ -130,17 +130,11 @@ func patchRuleSetAccepted(
 	contentHash, message string,
 ) error {
 	recorder.Eventf(ruleset, nil, "Normal", ruleSetReadyReasonRulesAccepted, "Reconcile", truncateEventNote(message))
-	patch := client.MergeFrom(ruleset.DeepCopy())
-	before := snapshotConditions(ruleset.Status.Conditions)
-	ruleset.Status.AcceptedContent = &wafv1alpha1.RuleSetAcceptedContent{
-		ObservedGeneration: ruleset.Generation,
-		ContentHash:        contentHash,
-	}
-	applyStatusReady(&ruleset.Status.Conditions, ruleset.Generation, ruleSetReadyReasonRulesAccepted, message)
-	if err := statusWriter.Patch(ctx, ruleset, patch); err != nil {
-		logAPIError(log, req, "RuleSet", err, "Failed to patch status", ruleset)
-		return err
-	}
-	logConditionTransitions(log, req, "RuleSet", before, ruleset.Status.Conditions)
-	return nil
+	return patchStatus(ctx, statusWriter, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "Failed to patch status", func() {
+		ruleset.Status.AcceptedContent = &wafv1alpha1.RuleSetAcceptedContent{
+			ObservedGeneration: ruleset.Generation,
+			ContentHash:        contentHash,
+		}
+		applyStatusReady(&ruleset.Status.Conditions, ruleset.Generation, ruleSetReadyReasonRulesAccepted, message)
+	})
 }

@@ -297,7 +297,7 @@ func (r *RuleSetReconciler) prepareRuleSetInputs(ctx context.Context, log logr.L
 
 	if msg := findDuplicateReferences(ruleset); msg != "" {
 		logInfo(log, req, "RuleSet", "Duplicate references detected", "detail", msg)
-		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "DuplicateReference", msg); patchErr != nil {
+		if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "DuplicateReference", msg); patchErr != nil {
 			return nil, ctrl.Result{}, patchErr
 		}
 		return nil, ctrl.Result{}, nil
@@ -343,7 +343,7 @@ func (r *RuleSetReconciler) prepareRuleSetInputs(ctx context.Context, log logr.L
 		msg := truncateMessage(fmt.Sprintf("Ruleset is invalid\n%v", err), maxConditionMessageBytes)
 		if !alreadyInvalid || degradedConditionMessage(ruleset, ruleSetDegradedReasonInvalidRuleSet) != msg {
 			assembleDur := time.Since(assembleStart)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, ruleSetDegradedReasonInvalidRuleSet, msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleSetDegradedReasonInvalidRuleSet, msg); patchErr != nil {
 				return nil, ctrl.Result{}, patchErr
 			}
 			r.Metrics.IncRuleSetValidation(req.Namespace, "invalid")
@@ -423,29 +423,17 @@ func (r *RuleSetReconciler) initializeStatus(ctx context.Context, log logr.Logge
 		return nil
 	}
 
-	patch := client.MergeFrom(ruleset.DeepCopy())
-	before := snapshotConditions(ruleset.Status.Conditions)
-	applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "Reconciling", "Starting reconciliation")
-	if err := r.Status().Patch(ctx, ruleset, patch); err != nil {
-		logAPIError(log, req, "RuleSet", err, "Failed to patch initial status", ruleset)
-		return err
-	}
-	logConditionTransitions(log, req, "RuleSet", before, ruleset.Status.Conditions)
-	return nil
+	return patchStatus(ctx, r.Status(), log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "Failed to patch initial status", func() {
+		applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "Reconciling", "Starting reconciliation")
+	})
 }
 
 // patchRuleSetAwaitingRuleSources marks the RuleSet as Progressing while
 // referenced RuleSources are not yet validated by the RuleSource controller.
 func (r *RuleSetReconciler) patchRuleSetAwaitingRuleSources(ctx context.Context, log logr.Logger, req ctrl.Request, ruleset *wafv1alpha1.RuleSet, message string) error {
-	patch := client.MergeFrom(ruleset.DeepCopy())
-	before := snapshotConditions(ruleset.Status.Conditions)
-	applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "AwaitingRuleSourceValidation", message)
-	if err := r.Status().Patch(ctx, ruleset, patch); err != nil {
-		logAPIError(log, req, "RuleSet", err, "Failed to patch status", ruleset)
-		return err
-	}
-	logConditionTransitions(log, req, "RuleSet", before, ruleset.Status.Conditions)
-	return nil
+	return patchStatus(ctx, r.Status(), log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "Failed to patch status", func() {
+		applyStatusProgressing(&ruleset.Status.Conditions, ruleset.Generation, "AwaitingRuleSourceValidation", message)
+	})
 }
 
 // -----------------------------------------------------------------------------

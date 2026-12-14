@@ -1041,7 +1041,7 @@ func TestEngineReconciler_ErrorPathUsesCommittedEngine(t *testing.T) {
 		var current wafv1alpha1.Engine
 		require.NoError(t, directClient.Get(fixture.ctx, req.NamespacedName, &current))
 		patch := client.MergeFrom(current.DeepCopy())
-		setConditionTrue(&current.Status.Conditions, current.Generation, conditionAccepted,
+		setCondition(&current.Status.Conditions, current.Generation, conditionAccepted, metav1.ConditionTrue,
 			"Accepted", "Target is available and not conflicting")
 		require.NoError(t, directClient.Status().Patch(fixture.ctx, &current, patch))
 		waitForCachedObject(t, cacheReader, req.NamespacedName, &wafv1alpha1.Engine{}, func(obj client.Object) bool {

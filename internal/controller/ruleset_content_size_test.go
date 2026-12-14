@@ -700,7 +700,7 @@ func TestPatchDegradedBoundsTheMessage(t *testing.T) {
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ruleSet)}
 
 	message := strings.Repeat("é", 700<<10)
-	require.NoError(t, patchDegraded(ctx, k8sClient.Status(), utils.NewTestRecorder(), logr.Discard(), req, "RuleSet", ruleSet, &ruleSet.Status.Conditions, ruleSet.Generation, "Long", message))
+	require.NoError(t, patchDegraded(ctx, k8sClient.Status(), utils.NewTestRecorder(), logr.Discard(), req, "RuleSet", ruleSet, &ruleSet.Status.Conditions, "Long", message))
 
 	var current wafv1alpha1.RuleSet
 	require.NoError(t, k8sClient.Get(ctx, req.NamespacedName, &current))

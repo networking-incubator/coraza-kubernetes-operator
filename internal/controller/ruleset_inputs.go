@@ -258,7 +258,7 @@ func (r *RuleSetReconciler) markDegraded(ctx context.Context, log logr.Logger, r
 		degradedConditionMessage(ruleset, reason) == msg {
 		return nil
 	}
-	return patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, reason, msg, mutate...)
+	return patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, reason, msg, mutate...)
 }
 
 // invalidRuleSetMessage is the Degraded message of a RuleSet whose content
@@ -306,7 +306,7 @@ func (r *RuleSetReconciler) rejectUnsupportedRules(
 		return false, msg, nil
 	}
 
-	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "UnsupportedRules", msg); patchErr != nil {
+	if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "UnsupportedRules", msg); patchErr != nil {
 		return true, "", patchErr
 	}
 
@@ -380,14 +380,14 @@ func (r *RuleSetReconciler) loadData(
 				logInfo(log, req, "RuleSet", "Referenced RuleData not found; waiting for it to appear", "ruleDataName", ref.Name)
 				r.Metrics.ForgetRuleData(ruleset.Namespace, ref.Name)
 				msg := fmt.Sprintf("Referenced RuleData %s does not exist", ref.Name)
-				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataNotFound", msg); patchErr != nil {
+				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleDataNotFound", msg); patchErr != nil {
 					return nil, true, patchErr
 				}
 				return nil, true, nil
 			}
 			logError(log, req, "RuleSet", err, "Failed to get RuleData", "ruleDataName", ref.Name)
 			msg := fmt.Sprintf("Failed to access RuleData %s: %v", ref.Name, err)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleDataAccessError", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleDataAccessError", msg); patchErr != nil {
 				return nil, true, patchErr
 			}
 			return nil, true, err
@@ -395,7 +395,7 @@ func (r *RuleSetReconciler) loadData(
 
 		if !isConditionCurrent(rd.Status.Conditions, conditionReady, "Loaded", rd.Generation) {
 			rdReq := ctrl.Request{NamespacedName: types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace}}
-			if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, rdReq, "RuleData", &rd, &rd.Status.Conditions, rd.Generation, "Loaded", "Data loaded successfully"); patchErr != nil {
+			if patchErr := patchReady(ctx, r.Status(), r.Recorder, log, rdReq, "RuleData", &rd, &rd.Status.Conditions, "Loaded", "Data loaded successfully"); patchErr != nil {
 				return nil, true, patchErr
 			}
 		}
@@ -440,14 +440,14 @@ func (r *RuleSetReconciler) loadSources(
 			if apierrors.IsNotFound(err) {
 				logInfo(log, req, "RuleSet", "Referenced RuleSource not found; waiting for it to appear", "ruleSourceName", src.Name)
 				msg := fmt.Sprintf("Referenced RuleSource %s does not exist", src.Name)
-				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceNotFound", msg); patchErr != nil {
+				if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleSourceNotFound", msg); patchErr != nil {
 					return nil, true, 0, patchErr
 				}
 				return nil, true, 0, nil
 			}
 			logError(log, req, "RuleSet", err, "Failed to get RuleSource", "ruleSourceName", src.Name)
 			msg := fmt.Sprintf("Failed to access RuleSource %s: %v", src.Name, err)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "RuleSourceAccessError", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "RuleSourceAccessError", msg); patchErr != nil {
 				return nil, true, 0, patchErr
 			}
 			return nil, true, 0, err
@@ -457,7 +457,7 @@ func (r *RuleSetReconciler) loadSources(
 
 		if ruleSourceInvalidForGeneration(rs.Status.Conditions, rs.Generation) {
 			msg := fmt.Sprintf("Referenced RuleSource %s has invalid rules (see RuleSource status for details)", rs.Name)
-			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, ruleset.Generation, "ReferencedRuleSourceInvalid", msg); patchErr != nil {
+			if patchErr := patchDegraded(ctx, r.Status(), r.Recorder, log, req, "RuleSet", ruleset, &ruleset.Status.Conditions, "ReferencedRuleSourceInvalid", msg); patchErr != nil {
 				return nil, true, 0, patchErr
 			}
 			return nil, true, 0, nil

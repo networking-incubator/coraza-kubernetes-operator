@@ -441,9 +441,9 @@ func (r *EngineReconciler) setObservabilityReady(
 	}
 	before := snapshotConditions(conditions)
 	if status == metav1.ConditionTrue {
-		setConditionTrue(&updated.Status.Conditions, engine.Generation, conditionObservabilityReady, reason, message)
+		setCondition(&updated.Status.Conditions, engine.Generation, conditionObservabilityReady, metav1.ConditionTrue, reason, message)
 	} else {
-		setConditionFalse(&updated.Status.Conditions, engine.Generation, conditionObservabilityReady, reason, message)
+		setCondition(&updated.Status.Conditions, engine.Generation, conditionObservabilityReady, metav1.ConditionFalse, reason, message)
 	}
 	if err := r.Status().Patch(ctx, updated, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("patch ObservabilityReady condition: %w", err)
