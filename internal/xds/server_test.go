@@ -1719,18 +1719,24 @@ func (s contextOnlyStream) Context() context.Context { return s.ctx }
 // A lifecycle close decides the status even when the handler also returned an
 // error, such as the Canceled it sees once its stream context is cancelled.
 func TestStreamInterceptorLifecycleCauseWinsOverHandlerError(t *testing.T) {
+	handlerErrors := map[string]error{
+		"canceled": status.Error(codes.Canceled, "context canceled"),
+		"internal": status.Error(codes.Internal, "send failed"),
+	}
 	for _, entry := range lifecycleCloses {
-		t.Run(entry.label+"/"+entry.err.Error(), func(t *testing.T) {
-			intercept := (&Server{}).StreamInterceptor()
-			err := intercept(nil, contextOnlyStream{ctx: context.Background()}, nil, func(_ any, stream grpc.ServerStream) error {
-				cancel, ok := stream.Context().Value(lifecycleKey{}).(context.CancelCauseFunc)
-				require.True(t, ok, "the handler must see the lifecycle cancel")
-				cancel(entry.err)
-				return status.Error(codes.Canceled, "context canceled")
+		for handlerName, handlerErr := range handlerErrors {
+			t.Run(entry.label+"/"+entry.err.Error()+"/"+handlerName, func(t *testing.T) {
+				intercept := (&Server{}).StreamInterceptor()
+				err := intercept(nil, contextOnlyStream{ctx: context.Background()}, nil, func(_ any, stream grpc.ServerStream) error {
+					cancel, ok := stream.Context().Value(lifecycleKey{}).(context.CancelCauseFunc)
+					require.True(t, ok, "the handler must see the lifecycle cancel")
+					cancel(entry.err)
+					return handlerErr
+				})
+				require.Equal(t, entry.code.String(), status.Code(err).String())
+				require.Equal(t, entry.message, status.Convert(err).Message())
 			})
-			require.Equal(t, entry.code.String(), status.Code(err).String())
-			require.Equal(t, entry.message, status.Convert(err).Message())
-		})
+		}
 	}
 
 	t.Run("handler error without a lifecycle cause", func(t *testing.T) {
