@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	authv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -616,5 +617,40 @@ func TestRevalidationRefreshesExpiryClockAfterSlowPass(t *testing.T) {
 
 	if cause := context.Cause(session.Context()); !errors.Is(cause, ErrLifetimeExpired) {
 		t.Fatalf("context cause = %v, want ErrLifetimeExpired", cause)
+	}
+}
+
+// A ServiceAccount recreated under the same name is revoked on revalidation
+// even though Authorize would still grant the new identity.
+func TestStreamRegistryRevokesRecreatedServiceAccount(t *testing.T) {
+	registry, authz, resourceName, identity, _ := newRegistryFixture(t)
+	ctx := context.Background()
+	if !authz.Authorize(resourceName, identity) {
+		t.Fatal("fixture identity must be authorized, so only the UID check can revoke")
+	}
+	registered := identity
+	registered.UID = "old-sa-uid"
+	session := registry.Register(ctx, resourceName, registered, validToken)
+
+	registry.revalidateAll(ctx)
+	if cause := context.Cause(session.Context()); !errors.Is(cause, ErrRevoked) {
+		t.Fatalf("context cause = %v, want ErrRevoked for a changed ServiceAccount UID", cause)
+	}
+	if got := testutil.ToFloat64(registry.metrics.authFailures.WithLabelValues(AuthFailureUnauthorized)); got != 1 {
+		t.Fatalf("unauthorized auth failures = %v, want 1", got)
+	}
+}
+
+// A UID missing on either side is not a change: the stream is kept.
+func TestStreamRegistryKeepsStreamWithoutServiceAccountUID(t *testing.T) {
+	registry, _, resourceName, identity, _ := newRegistryFixture(t)
+	ctx := context.Background()
+	registered := identity
+	registered.UID = ""
+	session := registry.Register(ctx, resourceName, registered, validToken)
+
+	registry.revalidateAll(ctx)
+	if cause := context.Cause(session.Context()); cause != nil {
+		t.Fatalf("context cause = %v, want the stream kept when the registered UID is empty", cause)
 	}
 }

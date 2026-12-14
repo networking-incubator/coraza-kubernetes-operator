@@ -120,10 +120,7 @@ func newListenerFixtureWithConfig(t *testing.T, config ListenerConfig, limits Li
 		t.Fatal(err)
 	}
 	stack := newServerStack(t, limits)
-	listener, err := NewListener(config, stack.server, NewAssetHandler(manifest, data, stack.metrics, limits.WithDefaults().WriteTimeout), limits, logr.Discard())
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := NewListener(config, stack.server, NewAssetHandler(manifest, data, stack.metrics, limits.WithDefaults().WriteTimeout), limits, logr.Discard())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -982,6 +979,32 @@ func TestAssetHandlerRejectsUnknownAndMalformedPaths(t *testing.T) {
 				t.Fatalf("Location = %q, want no redirect", location)
 			}
 		})
+	}
+}
+
+// Without a verified manifest, as when bundle verification fails, and with a
+// manifest whose digest is not a sha256, the handler serves nothing.
+func TestAssetHandlerWithoutValidManifestServesNothing(t *testing.T) {
+	_, manifest, _ := newAssetHandler(t)
+	data := []byte("module")
+	handlers := map[string]*AssetHandler{
+		"nil manifest": NewAssetHandler(nil, data, nil, time.Second),
+		"empty digest": NewAssetHandler(&assets.Manifest{}, data, nil, time.Second),
+	}
+	paths := []string{
+		assetPathPrefix + manifest.SHA256 + assetPathSuffix,
+		assetPathPrefix + assetPathSuffix,
+	}
+	for name, handler := range handlers {
+		for _, path := range paths {
+			t.Run(name+" "+path, func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+				if recorder.Code != http.StatusNotFound {
+					t.Fatalf("status = %d, want 404", recorder.Code)
+				}
+			})
+		}
 	}
 }
 

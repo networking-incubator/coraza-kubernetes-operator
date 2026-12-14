@@ -75,7 +75,6 @@ type authFailureLimiter struct {
 	mu        sync.Mutex
 	buckets   map[string]*authFailureBucket
 	lastSweep time.Time
-	swept     bool
 }
 
 func newAuthFailureLimiter(perSecond float64, burst int) *authFailureLimiter {
@@ -103,9 +102,8 @@ func sourceHost(addr net.Addr) string {
 	if tcp, ok := addr.(*net.TCPAddr); ok && tcp.IP != nil {
 		return tcp.IP.String()
 	}
-	// Other addresses, such as the string-backed "host:port" one
-	// grpc.Server.ServeHTTP supplies, are grouped by host too, so they do not
-	// all share one key.
+	// Other addresses, such as a string-backed "host:port" one, are grouped
+	// by host too, so they do not all share one key.
 	if host, _, err := net.SplitHostPort(addr.String()); err == nil {
 		if ip := net.ParseIP(host); ip != nil {
 			return ip.String()
@@ -172,7 +170,7 @@ func (l *authFailureLimiter) sweepIdle() {
 }
 
 func (l *authFailureLimiter) sweepIdleLocked(now time.Time) {
-	if l.swept && now.Sub(l.lastSweep) < authFailureBucketSweepPeriod {
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < authFailureBucketSweepPeriod {
 		return
 	}
 	for key, bucket := range l.buckets {
@@ -181,5 +179,4 @@ func (l *authFailureLimiter) sweepIdleLocked(now time.Time) {
 		}
 	}
 	l.lastSweep = now
-	l.swept = true
 }

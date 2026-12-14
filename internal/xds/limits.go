@@ -55,12 +55,6 @@ const (
 	DefaultMaxDataFiles = 1024
 	// DefaultMaxStreams bounds concurrent ECDS streams per replica.
 	DefaultMaxStreams = 512
-	// DefaultMaxPendingWatches is the number of pending snapshot watches per
-	// stream. Updates coalesce to the latest snapshot.
-	DefaultMaxPendingWatches = 1
-	// DefaultMaxQueuedUpdates is the number of queued snapshot updates per
-	// stream. The latest snapshot always wins.
-	DefaultMaxQueuedUpdates = 1
 	// DefaultStreamMaxLifetime forces a reconnect so rotated tokens are
 	// re-read.
 	DefaultStreamMaxLifetime = 10 * time.Minute
@@ -129,8 +123,6 @@ type Limits struct {
 	MaxStreams                int
 	MaxStreamsPerIdentity     int
 	MaxConnectionsPerSource   int
-	MaxPendingWatches         int
-	MaxQueuedUpdates          int
 	StreamMaxLifetime         time.Duration
 	TokenReviewRevalidate     time.Duration
 	AuthorizationMaxStaleness time.Duration
@@ -149,8 +141,6 @@ func DefaultLimits() Limits {
 		MaxDecodedDataBytes:       DefaultMaxDecodedDataBytes,
 		MaxDataFiles:              DefaultMaxDataFiles,
 		MaxStreams:                DefaultMaxStreams,
-		MaxPendingWatches:         DefaultMaxPendingWatches,
-		MaxQueuedUpdates:          DefaultMaxQueuedUpdates,
 		StreamMaxLifetime:         DefaultStreamMaxLifetime,
 		TokenReviewRevalidate:     DefaultTokenReviewRevalidate,
 		AuthorizationMaxStaleness: DefaultAuthorizationMaxStaleness,
@@ -190,8 +180,6 @@ func (l Limits) WithDefaults() Limits {
 	// admitted ECDS stream unless set; host-network Gateway pods on one node
 	// share the node's address.
 	l.MaxConnectionsPerSource = orDefault(l.MaxConnectionsPerSource, max(1, l.MaxStreams/perSourceShare))
-	l.MaxPendingWatches = orDefault(l.MaxPendingWatches, defaults.MaxPendingWatches)
-	l.MaxQueuedUpdates = orDefault(l.MaxQueuedUpdates, defaults.MaxQueuedUpdates)
 	l.StreamMaxLifetime = orDefault(l.StreamMaxLifetime, defaults.StreamMaxLifetime)
 	l.TokenReviewRevalidate = orDefault(l.TokenReviewRevalidate, defaults.TokenReviewRevalidate)
 	l.AuthorizationMaxStaleness = orDefault(l.AuthorizationMaxStaleness, defaults.AuthorizationMaxStaleness)

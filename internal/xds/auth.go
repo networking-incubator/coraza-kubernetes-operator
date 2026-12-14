@@ -289,10 +289,9 @@ func (a *Authenticator) identityFromReview(review *authv1.TokenReview) (*Identit
 		return nil, fmt.Errorf("token review backend error: %s", review.Status.Error)
 	}
 
-	if a.audience == "" {
-		// The API server validates the default audience. Only this mode accepts
-		// an empty status.audiences list.
-	} else if !slices.Contains(review.Status.Audiences, a.audience) {
+	// With no audience configured the API server validates the default
+	// audience. Only this mode accepts an empty status.audiences list.
+	if a.audience != "" && !slices.Contains(review.Status.Audiences, a.audience) {
 		return nil, fmt.Errorf("%w: token audience does not match", ErrUnauthenticated)
 	}
 
@@ -364,7 +363,6 @@ type StreamSession struct {
 	ResourceName string
 	Identity     Identity
 	token        string
-	StartedAt    time.Time
 	expiresAt    time.Time
 	// rejections counts consecutive revalidation rejections of the token.
 	// Guarded by StreamRegistry.mu.
@@ -428,7 +426,6 @@ func (r *StreamRegistry) RegisterWithCancel(parent context.Context, cancel conte
 		ResourceName: resourceName,
 		Identity:     id,
 		token:        token,
-		StartedAt:    now,
 		expiresAt:    now.Add(r.limits.StreamMaxLifetime + streamJitter(r.limits.StreamMaxLifetime)),
 		ctx:          ctx,
 		cancel:       cancel,
@@ -561,12 +558,12 @@ func (r *StreamRegistry) revalidateAll(ctx context.Context) {
 
 		review, ok := reviews[target.token]
 		if !ok {
-			r.metrics.AuthFailure("error")
+			r.metrics.AuthFailure(AuthFailureError)
 			target.session.cancel(ErrRevalidateFailed)
 			continue
 		}
 		if review.err != nil {
-			r.metrics.AuthFailure("error")
+			r.metrics.AuthFailure(AuthFailureError)
 			// A token rejected on consecutive passes drops the stream. A
 			// transport or API-server failure does not: StreamMaxLifetime
 			// still bounds how long the stream can stay unrevalidated, and
@@ -578,13 +575,10 @@ func (r *StreamRegistry) revalidateAll(ctx context.Context) {
 			continue
 		}
 		r.clearRejections(target.session)
-		if review.identity.UID != "" && target.identity.UID != "" && review.identity.UID != target.identity.UID {
-			r.metrics.AuthFailure("unauthorized")
-			target.session.cancel(ErrRevoked)
-			continue
-		}
-		if !r.authz.Authorize(target.resourceName, *review.identity) {
-			r.metrics.AuthFailure("unauthorized")
+		// A recreated ServiceAccount is revoked without consulting Authorize.
+		if (review.identity.UID != "" && target.identity.UID != "" && review.identity.UID != target.identity.UID) ||
+			!r.authz.Authorize(target.resourceName, *review.identity) {
+			r.metrics.AuthFailure(AuthFailureUnauthorized)
 			target.session.cancel(ErrRevoked)
 		}
 	}

@@ -22,7 +22,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -102,7 +103,7 @@ func (p *PublicationReadiness) Initialize(engines []*wafv1alpha1.Engine) {
 		return
 	}
 	p.initialized = true
-	p.initializedAt = p.currentTime()
+	p.initializedAt = p.now()
 	stale := 0
 	for _, engine := range engines {
 		if engine == nil || engine.Status == nil || engine.Status.AcceptedConfiguration == nil {
@@ -119,7 +120,7 @@ func (p *PublicationReadiness) Initialize(engines []*wafv1alpha1.Engine) {
 		p.pending[key] = "not reconstructed yet"
 	}
 	if stale > 0 {
-		p.Logger.Info("ignoring accepted configurations from a previous rendering schema", "count", stale)
+		p.Logger.Info("Ignoring accepted configurations from a previous rendering schema", "count", stale)
 	}
 	close(p.initDone)
 }
@@ -176,11 +177,7 @@ func (p *PublicationReadiness) Check() error {
 		return nil
 	}
 
-	keys := make([]string, 0, len(p.pending))
-	for key := range p.pending {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(p.pending))
 
 	const maxReported = 5
 	reported := keys
@@ -202,19 +199,8 @@ func (p *PublicationReadiness) Check() error {
 	return fmt.Errorf("accepted configurations are not reconstructed yet: %s", builder.String())
 }
 
-func (p *PublicationReadiness) currentTime() time.Time {
-	if p.now == nil {
-		return time.Now()
-	}
-	return p.now()
-}
-
 func (p *PublicationReadiness) deadlinePassed() bool {
-	deadline := p.deadline
-	if deadline <= 0 {
-		deadline = defaultPublicationDeadline
-	}
-	return !p.currentTime().Before(p.initializedAt.Add(deadline))
+	return !p.now().Before(p.initializedAt.Add(p.deadline))
 }
 
 // reportExpired stops the remaining pending records from gating readiness and
@@ -227,12 +213,7 @@ func (p *PublicationReadiness) reportExpired() {
 	}
 	p.expired = true
 
-	keys := make([]string, 0, len(p.pending))
-	for key := range p.pending {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(p.pending)) {
 		p.Logger.Info("accepted configuration was not reconstructed within the readiness deadline",
 			"engine", key, "reason", p.pending[key])
 		if p.Metrics != nil {

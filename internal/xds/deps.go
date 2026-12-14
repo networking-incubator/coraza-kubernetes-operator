@@ -56,7 +56,6 @@ type Dependencies struct {
 	Authz    *AuthzIndex
 	Auth     *Authenticator
 	Streams  *StreamRegistry
-	Server   *Server
 	Listener *Listener
 	// CA is the bundle shared by the listener and the Engine reconciler.
 	CA        *CASource
@@ -112,16 +111,13 @@ func NewDependencies(config Config) (*Dependencies, error) {
 		logger.Error(err, "Bundled WASM manifest could not be verified")
 	}
 
-	listener, err := NewListener(ListenerConfig{
+	listener := NewListener(ListenerConfig{
 		BindAddress: config.BindAddress,
 		CertDir:     config.CertDir,
 		CertName:    config.CertName,
 		KeyName:     config.KeyName,
 		CAPath:      config.CAPath,
 	}, server, NewAssetHandler(manifest, data, metrics, limits.WriteTimeout), limits, logger.WithName("xds-listener"))
-	if err != nil {
-		return nil, err
-	}
 
 	readiness := NewPublicationReadiness()
 	readiness.Logger = logger.WithName("xds-publication")
@@ -133,7 +129,6 @@ func NewDependencies(config Config) (*Dependencies, error) {
 		Authz:     authz,
 		Auth:      auth,
 		Streams:   streams,
-		Server:    server,
 		Listener:  listener,
 		CA:        listener.CASource(),
 		Readiness: readiness,

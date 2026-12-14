@@ -614,6 +614,31 @@ func TestAuthzIndexStalenessBoundOnRefreshFailure(t *testing.T) {
 	}
 }
 
+// A failed Engine lookup is not a deletion: an API-server or cache error
+// must not revoke every Engine's streams.
+func TestAuthzIndexRefreshAllKeepsEngineOnLookupError(t *testing.T) {
+	fixture := newAuthorizationFixture()
+	base := fixture.newClient(t)
+	reader := &erroringReader{Reader: base}
+	revoker := newRecordingRevoker()
+	index := NewAuthzIndex(reader, reader, time.Hour, revoker.RevokeResource)
+	resource := fixture.resource()
+
+	mustRefresh(t, index, fixture.engine)
+	reader.failGet = true
+	index.RefreshAll(context.Background())
+
+	if revoker.revoked(resource) {
+		t.Fatal("RefreshAll() revoked an Engine it could not read")
+	}
+	if _, ok := index.EngineKey(resource); !ok {
+		t.Fatal("RefreshAll() forgot an Engine it could not read")
+	}
+	if !index.Authorize(resource, gatewayIdentity) {
+		t.Fatal("Authorize() = false after a failed lookup")
+	}
+}
+
 func TestAuthzIndexRefreshAllRemovesDeletedEngine(t *testing.T) {
 	fixture := newAuthorizationFixture()
 	base := fixture.newClient(t)
