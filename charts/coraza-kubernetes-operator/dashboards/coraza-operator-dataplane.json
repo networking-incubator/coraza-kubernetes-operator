@@ -65,7 +65,7 @@
         }
       ],
       "title": "Requests reported",
-      "description": "Gateway requests the WAF access logs reported for the selected Engines, per second over 5m. No data means no request reached a Gateway whose Engine has observability enabled, or its logs do not reach a collector that Prometheus scrapes.",
+      "description": "Gateway requests the WAF access logs reported for the selected Engines, per second over 5m. When reports stop, the stat keeps its last value and the sparkline shows where they stopped. No data means nothing was reported in the whole time range (1h by default): no request reached a Gateway whose Engine has observability enabled, or its logs do not reach a collector that Prometheus scrapes.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -191,7 +191,7 @@
         }
       ],
       "title": "Block ratio",
-      "description": "Blocked requests per request reported over 5m, across the selected Engines: the window the Block ratio graph uses. No data when no request was reported. Passed requests are inferred from access logs, so this is a share of logged Gateway requests.",
+      "description": "Blocked requests per request reported over 5m, across the selected Engines: the window the Block ratio graph uses. When reports stop, the stat keeps its last value and the sparkline shows where they stopped; No data means no request was reported in the whole time range (1h by default). Passed requests are inferred from access logs, so this is a share of logged Gateway requests.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -336,7 +336,7 @@
         }
       ],
       "title": "Wasm VMs per pod (min)",
-      "description": "Fewest Wasm VMs on any selected Gateway pod: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. No chart alert watches it. No data when the platform does not scrape the Gateways' Envoy stats.",
+      "description": "Fewest Wasm VMs on any selected Gateway pod: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. No chart alert watches it. No data when the platform does not scrape the Gateways' Envoy stats. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -403,7 +403,7 @@
         }
       ],
       "title": "Gateway 5xx ratio",
-      "description": "5xx responses per response the selected Gateways sent over 5m, from Istio: the window the Gateway 5xx ratio graph uses. It includes upstream errors and the WAF connector's 501, 502 and 503 refusals, which the WAF metrics count as passed. No data when the Gateways sent nothing or Istio metrics are not scraped.",
+      "description": "5xx responses per response the selected Gateways sent over 5m, from Istio: the window the Gateway 5xx ratio graph uses. It includes upstream errors and the WAF connector's 501, 502 and 503 refusals, which the WAF metrics count as passed. When the Gateways stop sending, the stat keeps its last value and the sparkline shows where it stopped; No data means they sent nothing in the whole time range (1h by default), or Istio metrics are not scraped.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -472,7 +472,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"pass\"}[5m]))",
+          "expr": "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"pass\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0",
           "instant": false,
           "legendFormat": "passed",
           "range": true,
@@ -1499,7 +1499,7 @@
             }
           ],
           "title": "WAF-reported vs Gateway requests",
-          "description": "Requests the WAF access logs reported for the selected Engines next to the requests Istio counted on the selected Gateways (5m rate). When the Gateway picker holds those Engines' Gateways, as with All, the two lines track each other while every selected Engine has observability enabled; a WAF line below the Gateway line means access logs are lost on the way to the collector.",
+          "description": "Requests the WAF access logs reported for the selected Engines next to the requests Istio counted on the selected Gateways (5m rate). When the Gateway picker holds those Engines' Gateways, as with All, the two lines track each other while every selected Engine has observability enabled; a WAF line below the Gateway line means access logs are lost on the way to the collector. The WAF line follows the Engine picker only: when the selected Engines protect different Gateways and only one Gateway is selected, it still counts the traffic of every selected Engine, while the Istio line counts only that Gateway's, so the lines differ with no logs lost. Select that Gateway's Engine as well to compare them.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1590,7 +1590,7 @@
             }
           ],
           "title": "Wasm VMs per pod",
-          "description": "Wasm VMs running on each selected Gateway pod (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line.",
+          "description": "Wasm VMs running on each selected Gateway pod (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1667,7 +1667,7 @@
             }
           ],
           "title": "Wasm VMs created",
-          "description": "Wasm VMs each selected Gateway pod created (5m increase). Envoy creates them when a pod starts and when the VM's identity changes: a new WAF module, or a new delivery tag in the VM ID, which the operator sets after it restarts or a proxy rejects a configuration. Other rule updates reuse the running VMs.",
+          "description": "Wasm VMs each selected Gateway pod created (5m increase). Envoy creates them when a pod starts and when the VM's identity changes: a new WAF module, or a new delivery tag in the VM ID, which the operator sets after it restarts or a proxy rejects a configuration. Other rule updates reuse the running VMs. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1766,7 +1766,7 @@
             }
           ],
           "title": "Wasm module loads",
-          "description": "WAF module downloads from the operator's asset server per selected Gateway pod, and loads served from Envoy's module cache (5m increase). A fetch failure keeps a new module from loading; compare WASM asset requests on the Overview.",
+          "description": "WAF module downloads from the operator's asset server per selected Gateway pod, and loads served from Envoy's module cache (5m increase). A fetch failure keeps a new module from loading; compare WASM asset requests on the Overview. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1865,7 +1865,7 @@
             }
           ],
           "title": "Listener updates (LDS)",
-          "description": "Listener configuration from istiod that each selected Gateway pod accepted, rejected or failed to fetch (5m increase). The WAF filter and its access logger reach the listeners through EnvoyFilters in these updates; after a rejection the pod keeps its previous listeners.",
+          "description": "Listener configuration from istiod that each selected Gateway pod accepted, rejected or failed to fetch (5m increase). The WAF filter and its access logger reach the listeners through EnvoyFilters in these updates; after a rejection the pod keeps its previous listeners. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1942,7 +1942,7 @@
             }
           ],
           "title": "Gateway proxy CPU (cores)",
-          "description": "CPU the istio-proxy container of each selected Gateway pod uses (cAdvisor, 5m rate), WAF inspection included; it grows with the rules in force and the bodies inspected.",
+          "description": "CPU the istio-proxy container of each selected Gateway pod uses (cAdvisor, 5m rate), WAF inspection included; it grows with the rules in force and the bodies inspected. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -2019,7 +2019,7 @@
             }
           ],
           "title": "Gateway proxy memory",
-          "description": "Working-set memory of the istio-proxy container of each selected Gateway pod (cAdvisor), Wasm VMs included. Each WAF root context, one per Envoy worker, may retain 64 MiB of bodies, and Wasm memory never shrinks, so a peak stays.",
+          "description": "Working-set memory of the istio-proxy container of each selected Gateway pod (cAdvisor), Wasm VMs included. Each WAF root context, one per Envoy worker, may retain 64 MiB of bodies, and Wasm memory never shrinks, so a peak stays. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",

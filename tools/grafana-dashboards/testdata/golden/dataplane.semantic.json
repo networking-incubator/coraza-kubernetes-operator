@@ -137,7 +137,7 @@
       },
       "exprs": [
         "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0",
-        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"pass\"}[5m]))",
+        "sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"pass\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0",
         "sum by (outcome) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome!~\"pass|block\"}[5m]))"
       ]
     },
