@@ -19,6 +19,7 @@ limitations under the License.
 package conformance
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"testing"
@@ -45,5 +46,14 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(fmt.Sprintf("failed to initialize test framework for conformance: %v", err))
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), framework.DefaultTimeout)
+	err = fw.UseOperatorForEngineWrites(ctx)
+	cancel()
+	if err != nil {
+		fw.CleanupMetricsRBAC()
+		panic(fmt.Sprintf("failed to configure Engine writes: %v", err))
+	}
+
 	os.Exit(m.Run())
 }
