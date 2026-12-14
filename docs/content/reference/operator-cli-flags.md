@@ -93,6 +93,7 @@ These flags narrow what tenants may use in rule text. They apply to new or chang
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `POD_NAMESPACE` | Yes | The namespace in which the operator is running. Typically set via the Kubernetes downward API. |
+| `POD_SERVICE_ACCOUNT_NAME` | Yes | The operator Pod's service account name, used by the Engine admission policy. The chart sets it from `spec.serviceAccountName` via the downward API. |
 
 ## Logging
 

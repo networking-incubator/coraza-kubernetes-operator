@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -157,6 +158,35 @@ func (s *Scenario) CreateNamespace(name string) {
 			s.T.Logf("cleanup: failed to delete namespace %s: %v", name, err)
 		}
 	})
+
+	if s.F.engineServiceAccount != nil {
+		s.grantEngineWriteAccess(name)
+	}
+}
+
+// grantEngineWriteAccess lets the operator service account create and delete
+// Engine fixtures in this test namespace. Namespace deletion removes the grant.
+func (s *Scenario) grantEngineWriteAccess(namespace string) {
+	s.T.Helper()
+	ctx := s.T.Context()
+	const name = "coraza-engine-writer-test"
+	rbac := s.F.KubeClient.RbacV1()
+	_, err := rbac.Roles(namespace).Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{EngineGVR.Group},
+			Resources: []string{EngineGVR.Resource},
+			Verbs:     []string{"create", "delete"},
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(s.T, err, "create Engine writer Role in %s", namespace)
+
+	_, err = rbac.RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Subjects:   []rbacv1.Subject{*s.F.engineServiceAccount},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
+	}, metav1.CreateOptions{})
+	require.NoError(s.T, err, "bind Engine writer Role in %s", namespace)
 }
 
 // ApplyManifest applies a YAML manifest file via kubectl and registers
