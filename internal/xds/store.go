@@ -360,6 +360,8 @@ func (s *SnapshotStore) publish(key string, meta Snapshot, c *content) (func(str
 			}
 			built[sent] = snapshot
 		}
+		// SetSnapshot replaces the node's snapshot, so a stream that has not
+		// caught up receives only the latest: updates coalesce per stream.
 		if err := s.cache.SetSnapshot(context.Background(), h.node(key), snapshot); err != nil {
 			return nil, err
 		}
