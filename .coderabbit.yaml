@@ -23,6 +23,13 @@ reviews:
         re-enable one. Flag any change that skips, removes or loosens
         TestManagerBuildTags or the unsupported-operator and gateway-parity
         tests, and request changes.
+    - path: "{tools/grafana-dashboards/**,charts/coraza-kubernetes-operator/dashboards/**}"
+      instructions: |
+        Review dashboard changes against tools/grafana-dashboards/README.md:
+        layout tiers and the visible panel limit, color only for problems,
+        stat thresholds equal to their alerts, shared expressions for numbers
+        shown twice, and descriptions on every panel. The chart JSON is
+        generated; flag hand edits that the Go generator would not produce.
   pre_merge_checks:
     custom_checks:
       - name: "validateSchema stays disabled"
