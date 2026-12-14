@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -104,6 +105,32 @@ class MakefileTargetsTest(unittest.TestCase):
 
     def test_build_image_never_builds_multi_arch(self):
         self.assertNotIn("--multi-arch", self.dry_run("build.image"))
+
+    def test_cached_versioned_tool_recreates_symlink_without_compiling(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            localbin = Path(temp_dir)
+            versioned = localbin / "controller-gen-v0.21.0"
+            versioned.write_text("cached tool\n")
+            versioned.chmod(0o755)
+            target = localbin / "controller-gen"
+
+            result = subprocess.run(
+                [
+                    "make",
+                    "controller-gen",
+                    f"LOCALBIN={localbin}",
+                    f"CONTROLLER_GEN={target}",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(target.resolve(), versioned)
+            self.assertNotIn("Downloading", result.stdout)
 
 
 if __name__ == "__main__":
