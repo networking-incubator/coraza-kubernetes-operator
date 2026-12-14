@@ -93,8 +93,9 @@ rules:
   - waf.k8s.coraza.io
   resources:
   - engines
-  - rulesets
   verbs:
+  - create
+  - delete
   - get
   - list
   - patch
@@ -125,6 +126,16 @@ rules:
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - waf.k8s.coraza.io
+  resources:
+  - rulesets
+  verbs:
+  - get
+  - list
+  - patch
+  - update
   - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
