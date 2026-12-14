@@ -43,6 +43,8 @@ func init() {
 // +kubebuilder:printcolumn:name="Failure Policy",type=string,JSONPath=`.spec.failurePolicy`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// The name must be at most 63 characters, because it is copied into label values.
+// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || size(self.metadata.name) <= 63",message="metadata.name must be at most 63 characters",optionalOldSelf=true
 type Engine struct {
 	metav1.TypeMeta `json:",inline"`
 

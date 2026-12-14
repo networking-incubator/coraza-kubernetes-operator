@@ -210,3 +210,18 @@ func TestRuleDataCELRejectsReservedFileNames(t *testing.T) {
 		})
 	}
 }
+
+// The Engine name is copied into label values, so a name over 63 characters
+// is refused at admission instead of failing later in the NetworkPolicy apply.
+func TestEngineNameLengthCEL(t *testing.T) {
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
+	wasm := &wafv1alpha1.WasmDriverConfig{}
+
+	require.NoError(t, k8sClient.Create(ctx, newEngineWithWasm(ns, strings.Repeat("a", 63), wasm)))
+
+	err := k8sClient.Create(ctx, newEngineWithWasm(ns, strings.Repeat("a", 64), wasm))
+	require.Error(t, err)
+	assert.True(t, apierrors.IsInvalid(err), "Create() error = %v, want Invalid", err)
+	assert.Contains(t, err.Error(), "metadata.name must be at most 63 characters")
+}
