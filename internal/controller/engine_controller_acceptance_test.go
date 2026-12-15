@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/testr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -634,7 +635,7 @@ func TestPatchAcceptedConfigurationSkipsUnchangedWrites(t *testing.T) {
 		},
 	}
 	binary := render.BinaryRef{URL: "oci://example/wasm:1", SHA256: strings.Repeat("b", 64)}
-	log := utils.NewTestLogger(t)
+	log := testr.New(t)
 
 	require.NoError(t, reconciler.patchAcceptedConfiguration(ctx, log, request, &current, artifact, binary, types.UID("11111111-1111-1111-1111-111111111111"), "sha256:"+strings.Repeat("c", 64), string(wafv1alpha1.FailurePolicyAllow)))
 	require.NoError(t, reconciler.patchAcceptedConfiguration(ctx, log, request, &current, artifact, binary, types.UID("11111111-1111-1111-1111-111111111111"), "sha256:"+strings.Repeat("c", 64), string(wafv1alpha1.FailurePolicyAllow)))

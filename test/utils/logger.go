@@ -19,9 +19,7 @@ package utils
 
 import (
 	"fmt"
-	"testing"
 
-	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
@@ -98,49 +96,4 @@ func (r *FakeRecorder) HasEvent(eventType, reason string) bool {
 		}
 	}
 	return false
-}
-
-// -----------------------------------------------------------------------------
-// Test Logger
-// -----------------------------------------------------------------------------
-
-type testLogger struct {
-	t *testing.T
-}
-
-// NewTestLogger creates a logr.Logger that logs via testing.T
-func NewTestLogger(t *testing.T) logr.Logger {
-	return logr.New(&testLogger{t: t})
-}
-
-// -----------------------------------------------------------------------------
-// Test Logger - LogSink Implementation
-// -----------------------------------------------------------------------------
-
-// Init initializes the logger with runtime information
-func (l *testLogger) Init(info logr.RuntimeInfo) {}
-
-// Enabled returns whether logging is enabled at the given level
-func (l *testLogger) Enabled(level int) bool {
-	return true // always true for testing
-}
-
-// Info logs informational messages to the test output
-func (l *testLogger) Info(level int, msg string, keysAndValues ...any) {
-	l.t.Logf("[INFO] %s %v", msg, keysAndValues)
-}
-
-// Error logs error messages to the test output
-func (l *testLogger) Error(err error, msg string, keysAndValues ...any) {
-	l.t.Logf("[ERROR] %s: %v %v", msg, err, keysAndValues)
-}
-
-// WithValues returns the logger with additional key-value pairs
-func (l *testLogger) WithValues(keysAndValues ...any) logr.LogSink {
-	return l
-}
-
-// WithName returns the logger with an additional name segment
-func (l *testLogger) WithName(name string) logr.LogSink {
-	return l
 }
