@@ -497,7 +497,7 @@ func (s *Scenario) CreateEngine(namespace, name string, opts EngineOpts) {
 	s.T.Logf("Created Engine: %s/%s", namespace, name)
 	s.OnCleanup(func() {
 		// Background: test context may already be cancelled; cleanup must still run.
-		if err := s.F.DynamicClient.Resource(EngineGVR).Namespace(namespace).Delete(
+		if err := s.F.EngineClient.Resource(EngineGVR).Namespace(namespace).Delete(
 			context.Background(), name, metav1.DeleteOptions{},
 		); err != nil {
 			s.T.Logf("cleanup: failed to delete Engine %s/%s: %v", namespace, name, err)
@@ -509,7 +509,7 @@ func (s *Scenario) CreateEngine(namespace, name string, opts EngineOpts) {
 // Use this when testing validation rejection.
 func (s *Scenario) TryCreateEngine(namespace, name string, opts EngineOpts) error {
 	obj := BuildEngine(namespace, name, opts)
-	_, err := s.F.DynamicClient.Resource(EngineGVR).Namespace(namespace).Create(
+	_, err := s.F.EngineClient.Resource(EngineGVR).Namespace(namespace).Create(
 		s.T.Context(), obj, metav1.CreateOptions{},
 	)
 	return err

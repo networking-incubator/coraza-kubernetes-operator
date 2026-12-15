@@ -107,14 +107,11 @@ func engineCondition(t *testing.T, namespace, name, conditionType string) map[st
 
 func requireOperatorCollectorAddress(t *testing.T, want string) {
 	t.Helper()
-	deployments, err := fw.KubeClient.AppsV1().Deployments(metav1.NamespaceAll).List(t.Context(), metav1.ListOptions{
-		LabelSelector: "control-plane=coraza-controller-manager",
-	})
+	deployment, err := fw.OperatorDeployment(t.Context())
 	require.NoError(t, err)
-	require.Len(t, deployments.Items, 1, "expected one operator manager Deployment")
 
-	deploymentKey := deployments.Items[0].Name
-	deploymentNamespace := deployments.Items[0].Namespace
+	deploymentKey := deployment.Name
+	deploymentNamespace := deployment.Namespace
 	var args []string
 	require.Eventually(t, func() bool {
 		deployment, getErr := fw.KubeClient.AppsV1().Deployments(deploymentNamespace).

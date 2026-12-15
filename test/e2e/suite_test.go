@@ -19,6 +19,7 @@ limitations under the License.
 package e2e
 
 import (
+	"context"
 	"log"
 	"os"
 	"testing"
@@ -42,20 +43,17 @@ var (
 func TestMain(m *testing.M) {
 	// E2E tests require a cluster to connect to.
 	// You can set KUBECONFIG to point to the desired cluster.
-	kubeconfig := os.Getenv("KUBECONFIG")
-	if kubeconfig == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			log.Fatalf("failed to get user home directory: %v", err)
-			os.Exit(1)
-		}
-		kubeconfig = home + "/.kube/config"
-	}
-
 	var err error
 	fw, err = framework.New()
 	if err != nil {
 		log.Fatalf("failed to initialize test framework: %v\n", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), framework.DefaultTimeout)
+	err = fw.UseOperatorForEngineWrites(ctx)
+	cancel()
+	if err != nil {
+		log.Fatalf("failed to configure Engine writes: %v", err)
 	}
 
 	os.Exit(m.Run())

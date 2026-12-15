@@ -54,6 +54,7 @@ const DefaultXDSListenPort = 18080
 type Deps struct {
 	IstioRevision          string
 	OperatorNamespace      string
+	OperatorServiceAccount string
 	ECDSConfig             ECDSConfig
 	AssetBaseURL           string
 	WAFLogCollectorAddress string
@@ -72,6 +73,9 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 	corazaMetrics, err := NewCorazaMetrics(metrics.Registry)
 	if err != nil {
 		return fmt.Errorf("register coraza metrics: %w", err)
+	}
+	if err := setupEngineAdmissionPolicy(mgr, deps.OperatorNamespace, deps.OperatorServiceAccount); err != nil {
+		return fmt.Errorf("unable to create controller for Engine admission policy: %w", err)
 	}
 
 	xdsLimits := xds.DefaultLimits()

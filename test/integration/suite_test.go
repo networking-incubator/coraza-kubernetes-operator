@@ -19,6 +19,7 @@ limitations under the License.
 package integration
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"testing"
@@ -44,6 +45,14 @@ func TestMain(m *testing.M) {
 	fw, err = framework.New()
 	if err != nil {
 		panic(fmt.Sprintf("failed to initialize test framework: %v", err))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), framework.DefaultTimeout)
+	err = fw.UseOperatorForEngineWrites(ctx)
+	cancel()
+	if err != nil {
+		fw.CleanupMetricsRBAC()
+		panic(fmt.Sprintf("failed to configure Engine writes: %v", err))
 	}
 
 	// Run tests

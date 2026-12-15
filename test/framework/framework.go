@@ -36,11 +36,15 @@ limitations under the License.
 package framework
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -76,6 +80,12 @@ type Framework struct {
 
 	// DynamicClient is the dynamic Kubernetes client for unstructured resources.
 	DynamicClient dynamic.Interface
+
+	// EngineClient is used for Engine creation and deletion. E2E tests configure
+	// it to impersonate the operator service account.
+	EngineClient dynamic.Interface
+
+	engineServiceAccount *rbacv1.Subject
 
 	// ClusterName is the cluster identifier (kind cluster name or "external").
 	ClusterName string
@@ -137,6 +147,7 @@ func New() (*Framework, error) {
 		RestConfig:           config,
 		KubeClient:           kubeClient,
 		DynamicClient:        dynamicClient,
+		EngineClient:         dynamicClient,
 		GatewayAPIClient:     gatewayAPIClient,
 		ClusterName:          clusterName,
 		IstioGatewayRevision: strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION")),
@@ -148,6 +159,49 @@ func New() (*Framework, error) {
 	}
 
 	return fw, nil
+}
+
+// OperatorDeployment finds the operator manager Deployment by its chart label.
+func (f *Framework) OperatorDeployment(ctx context.Context) (*appsv1.Deployment, error) {
+	deployments, err := f.KubeClient.AppsV1().Deployments(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		LabelSelector: "control-plane=coraza-controller-manager",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list operator manager Deployments: %w", err)
+	}
+	if len(deployments.Items) != 1 {
+		return nil, fmt.Errorf("expected one operator manager Deployment, found %d", len(deployments.Items))
+	}
+	return &deployments.Items[0], nil
+}
+
+// UseOperatorForEngineWrites configures the Engine client for the e2e suite.
+// The test runner needs permission to impersonate the operator service account.
+func (f *Framework) UseOperatorForEngineWrites(ctx context.Context) error {
+	deployment, err := f.OperatorDeployment(ctx)
+	if err != nil {
+		return err
+	}
+	serviceAccount := deployment.Spec.Template.Spec.ServiceAccountName
+	if serviceAccount == "" {
+		return fmt.Errorf("operator Deployment %s/%s has no serviceAccountName", deployment.Namespace, deployment.Name)
+	}
+
+	config := rest.CopyConfig(f.RestConfig)
+	config.Impersonate = rest.ImpersonationConfig{
+		UserName: fmt.Sprintf("system:serviceaccount:%s:%s", deployment.Namespace, serviceAccount),
+	}
+	client, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return fmt.Errorf("create impersonated Engine client: %w", err)
+	}
+	f.EngineClient = client
+	f.engineServiceAccount = &rbacv1.Subject{
+		Kind:      rbacv1.ServiceAccountKind,
+		Namespace: deployment.Namespace,
+		Name:      serviceAccount,
+	}
+	return nil
 }
 
 // setupMetricsRBAC creates RBAC to allow the operator service account to access

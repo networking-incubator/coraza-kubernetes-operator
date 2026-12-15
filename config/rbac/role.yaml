@@ -26,6 +26,26 @@ rules:
   - create
   - patch
 - apiGroups:
+  - admissionregistration.k8s.io
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - create
+  - list
+  - watch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - coraza-engine-writes
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - delete
+  - get
+  - update
+- apiGroups:
   - authentication.k8s.io
   resources:
   - tokenreviews
@@ -73,8 +93,9 @@ rules:
   - waf.k8s.coraza.io
   resources:
   - engines
-  - rulesets
   verbs:
+  - create
+  - delete
   - get
   - list
   - patch
@@ -105,6 +126,16 @@ rules:
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - waf.k8s.coraza.io
+  resources:
+  - rulesets
+  verbs:
+  - get
+  - list
+  - patch
+  - update
   - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
