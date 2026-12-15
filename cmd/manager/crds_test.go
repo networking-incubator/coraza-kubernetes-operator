@@ -463,6 +463,8 @@ func TestWaitForRequiredCRDsThenStartManagerOnSameProbeAddr(t *testing.T) {
 	require.NoError(t, controller.SetupControllers(mgr, controller.Deps{
 		OperatorNamespace:      "default",
 		OperatorServiceAccount: "coraza-operator",
+		EngineWriterGroups:     []string{"waf-admins"},
+		EngineWriterUsers:      []string{"system:serviceaccount:openshift-gitops:argocd-application-controller"},
 		ECDSConfig: controller.ECDSConfig{
 			AdvertiseAddress: "coraza.default.svc.cluster.local:18080",
 			CAPEM:            []byte("test-ca"),
@@ -616,6 +618,8 @@ func testEngineAdmission(t *testing.T, cfg *rest.Config, directClient client.Cli
 		{name: "masters", username: "cluster-master", group: "system:masters", allowed: true},
 		{name: "namespace-controller DELETE", username: "system:serviceaccount:kube-system:namespace-controller", deleteOnly: true},
 		{name: "garbage-collector DELETE", username: "system:serviceaccount:kube-system:generic-garbage-collector", deleteOnly: true},
+		{name: "waf-admins (extra group)", username: "waf-user", group: "waf-admins", allowed: true},
+		{name: "argocd (extra user)", username: "system:serviceaccount:openshift-gitops:argocd-application-controller", allowed: true},
 	} {
 		t.Run(identity.name, func(t *testing.T) {
 			userConfig := rest.CopyConfig(cfg)

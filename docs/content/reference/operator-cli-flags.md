@@ -94,6 +94,9 @@ These flags narrow what tenants may use in rule text. They apply to new or chang
 |----------|----------|-------------|
 | `POD_NAMESPACE` | Yes | The namespace in which the operator is running. Typically set via the Kubernetes downward API. |
 | `POD_SERVICE_ACCOUNT_NAME` | Yes | The operator Pod's service account name, used by the Engine admission policy. The chart sets it from `spec.serviceAccountName` via the downward API. |
+| `--engine-writer-groups` | `""` | Comma-separated groups allowed to write Engines besides the operator SA and the default admin groups. See [Admission Policy]({{< relref "admission-policy" >}}). |
+| `--engine-writer-users` | `""` | Comma-separated users allowed to write Engines besides the operator SA. See [Admission Policy]({{< relref "admission-policy" >}}). |
+| `--disable-engine-admission-policy` | `false` | Disable the ValidatingAdmissionPolicy. Only for clusters with an equivalent external guard. |
 
 ## Logging
 

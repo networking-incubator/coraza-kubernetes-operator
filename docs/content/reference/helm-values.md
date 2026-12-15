@@ -53,6 +53,9 @@ The Coraza Kubernetes Operator Helm chart is located at `charts/coraza-kubernete
 | `networkPolicy.egress.apiServer.ports` | list | `[6443, 443]` | API server endpoint ports allowed by the egress rule; at least one is required. When the addresses are read from the `kubernetes` EndpointSlice, its ports are allowed too. |
 | `defaultWasmImage` | string | `""` | Deprecated and ignored. Use the bundled module or `spec.driver.wasm.url` with `sha256`. |
 | `createNamespace` | bool | `true` | Manage the release namespace with Pod Security Standard labels. Requires `--create-namespace` on first install. |
+| `admissionPolicy.enabled` | bool | `true` | Create the `ValidatingAdmissionPolicy` that restricts Engine writes. Disable only if you provide an equivalent external guard. See [Admission Policy]({{< relref "admission-policy" >}}). |
+| `admissionPolicy.engineWriterGroups` | list | `[]` | Extra groups allowed to write Engines. Example: `["waf-admins"]`. |
+| `admissionPolicy.engineWriterUsers` | list | `[]` | Extra usernames allowed to write Engines. Example: `["system:serviceaccount:openshift-gitops:argocd-application-controller"]`. |
 | `openshift.enabled` | bool | `false` | Omit `runAsUser`, `fsGroup`, and `fsGroupChangePolicy` from the pod security context for OpenShift SCC compatibility. Also turns on `tls.serviceCA.enabled` unless that is set explicitly or `tls.existingSecret` is set. |
 | `podSecurityStandard.version` | string | `latest` | Kubernetes version for Pod Security Standard labels (`latest` or `vX.YZ`). |
 | `nodeSelector` | object | `{}` | Node selector constraints. |

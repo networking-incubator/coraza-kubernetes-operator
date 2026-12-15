@@ -452,6 +452,32 @@ expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set
 expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set-string crdCheckInterval=10
 expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set 'crdCheckInterval=10s: broken'
 
+# ── Admission policy (CVE-2026-133354) ────────────────────────────────────────
+section "Admission policy defaults"
+out=$(render)
+echo "$out" | grep -q -- "--engine-writer" && fail "no engine-writer flags by default" || pass "no engine-writer flags by default"
+! echo "$out" | grep -q "disable-engine-admission" || fail "admission policy should be enabled by default" && pass "admission policy enabled by default"
+
+section "Admission policy extra writers"
+out=$(render --set 'admissionPolicy.engineWriterGroups={waf-admins}' --set 'admissionPolicy.engineWriterUsers={alice}')
+echo "$out" | grep -qF -- '--engine-writer-groups="waf-admins"' && pass "extra group rendered" || fail "extra group missing"
+echo "$out" | grep -qF -- '--engine-writer-users="alice"' && pass "extra user rendered" || fail "extra user missing"
+out=$(render --set 'admissionPolicy.engineWriterGroups={a,b}' --set 'admissionPolicy.engineWriterUsers={u1,u2}')
+echo "$out" | grep -qF -- '--engine-writer-groups="a,b"' && pass "multi groups joined" || fail "multi groups not joined"
+echo "$out" | grep -qF -- '--engine-writer-users="u1,u2"' && pass "multi users joined" || fail "multi users not joined"
+
+section "Admission policy disabled"
+out=$(render --set admissionPolicy.enabled=false)
+echo "$out" | grep -qF -- "--disable-engine-admission-policy=true" && pass "disable flag rendered" || fail "disable flag missing"
+echo "$out" | grep -q -- "--engine-writer" && fail "no writer flags when disabled" || pass "no writer flags when disabled"
+
+section "Admission policy tolerates null (reuse-values)"
+if out=$(render --set admissionPolicy=null); then
+  echo "$out" | grep -q "disable-engine-admission" && fail "null admissionPolicy should not render disable flag" || pass "null admissionPolicy tolerated"
+else
+  fail "render with admissionPolicy=null should not fail: $out"
+fi
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo
 echo "Results: $PASS passed, $FAIL failed"
