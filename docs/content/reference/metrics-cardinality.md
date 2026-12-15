@@ -2,21 +2,31 @@
 title: "Metrics Cardinality Reference"
 linkTitle: "Metrics Cardinality"
 weight: 50
-description: "Cardinality reference and metricRelabelings examples for the Coraza operator."
+description: "Operator and data-plane metrics with their labels and worst-case series counts, and metricRelabelings examples for reducing cardinality."
 ---
 
 ## Overview
 
-Budget target: < 5,000 operator-side series for a 50-engine cluster. Gauges with
-`_info` suffix follow the info-metric pattern (constant value=1, identity labels only);
-numeric observations are separate gauges. Never use `_total` suffix on gauges (reserved
-for counters by Prometheus convention).
+Budget target: < 5,000 operator-side series for a 50-engine cluster (see the
+[worked example](#worked-example-50-engine-cluster)).
+
+The metrics come from two places:
+
+- **Control-plane metrics** (`coraza_*`) are served by the operator on `/metrics`
+  (port `8443`): the state of Engine, RuleSet, RuleSource and RuleData resources,
+  rule validation, and the xDS serving plane. Controller-runtime built-ins are
+  served on the same endpoint.
+- **Data-plane metrics** (`coraza_waf_*`) are built by an OpenTelemetry collector
+  from Gateway WAF access logs; see [Data-Plane Metrics](#data-plane-metrics).
+
+Gauges with the `_info` suffix always have the value `1` and carry identity
+labels only; numeric observations are separate gauges.
+
+For contributor guidelines on designing new metrics, see [Contributing: Metrics Design Guidelines]({{< relref "../contributing/metrics-design-guidelines" >}}).
 
 ## Control-Plane Metrics (operator /metrics on :8443)
 
-### Controller Observability (PR #397 - `internal/controller/metrics.go`)
-
-> **Note:** The metrics in this section are defined in `internal/controller/metrics.go` (merged via PR #397).
+### Controller Observability
 
 | Metric | Type | Labels | Worst-case series/cluster | Notes |
 |--------|------|--------|--------------------------|-------|
@@ -39,7 +49,7 @@ for counters by Prometheus convention).
 | `coraza_rulesource_validation_duration_seconds` | histogram | `namespace`, `outcome` | 2 × 13 per namespace (valid/invalid) | `skipped` increments the counter only; 11 buckets + sum + count |
 | `coraza_ruleset_validation_duration_seconds` | histogram | `namespace`, `outcome` | 2 × 13 per namespace | Aggregate validation; excludes status patches and unsupported-rule checks |
 
-### xDS Serving Plane (`internal/xds/metrics.go`)
+### xDS Serving Plane
 
 | Metric | Type | Labels | Worst-case series/cluster | Notes |
 |--------|------|--------|--------------------------|-------|
@@ -111,33 +121,6 @@ With the default single replica the xDS line is 117 series and the total about 1
 
 Well within the 5,000 series budget.
 
-## What NOT to use as label values
-
-### Rule IDs on the operator side
-
-The operator never sees per-rule decisions - those live in Envoy after the WAF driver
-processes traffic. Adding `rule_id` labels on the operator side would require
-data-plane scraping (see [Data-Plane Metrics](#data-plane-metrics) below). Rule-level
-cardinality explodes quickly: CRS alone contains thousands of rules.
-
-### IP addresses
-
-IP addresses are unbounded cardinality and violate standard Prometheus cardinality
-policy. Never use client IPs, source IPs, or any IP-derived value as a label.
-
-### Numeric counts as label values
-
-Use separate gauge metrics rather than encoding counts in label values. For example,
-`coraza_ruleset_sources{namespace="...", name="..."}` carrying the numeric count is
-correct. A label like `source_count="5"` on a parent metric is not - each distinct
-count creates a new time series and the label conveys no structural identity.
-
-### Raw error messages
-
-Use error type or reason codes, never free-form error strings. Free-form strings have
-effectively unbounded cardinality (every unique message is a new series) and are
-difficult to query reliably.
-
 ## Data-Plane Metrics
 
 Data-plane `coraza_waf_*` metrics are **not** scraped from the operator or from
@@ -171,12 +154,11 @@ operator pod namespace. Prometheus normally overwrites `namespace` with the scra
 target namespace when `honorLabels` is false.
 
 `honorLabels` also preserves any `job` or `instance` labels emitted by the
-operator. Those labels are reserved for scrape-target identity; if the operator
-ever emitted them, aggregation would silently break. The chart therefore applies a
-built-in `metricRelabelings` rule to drop `job` and `instance` before user-supplied
-`metrics.serviceMonitor.metricRelabelings` are applied.
-
-**Contract:** operator metrics must not emit `job` or `instance` labels.
+operator. Those labels are reserved for scrape-target identity, so the chart
+applies a built-in `metricRelabelings` rule to drop `job` and `instance` before
+user-supplied `metrics.serviceMonitor.metricRelabelings` are applied. Operator
+metrics do not emit either label; see
+[No `job` or `instance` labels]({{< relref "../contributing/metrics-design-guidelines#no-job-or-instance-labels" >}}).
 
 ## Reducing Cardinality with metricRelabelings
 

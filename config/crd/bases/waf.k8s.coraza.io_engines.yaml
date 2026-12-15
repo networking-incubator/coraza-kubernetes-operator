@@ -39,8 +39,10 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Engine represents an instance of a Web Application Firewall (WAF)
-          engine.
+        description: |-
+          Engine represents an instance of a Web Application Firewall (WAF) engine.
+
+          The name must be at most 63 characters, because it is copied into label values.
         properties:
           apiVersion:
             description: |-
@@ -455,6 +457,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 63 characters
+          optionalOldSelf: true
+          rule: oldSelf.hasValue() || size(self.metadata.name) <= 63
     served: true
     storage: true
     subresources:

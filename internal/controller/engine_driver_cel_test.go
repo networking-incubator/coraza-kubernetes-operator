@@ -20,12 +20,19 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/utils"
@@ -209,4 +216,75 @@ func TestRuleDataCELRejectsReservedFileNames(t *testing.T) {
 			assert.Contains(t, err.Error(), "not '.' or '..'")
 		})
 	}
+}
+
+// The Engine name is copied into label values, so a name over 63 characters
+// is refused at admission instead of failing later in the NetworkPolicy apply.
+func TestEngineNameLengthCEL(t *testing.T) {
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
+	wasm := &wafv1alpha1.WasmDriverConfig{}
+
+	require.NoError(t, k8sClient.Create(ctx, newEngineWithWasm(ns, strings.Repeat("a", 63), wasm)))
+
+	err := k8sClient.Create(ctx, newEngineWithWasm(ns, strings.Repeat("a", 64), wasm))
+	require.Error(t, err)
+	assert.True(t, apierrors.IsInvalid(err), "Create() error = %v, want Invalid", err)
+	assert.Contains(t, err.Error(), "metadata.name must be at most 63 characters")
+}
+
+// The name rule applies on create only. A rule that also ran on update would
+// refuse status writes and finalizer removal for Engines created before the
+// rule existed, so deleting them would hang.
+func TestEngineNameLengthCELAllowsExistingLongNames(t *testing.T) {
+	ctx := context.Background()
+	ns := setupTestNamespace(t, ctx)
+	crds := apiextensionsclient.NewForConfigOrDie(cfg).ApiextensionsV1().CustomResourceDefinitions()
+
+	crd, err := crds.Get(ctx, "engines.waf.k8s.coraza.io", metav1.GetOptions{})
+	require.NoError(t, err)
+	installed := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.XValidations
+	require.NotEmpty(t, installed, "Engine CRD has no root validation rules")
+	setRootRules := func(rules apiextensionsv1.ValidationRules) error {
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current, err := crds.Get(ctx, crd.Name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			current.Spec.Versions[0].Schema.OpenAPIV3Schema.XValidations = rules
+			_, err = crds.Update(ctx, current, metav1.UpdateOptions{})
+			return err
+		})
+	}
+	// A dry-run create of a long name tells when the API server serves the
+	// changed rules.
+	createProbe := func() error {
+		probe := newEngineWithWasm(ns, strings.Repeat("p", 64), &wafv1alpha1.WasmDriverConfig{})
+		return k8sClient.Create(ctx, probe, client.DryRunAll)
+	}
+	t.Cleanup(func() { _ = setRootRules(installed) })
+
+	// Create a long-named Engine as if it existed before the rule.
+	require.NoError(t, setRootRules(nil))
+	require.Eventually(t, func() bool { return createProbe() == nil }, 30*time.Second, 100*time.Millisecond)
+	engine := newEngineWithWasm(ns, strings.Repeat("a", 64), &wafv1alpha1.WasmDriverConfig{})
+	engine.Finalizers = []string{"test.waf.k8s.coraza.io/hold"}
+	require.NoError(t, k8sClient.Create(ctx, engine))
+
+	require.NoError(t, setRootRules(installed))
+	require.Eventually(t, func() bool { return apierrors.IsInvalid(createProbe()) }, 30*time.Second, 100*time.Millisecond)
+
+	engine.Status = &wafv1alpha1.EngineStatus{}
+	meta.SetStatusCondition(&engine.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionFalse, Reason: "Test", Message: "status write",
+	})
+	require.NoError(t, k8sClient.Status().Update(ctx, engine), "status update of an existing long-named Engine")
+
+	require.NoError(t, k8sClient.Delete(ctx, engine))
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: engine.Name}, engine))
+	controllerutil.RemoveFinalizer(engine, "test.waf.k8s.coraza.io/hold")
+	require.NoError(t, k8sClient.Update(ctx, engine), "finalizer removal of an existing long-named Engine")
+
+	err = k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: engine.Name}, engine)
+	assert.True(t, apierrors.IsNotFound(err), "Get() error = %v, want NotFound after finalizer removal", err)
 }
