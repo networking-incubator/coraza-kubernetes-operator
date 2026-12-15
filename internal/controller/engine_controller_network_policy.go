@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -58,9 +59,8 @@ const (
 	// ownerReference-based garbage collection cannot be used.
 	networkPolicyFinalizer = "waf.k8s.coraza.io/network-policy-cleanup"
 
-	// NetworkPolicyGenerateName is the prefix used with GenerateName for all
-	// created NetworkPolicy resources.
-	NetworkPolicyGenerateName = "coraza-ecds-"
+	// networkPolicyNamePrefix starts the name of every ECDS NetworkPolicy.
+	networkPolicyNamePrefix = "coraza-ecds-"
 
 	// operatorPodLabelKey and operatorPodLabelValue identify the operator pods
 	// targeted by the ECDS NetworkPolicy. These match the labels set by
@@ -77,29 +77,10 @@ const (
 // Engine Controller - NetworkPolicy Lookup
 // -----------------------------------------------------------------------------
 
-// engineNetworkPolicyLabels returns the label selector used to find the
-// NetworkPolicy owned by a given Engine.
-func engineNetworkPolicyLabels(engineNamespace, engineName string) client.MatchingLabels {
-	return client.MatchingLabels{
-		engineNameLabel:                   engineName,
-		networkPolicyEngineLabelNamespace: engineNamespace,
-	}
-}
-
-// findNetworkPolicyForEngine lists NetworkPolicies in the operator namespace
-// that belong to the given Engine. Returns the first match or nil.
-func (r *EngineReconciler) findNetworkPolicyForEngine(ctx context.Context, engineNamespace, engineName string) (*networkingv1.NetworkPolicy, error) {
-	var list networkingv1.NetworkPolicyList
-	if err := r.List(ctx, &list,
-		client.InNamespace(r.operatorNamespace),
-		engineNetworkPolicyLabels(engineNamespace, engineName),
-	); err != nil {
-		return nil, fmt.Errorf("list NetworkPolicies: %w", err)
-	}
-	if len(list.Items) == 0 {
-		return nil, nil
-	}
-	return &list.Items[0], nil
+// networkPolicyName returns the name of the Engine's NetworkPolicy. Namespaces
+// have no ".", so the namespace and the Engine name cannot be confused.
+func networkPolicyName(engineNamespace, engineName string) string {
+	return networkPolicyNamePrefix + engineNamespace + "." + engineName
 }
 
 // -----------------------------------------------------------------------------
@@ -160,43 +141,48 @@ func (r *EngineReconciler) applyNetworkPolicy(ctx context.Context, log logr.Logg
 		return fmt.Errorf("cannot derive a valid workload selector from spec.target: ensure target type and name are set")
 	}
 
-	existing, err := r.findNetworkPolicyForEngine(ctx, engine.Namespace, engine.Name)
-	if err != nil {
-		return err
-	}
-
 	desired := r.buildNetworkPolicy(engine)
 
-	if existing != nil {
-		// Update the existing NetworkPolicy in place.
-		desired.Name = existing.Name
-		desired.GenerateName = ""
-		desired.ResourceVersion = existing.ResourceVersion
-		// Metadata another writer set is kept: removing it would have the
-		// Engine and that writer undo each other's update. The Engine sets no
-		// owner reference or finalizer on the policy.
-		desired.Labels = withForeignMetadata(desired.Labels, existing.Labels)
-		desired.Annotations = withForeignMetadata(desired.Annotations, existing.Annotations)
-		desired.OwnerReferences = existing.OwnerReferences
-		desired.Finalizers = existing.Finalizers
-		if networkPolicyMatches(existing, desired) {
+	// The cache is not label-filtered, so the policy is found by name even if
+	// someone removed its labels.
+	var existing networkingv1.NetworkPolicy
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
+	if apierrors.IsNotFound(err) {
+		logDebug(log, req, "Engine", "Creating ECDS NetworkPolicy")
+		err = r.Create(ctx, desired.DeepCopy())
+		if err == nil {
+			logInfo(log, req, "Engine", "NetworkPolicy created", "networkPolicyName", desired.Name, "networkPolicyNamespace", desired.Namespace)
 			return nil
 		}
-		logDebug(log, req, "Engine", "Updating ECDS NetworkPolicy", "networkPolicyName", existing.Name)
-		if err := r.Update(ctx, desired); err != nil {
-			logAPIError(log, req, "Engine", err, "Failed to update NetworkPolicy", desired)
+		if !apierrors.IsAlreadyExists(err) || r.APIReader == nil {
+			logAPIError(log, req, "Engine", err, "Failed to create NetworkPolicy", desired)
 			return err
 		}
-		logInfo(log, req, "Engine", "NetworkPolicy updated", "networkPolicyName", desired.Name, "networkPolicyNamespace", desired.Namespace)
-		return nil
+		// The cache has not seen the policy yet: read it live and update it.
+		err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
 	}
-
-	logDebug(log, req, "Engine", "Creating ECDS NetworkPolicy")
-	if err := r.Create(ctx, desired); err != nil {
-		logAPIError(log, req, "Engine", err, "Failed to create NetworkPolicy", desired)
+	if err != nil {
+		logAPIError(log, req, "Engine", err, "Failed to get NetworkPolicy", desired)
 		return err
 	}
-	logInfo(log, req, "Engine", "NetworkPolicy created", "networkPolicyName", desired.Name, "networkPolicyNamespace", desired.Namespace)
+
+	desired.ResourceVersion = existing.ResourceVersion
+	// Metadata another writer set is kept: removing it would have the
+	// Engine and that writer undo each other's update. The Engine sets no
+	// owner reference or finalizer on the policy.
+	desired.Labels = withForeignMetadata(desired.Labels, existing.Labels)
+	desired.Annotations = withForeignMetadata(desired.Annotations, existing.Annotations)
+	desired.OwnerReferences = existing.OwnerReferences
+	desired.Finalizers = existing.Finalizers
+	if networkPolicyMatches(&existing, desired) {
+		return nil
+	}
+	logDebug(log, req, "Engine", "Updating ECDS NetworkPolicy", "networkPolicyName", existing.Name)
+	if err := r.Update(ctx, desired); err != nil {
+		logAPIError(log, req, "Engine", err, "Failed to update NetworkPolicy", desired)
+		return err
+	}
+	logInfo(log, req, "Engine", "NetworkPolicy updated", "networkPolicyName", desired.Name, "networkPolicyNamespace", desired.Namespace)
 	return nil
 }
 
@@ -221,28 +207,20 @@ func networkPolicyMatches(existing, desired *networkingv1.NetworkPolicy) bool {
 		apiequality.Semantic.DeepEqual(existing.Spec, desired.Spec)
 }
 
-// cleanupNetworkPolicy removes NetworkPolicies associated with an Engine.
+// cleanupNetworkPolicy removes the NetworkPolicy of an Engine.
 func (r *EngineReconciler) cleanupNetworkPolicy(ctx context.Context, log logr.Logger, req ctrl.Request) error {
-	var list networkingv1.NetworkPolicyList
-	if err := r.List(ctx, &list,
-		client.InNamespace(r.operatorNamespace),
-		engineNetworkPolicyLabels(req.Namespace, req.Name),
-	); err != nil {
-		logAPIError(log, req, "Engine", err, "Failed to list NetworkPolicies for cleanup", nil,
-			"operatorNamespace", r.operatorNamespace)
-		return err
-	}
-
-	for i := range list.Items {
-		if err := r.Delete(ctx, &list.Items[i]); err != nil {
-			if client.IgnoreNotFound(err) != nil {
-				logAPIError(log, req, "Engine", err, "Failed to cleanup NetworkPolicy", &list.Items[i])
-				return err
-			}
-		} else {
-			logInfo(log, req, "Engine", "NetworkPolicy cleaned up", "networkPolicyName", list.Items[i].Name)
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Name:      networkPolicyName(req.Namespace, req.Name),
+		Namespace: r.operatorNamespace,
+	}}
+	if err := r.Delete(ctx, policy); err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			logAPIError(log, req, "Engine", err, "Failed to cleanup NetworkPolicy", policy)
+			return err
 		}
+		return nil
 	}
+	logInfo(log, req, "Engine", "NetworkPolicy cleaned up", "networkPolicyName", policy.Name)
 	return nil
 }
 
@@ -266,8 +244,8 @@ func (r *EngineReconciler) buildNetworkPolicy(engine *wafv1alpha1.Engine) *netwo
 
 	return &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: NetworkPolicyGenerateName,
-			Namespace:    r.operatorNamespace,
+			Name:      networkPolicyName(engine.Namespace, engine.Name),
+			Namespace: r.operatorNamespace,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by":    "coraza-kubernetes-operator",
 				engineNameLabel:                   engine.Name,

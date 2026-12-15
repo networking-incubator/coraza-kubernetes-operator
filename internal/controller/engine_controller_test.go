@@ -19,10 +19,10 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -639,8 +639,8 @@ func TestEngineReconciler_NetworkPolicyCreated(t *testing.T) {
 	require.Len(t, npList.Items, 1, "exactly one NetworkPolicy should exist for the Engine")
 	np := npList.Items[0]
 
-	t.Log("Verifying NetworkPolicy uses the ECDS GenerateName prefix")
-	assert.True(t, strings.HasPrefix(np.Name, NetworkPolicyGenerateName), "name should use the ECDS prefix")
+	t.Log("Verifying NetworkPolicy is named after its Engine")
+	assert.Equal(t, "coraza-ecds-"+engine.Namespace+"."+engine.Name, np.Name)
 
 	t.Log("Verifying NetworkPolicy labels")
 	assert.Equal(t, engine.Name, np.Labels["waf.k8s.coraza.io/engine-name"])
@@ -685,86 +685,177 @@ func TestEngineReconciler_NetworkPolicyCreated(t *testing.T) {
 	assert.Empty(t, npList.Items, "NetworkPolicy should be deleted after finalizer runs")
 }
 
-func TestEngineReconciler_UpdatesLegacyNetworkPolicy(t *testing.T) {
+// engineNetworkPolicyLabels selects the NetworkPolicies labelled for an Engine.
+func engineNetworkPolicyLabels(engineNamespace, engineName string) client.MatchingLabels {
+	return client.MatchingLabels{
+		engineNameLabel:                   engineName,
+		networkPolicyEngineLabelNamespace: engineNamespace,
+	}
+}
+
+type networkPolicyFixture struct {
+	ctx        context.Context
+	ns         string
+	engine     *wafv1alpha1.Engine
+	reconciler *EngineReconciler
+	req        ctrl.Request
+	log        logr.Logger
+	direct     client.Client
+}
+
+func newNetworkPolicyFixture(t *testing.T) *networkPolicyFixture {
+	t.Helper()
 	ctx := context.Background()
 	ns := setupTestNamespace(t, ctx)
-	engine := utils.NewTestEngine(utils.EngineOptions{
-		Name:        "legacy-netpol-engine",
-		Namespace:   ns,
-		GatewayName: "test-gw",
-	})
-
-	const legacyName = "coraza-cache-legacy"
-	legacyPolicy := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      legacyName,
-			Namespace: ns,
-			Labels: map[string]string{
-				engineNameLabel:                   engine.Name,
-				networkPolicyEngineLabelNamespace: engine.Namespace,
-				"other-writer/label":              "kept",
-			},
-			Annotations: map[string]string{"other-writer/annotation": "kept"},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1", Kind: "ConfigMap", Name: "other-writer", UID: "other-writer-uid",
-			}},
+	engine := utils.NewTestEngine(utils.EngineOptions{Name: "named-netpol-engine", Namespace: ns, GatewayName: "test-gw"})
+	return &networkPolicyFixture{
+		ctx:    ctx,
+		ns:     ns,
+		engine: engine,
+		reconciler: &EngineReconciler{
+			Client:            k8sClient,
+			operatorNamespace: ns,
+			xdsConfig:         ECDSConfig{ListenPort: 19090},
 		},
+		req:    ctrl.Request{NamespacedName: types.NamespacedName{Name: engine.Name, Namespace: engine.Namespace}},
+		log:    utils.NewTestLogger(t),
+		direct: k8sClient.(*indexedTestClient).Client,
 	}
-	createAll(t, ctx, legacyPolicy)
+}
 
-	const ecdsPort int32 = 19090
-	reconciler := &EngineReconciler{
-		Client:            k8sClient,
-		operatorNamespace: ns,
-		xdsConfig:         ECDSConfig{ListenPort: ecdsPort},
-	}
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: engine.Name, Namespace: engine.Namespace}}
-	log := utils.NewTestLogger(t)
-
+// waitCached waits until the reconciler's client sees the policy at resourceVersion
+// (any version when empty), as apply reads through the cache.
+func (f *networkPolicyFixture) waitCached(t *testing.T, name, resourceVersion string) {
+	t.Helper()
 	require.Eventually(t, func() bool {
-		existing, err := reconciler.findNetworkPolicyForEngine(ctx, engine.Namespace, engine.Name)
-		return err == nil && existing != nil && existing.Name == legacyName
+		var np networkingv1.NetworkPolicy
+		err := f.reconciler.Get(f.ctx, types.NamespacedName{Namespace: f.ns, Name: name}, &np)
+		return err == nil && (resourceVersion == "" || np.ResourceVersion == resourceVersion)
 	}, 5*time.Second, 10*time.Millisecond)
+}
 
-	require.NoError(t, reconciler.applyNetworkPolicy(ctx, log, req, engine))
-
-	directClient := k8sClient.(*indexedTestClient).Client
+func (f *networkPolicyFixture) list(t *testing.T) []networkingv1.NetworkPolicy {
+	t.Helper()
 	var policies networkingv1.NetworkPolicyList
-	require.NoError(t, directClient.List(ctx, &policies,
-		client.InNamespace(ns),
-		engineNetworkPolicyLabels(engine.Namespace, engine.Name),
-	))
-	require.Len(t, policies.Items, 1, "legacy policy should be updated instead of duplicated")
-	assert.Equal(t, legacyName, policies.Items[0].Name, "legacy policy should keep its name")
-	require.Len(t, policies.Items[0].Spec.Ingress, 1)
-	require.Len(t, policies.Items[0].Spec.Ingress[0].Ports, 1)
-	assert.Equal(t, ecdsPort, policies.Items[0].Spec.Ingress[0].Ports[0].Port.IntVal)
+	require.NoError(t, f.direct.List(f.ctx, &policies, client.InNamespace(f.ns)))
+	return policies.Items
+}
+
+func (f *networkPolicyFixture) labelledPolicy(name string) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Name:      name,
+		Namespace: f.ns,
+		Labels: map[string]string{
+			engineNameLabel:                   f.engine.Name,
+			networkPolicyEngineLabelNamespace: f.engine.Namespace,
+		},
+	}}
+}
+
+func TestEngineReconciler_UpdatesNamedNetworkPolicy(t *testing.T) {
+	f := newNetworkPolicyFixture(t)
+	name := networkPolicyName(f.engine.Namespace, f.engine.Name)
+
+	existing := f.labelledPolicy(name)
+	existing.Labels["other-writer/label"] = "kept"
+	existing.Annotations = map[string]string{"other-writer/annotation": "kept"}
+	existing.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "v1", Kind: "ConfigMap", Name: "other-writer", UID: "other-writer-uid",
+	}}
+	createAll(t, f.ctx, existing)
+	f.waitCached(t, name, "")
+
+	require.NoError(t, f.reconciler.applyNetworkPolicy(f.ctx, f.log, f.req, f.engine))
+
+	policies := f.list(t)
+	require.Len(t, policies, 1, "the named policy should be updated instead of duplicated")
+	got := policies[0]
+	assert.Equal(t, name, got.Name)
+	require.Len(t, got.Spec.Ingress, 1)
+	require.Len(t, got.Spec.Ingress[0].Ports, 1)
+	assert.Equal(t, int32(19090), got.Spec.Ingress[0].Ports[0].Port.IntVal)
 	// Another writer's metadata is kept, or the two would undo each other's
 	// update for as long as both run.
-	assert.Equal(t, "kept", policies.Items[0].Labels["other-writer/label"])
-	assert.Equal(t, "kept", policies.Items[0].Annotations["other-writer/annotation"])
-	require.Len(t, policies.Items[0].OwnerReferences, 1)
-	assert.Equal(t, "other-writer", policies.Items[0].OwnerReferences[0].Name)
-	assert.Equal(t, "coraza-kubernetes-operator", policies.Items[0].Labels["app.kubernetes.io/managed-by"])
-	updated := policies.Items[0].ResourceVersion
-	require.Eventually(t, func() bool {
-		existing, err := reconciler.findNetworkPolicyForEngine(ctx, engine.Namespace, engine.Name)
-		return err == nil && existing != nil && existing.ResourceVersion == updated
-	}, 5*time.Second, 10*time.Millisecond)
-	require.NoError(t, reconciler.applyNetworkPolicy(ctx, log, req, engine))
-	require.NoError(t, directClient.List(ctx, &policies,
-		client.InNamespace(ns),
-		engineNetworkPolicyLabels(engine.Namespace, engine.Name),
-	))
-	require.Len(t, policies.Items, 1)
-	assert.Equal(t, updated, policies.Items[0].ResourceVersion, "a policy that matches is not written again")
+	assert.Equal(t, "kept", got.Labels["other-writer/label"])
+	assert.Equal(t, "kept", got.Annotations["other-writer/annotation"])
+	require.Len(t, got.OwnerReferences, 1)
+	assert.Equal(t, "other-writer", got.OwnerReferences[0].Name)
+	assert.Equal(t, "coraza-kubernetes-operator", got.Labels["app.kubernetes.io/managed-by"])
 
-	require.NoError(t, reconciler.cleanupNetworkPolicy(ctx, log, req))
-	require.NoError(t, directClient.List(ctx, &policies,
-		client.InNamespace(ns),
-		engineNetworkPolicyLabels(engine.Namespace, engine.Name),
-	))
-	assert.Empty(t, policies.Items, "legacy policy should be cleaned up when its Engine is deleted")
+	f.waitCached(t, name, got.ResourceVersion)
+	require.NoError(t, f.reconciler.applyNetworkPolicy(f.ctx, f.log, f.req, f.engine))
+	policies = f.list(t)
+	require.Len(t, policies, 1)
+	assert.Equal(t, got.ResourceVersion, policies[0].ResourceVersion, "a policy that matches is not written again")
+}
+
+func TestEngineReconciler_NetworkPolicyLabelRemovalLeavesOnePolicy(t *testing.T) {
+	f := newNetworkPolicyFixture(t)
+	name := networkPolicyName(f.engine.Namespace, f.engine.Name)
+
+	require.NoError(t, f.reconciler.applyNetworkPolicy(f.ctx, f.log, f.req, f.engine))
+	f.waitCached(t, name, "")
+
+	var np networkingv1.NetworkPolicy
+	require.NoError(t, f.direct.Get(f.ctx, types.NamespacedName{Namespace: f.ns, Name: name}, &np))
+	delete(np.Labels, engineNameLabel)
+	delete(np.Labels, networkPolicyEngineLabelNamespace)
+	require.NoError(t, f.direct.Update(f.ctx, &np))
+	f.waitCached(t, name, np.ResourceVersion)
+
+	require.NoError(t, f.reconciler.applyNetworkPolicy(f.ctx, f.log, f.req, f.engine))
+
+	policies := f.list(t)
+	require.Len(t, policies, 1, "a policy that lost its labels must not be duplicated")
+	assert.Equal(t, name, policies[0].Name)
+	assert.Equal(t, f.engine.Name, policies[0].Labels[engineNameLabel])
+	assert.Equal(t, f.engine.Namespace, policies[0].Labels[networkPolicyEngineLabelNamespace])
+}
+
+func TestEngineReconciler_CleanupDeletesUnlabelledNetworkPolicy(t *testing.T) {
+	f := newNetworkPolicyFixture(t)
+	name := networkPolicyName(f.engine.Namespace, f.engine.Name)
+	require.NoError(t, f.reconciler.applyNetworkPolicy(f.ctx, f.log, f.req, f.engine))
+	f.waitCached(t, name, "")
+
+	var np networkingv1.NetworkPolicy
+	require.NoError(t, f.direct.Get(f.ctx, types.NamespacedName{Namespace: f.ns, Name: name}, &np))
+	np.Labels = nil
+	require.NoError(t, f.direct.Update(f.ctx, &np))
+	f.waitCached(t, name, np.ResourceVersion)
+
+	require.NoError(t, f.reconciler.cleanupNetworkPolicy(f.ctx, f.log, f.req))
+	assert.Empty(t, f.list(t), "the named policy should be deleted even without its labels")
+}
+
+// policyMissingClient misses every NetworkPolicy on Get, as a cache that has
+// not seen the policy yet.
+type policyMissingClient struct{ client.Client }
+
+func (c policyMissingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*networkingv1.NetworkPolicy); ok {
+		return apierrors.NewNotFound(networkingv1.Resource("networkpolicies"), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestEngineReconciler_NetworkPolicyMissingFromCacheIsUpdated(t *testing.T) {
+	f := newNetworkPolicyFixture(t)
+	name := networkPolicyName(f.engine.Namespace, f.engine.Name)
+	stale := f.labelledPolicy(name)
+	createAll(t, f.ctx, stale)
+
+	f.reconciler.Client = policyMissingClient{f.direct}
+	f.reconciler.APIReader = f.direct
+
+	require.NoError(t, f.reconciler.applyNetworkPolicy(f.ctx, f.log, f.req, f.engine))
+
+	policies := f.list(t)
+	require.Len(t, policies, 1)
+	require.Len(t, policies[0].Spec.Ingress, 1)
+	require.Len(t, policies[0].Spec.Ingress[0].Ports, 1)
+	assert.Equal(t, int32(19090), policies[0].Spec.Ingress[0].Ports[0].Port.IntVal)
+	assert.Equal(t, "coraza-kubernetes-operator", policies[0].Labels["app.kubernetes.io/managed-by"])
 }
 
 // -----------------------------------------------------------------------------
