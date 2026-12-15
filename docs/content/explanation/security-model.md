@@ -53,7 +53,7 @@ The operator creates a NetworkPolicy in its own namespace to control access to t
 
 - Allows ingress from Gateway pods that match an Engine's target.
 - Restricts access to the operator's ECDS listener port.
-- Is labeled with the Engine name and namespace for management tracking.
+- Is named `coraza-ecds-<engine-namespace>.<engine-name>` and is found by that name, not by its labels.
 - Is cleaned up via a finalizer when the Engine is deleted.
 
 ## Pod Security Standards
