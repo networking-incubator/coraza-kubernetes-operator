@@ -85,8 +85,8 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `rulePolicy.maxRequestBodyLimit`                      | int    | `16777216`                                                | Highest `SecRequestBodyLimit` accepted in new or changed rules, in bytes; at most 16777216 (the `envoy-coraza` ceiling). Below it, new or changed rule text also needs a `SecRequestBodyLimit` within it or `SecRequestBodyAccess Off` |
 | `rulePolicy.responseBodyAccess`                       | string | `Allowed`                                                 | `Allowed` or `Denied`; `Denied` rejects `SecResponseBodyAccess On` in new or changed rules |
 | `rulePolicy.maxRules`                                 | int    | `20000`                                                   | Most rules one RuleSet may hold (`--rule-max-rules`); applies to every RuleSet |
-| `tls.existingSecret`                                  | string | `""`                                                      | Existing Secret with `ca.crt`, `tls.crt`, and `tls.key` for the ECDS/WASM endpoint. Required for GitOps and static-manifest installs |
-| `tls.generate`                                        | bool   | `true`                                                    | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template` and GitOps (Argo CD, Flux) |
+| `tls.existingSecret`                                  | string | `""`                                                      | Existing Secret with `ca.crt`, `tls.crt`, and `tls.key` for the ECDS/WASM endpoint. Required for Argo CD and static-manifest installs |
+| `tls.generate`                                        | bool   | `true`                                                    | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template`, `--dry-run`, and Argo CD. Flux HelmRelease uses `helm install`/`helm upgrade`, so the certificate is reused |
 | `tls.sans`                                            | list   | `[]`                                                      | Extra DNS SANs added when the serving certificate is generated. Changing this list does not update a reused Secret; rotate the certificate and restart the operator before using a newly added hostname. |
 | `tls.serviceCA.enabled`                               | bool   | `null`                                                    | Use the OpenShift service CA for the serving certificate (`serving-cert-secret-name` on the Service, `inject-cabundle` ConfigMap for the CA). `null` follows `openshift.enabled` unless `tls.existingSecret` is set. Takes precedence over `tls.generate` |
 | `defaultWasmImage`                                    | string | `""`                                                      | Deprecated and ignored. Use the bundled module or `spec.driver.wasm.url` with `sha256`. |
@@ -117,11 +117,11 @@ The ECDS and WASM asset endpoint is served over TLS. The chart has three modes:
 - **`helm install` / `helm upgrade` (default, `tls.generate=true`):** Helm generates a self-signed CA and leaf certificate, both valid for **365 days**, into `<release>-serving-cert`, and reuses that Secret on later upgrades via `lookup`. Reuse — and therefore a stable CA — is a `helm install`/`helm upgrade` behavior only.
 - **`tls.existingSecret` / `tls.generate=false`:** the chart creates no certificate; the named Secret (keys `ca.crt`, `tls.crt`, `tls.key`) must already exist in the release namespace.
 
-#### GitOps (Argo CD, Flux) and static renders
+#### GitOps (Argo CD) and static renders
 
-`lookup` returns nothing under `helm template`, `--dry-run`, and the server-side renders performed by Argo CD and Flux. With `tls.generate=true` such a pipeline takes the generate branch and **mints a fresh CA on every sync**. The Gateway trust bundle is inlined into the EnvoyFilter and only updates when the CA hash changes, so proxies end up trusting the old CA while the operator serves the new leaf: every ECDS stream fails TLS and, with the fail-closed bootstrap, Gateways return 503s.
+`lookup` returns nothing under `helm template`, `--dry-run`, and the server-side renders performed by Argo CD. With `tls.generate=true` such a pipeline takes the generate branch and **mints a fresh CA on every sync**. The Gateway trust bundle is inlined into the EnvoyFilter and only updates when the CA hash changes, so proxies end up trusting the old CA while the operator serves the new leaf: every ECDS stream fails TLS and, with the fail-closed bootstrap, Gateways return 503s. Flux HelmRelease uses `helm install`/`helm upgrade`, so `lookup` works and the certificate is reused.
 
-GitOps and static-manifest installs must instead:
+Argo CD, `helm template`, and static-manifest installs must instead:
 
 1. Set `tls.generate=false` (and `tls.existingSecret` to the Secret's name).
 2. Provide the Secret out-of-band — created manually, by your platform tooling, or by a certificate manager such as cert-manager (a `Certificate` + `Issuer`, not a chart-managed resource; the chart adds no cert-manager dependency).
@@ -144,7 +144,7 @@ Set `helm_release` to your release name. The selector discovers the chart-render
 
 An Engine whose RuleSet is `Degraded` (or whose inputs are unavailable) returns before applying its EnvoyFilter, so the restart does not publish the new CA for it and new Gateway connections can fail TLS. Repair those RuleSets, then confirm each EnvoyFilter carries the new `waf.k8s.coraza.io/ca-hash` annotation.
 
-Static manifests built with `make build.installer` or `make release.manifests` disable generation (`tls.generate=false`) so no private key is published. Before applying one of those manifests, create the serving Secret yourself as described above.
+Static manifests built with `make build.installer` or `make release.manifests` disable generation (`tls.generate=false`) so no private key is published. Before applying one of those manifests, create the serving Secret named `coraza-kubernetes-operator-serving-cert` (the default `<release-fullname>-serving-cert`) in the release namespace with keys `ca.crt`, `tls.crt`, and `tls.key`, as described above.
 
 ### Restricting operator egress
 
