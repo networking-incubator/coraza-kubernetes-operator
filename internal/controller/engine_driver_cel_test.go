@@ -256,23 +256,23 @@ func TestEngineNameLengthCELAllowsExistingLongNames(t *testing.T) {
 			return err
 		})
 	}
-	// createAllowed reports whether a dry-run create of a long name passes,
-	// which tells when the API server serves the changed rules.
-	createAllowed := func() bool {
+	// A dry-run create of a long name tells when the API server serves the
+	// changed rules.
+	createProbe := func() error {
 		probe := newEngineWithWasm(ns, strings.Repeat("p", 64), &wafv1alpha1.WasmDriverConfig{})
-		return k8sClient.Create(ctx, probe, client.DryRunAll) == nil
+		return k8sClient.Create(ctx, probe, client.DryRunAll)
 	}
 	t.Cleanup(func() { _ = setRootRules(installed) })
 
 	// Create a long-named Engine as if it existed before the rule.
 	require.NoError(t, setRootRules(nil))
-	require.Eventually(t, createAllowed, 30*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { return createProbe() == nil }, 30*time.Second, 100*time.Millisecond)
 	engine := newEngineWithWasm(ns, strings.Repeat("a", 64), &wafv1alpha1.WasmDriverConfig{})
 	engine.Finalizers = []string{"test.waf.k8s.coraza.io/hold"}
 	require.NoError(t, k8sClient.Create(ctx, engine))
 
 	require.NoError(t, setRootRules(installed))
-	require.Eventually(t, func() bool { return !createAllowed() }, 30*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { return apierrors.IsInvalid(createProbe()) }, 30*time.Second, 100*time.Millisecond)
 
 	engine.Status = &wafv1alpha1.EngineStatus{}
 	meta.SetStatusCondition(&engine.Status.Conditions, metav1.Condition{
