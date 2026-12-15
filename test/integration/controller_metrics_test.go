@@ -144,6 +144,18 @@ func TestCorazaControllerMetrics(t *testing.T) {
 				strings.Contains(body, "coraza_rulesets")
 			assert.True(collect, hasRulesetMetric,
 				"expected coraza_ruleset_info or coraza_rulesets metric after RuleSet creation")
+
+			for _, name := range []string{
+				"coraza_rulesource_validations_total",
+				"coraza_ruleset_validations_total",
+				"coraza_ruleset_validation_duration_seconds_count",
+			} {
+				series := fmt.Sprintf(`%s{namespace=%q,outcome="valid"}`, name, ns)
+				value, ok := metricSample(body, series)
+				if assert.True(collect, ok, "expected %s to be exposed", series) {
+					assert.GreaterOrEqual(collect, value, 1.0, "%s", series)
+				}
+			}
 		}, framework.DefaultTimeout, framework.DefaultInterval)
 	})
 
@@ -213,6 +225,44 @@ func TestCorazaControllerMetrics(t *testing.T) {
 			verified, ok := metricSample(body, "coraza_xds_serving_cert_verified")
 			if assert.True(collect, ok, "expected coraza_xds_serving_cert_verified to be exposed") {
 				assert.Equal(collect, 1.0, verified, "the cached CA must verify the serving certificate")
+			}
+		}, framework.DefaultTimeout, framework.DefaultInterval)
+	})
+
+	// A gRPC request without a bearer token is rejected and counted.
+	s.Step("send an unauthenticated ECDS request, verify the auth failure metric")
+	t.Run("coraza_xds_auth_failures_total counts a request without a token", func(t *testing.T) {
+		xds := s.ProxyToPod(operatorNamespace, operatorSelector, 18080)
+		h2 := &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test against self-signed cert
+				ForceAttemptHTTP2: true,
+			},
+		}
+		// The only ECDS gRPC method the listener serves.
+		url := fmt.Sprintf("https://localhost:%s/envoy.service.extension.v3.ExtensionConfigDiscoveryService/StreamExtensionConfigs", xds.LocalPort())
+
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			req, err := http.NewRequest(http.MethodPost, url, nil)
+			if !assert.NoError(collect, err) {
+				return
+			}
+			req.Header.Set("Content-Type", "application/grpc")
+			resp, err := h2.Do(req)
+			if !assert.NoError(collect, err) {
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+
+			body := fetchMetrics(collect)
+			if body == "" {
+				return
+			}
+			value, ok := metricSample(body, `coraza_xds_auth_failures_total{result="error"}`)
+			if assert.True(collect, ok, "expected auth failure series to be exposed") {
+				assert.GreaterOrEqual(collect, value, 1.0)
 			}
 		}, framework.DefaultTimeout, framework.DefaultInterval)
 	})
