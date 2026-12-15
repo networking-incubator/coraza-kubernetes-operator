@@ -53,7 +53,10 @@ func TestEngineAdmissionPolicySpec(t *testing.T) {
 	t.Run("audit annotation present", func(t *testing.T) {
 		spec := engineAdmissionPolicySpec(operator, nil, nil)
 		require.Len(t, spec.AuditAnnotations, 1)
-		assert.Equal(t, "waf.coraza.io/principal", spec.AuditAnnotations[0].Key)
+		// No prefix: the apiserver validates policyName + "/" + key as one
+		// qualified name, so a prefixed key would be rejected.
+		assert.Equal(t, "principal", spec.AuditAnnotations[0].Key)
+		assert.NotContains(t, spec.AuditAnnotations[0].Key, "/")
 		assert.Contains(t, spec.AuditAnnotations[0].ValueExpression, "request.userInfo.username")
 		assert.Contains(t, spec.AuditAnnotations[0].ValueExpression, ".join")
 	})

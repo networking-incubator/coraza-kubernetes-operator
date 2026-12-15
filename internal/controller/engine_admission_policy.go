@@ -162,7 +162,12 @@ func engineAdmissionPolicySpec(operatorUsername string, extraGroups, extraUsers 
 			Message:    "Engine writes are restricted to the Coraza operator service account and cluster admins",
 		}},
 		AuditAnnotations: []admissionv1.AuditAnnotation{{
-			Key:             "waf.coraza.io/principal",
+			// The apiserver validates policyName + "/" + key as a single
+			// qualified name, so the key must not carry its own prefix: with
+			// "waf.coraza.io/principal" the combined value has two slashes and
+			// the VAP is rejected. Audit events show
+			// "coraza-engine-writes/principal".
+			Key:             "principal",
 			ValueExpression: `!has(request.userInfo.username) ? "unknown" : request.userInfo.username + " groups=" + request.userInfo.groups.join(",")`,
 		}},
 	}
