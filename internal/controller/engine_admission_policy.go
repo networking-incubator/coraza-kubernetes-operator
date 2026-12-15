@@ -40,12 +40,25 @@ import (
 // CorazaEngineAdmissionPolicyName names both the cluster-wide policy and its binding.
 const CorazaEngineAdmissionPolicyName = "coraza-engine-writes"
 
+// DefaultEngineWriterGroups are allowed to write Engines in addition to the
+// operator ServiceAccount. They cover the standard Kubernetes admin identity
+// (certificate O=system:masters) and the OpenShift kube:admin group.
+var DefaultEngineWriterGroups = []string{"system:cluster-admins", "system:masters"}
+
+// engineAdmissionPolicyReconciler restores the ValidatingAdmissionPolicy that
+// protects Engine writes. Extra groups/users are configured via Helm
+// (admissionPolicy.engineWriterGroups/Users) so GitOps controllers and OCP
+// users who get cluster-admin via a binding can be allowed without editing the
+// policy by hand. The reconciler is fail-closed: if the API is unavailable
+// the manager does not start.
 type engineAdmissionPolicyReconciler struct {
 	client.Client
 	operatorUsername string
+	writerGroups     []string
+	writerUsers      []string
 }
 
-func setupEngineAdmissionPolicy(mgr ctrl.Manager, namespace, serviceAccount string) error {
+func setupEngineAdmissionPolicy(mgr ctrl.Manager, namespace, serviceAccount string, extraGroups, extraUsers []string) error {
 	if namespace == "" || serviceAccount == "" {
 		return errors.New("operator namespace and service account are required for the Engine admission policy")
 	}
@@ -69,6 +82,8 @@ func setupEngineAdmissionPolicy(mgr ctrl.Manager, namespace, serviceAccount stri
 		Complete(&engineAdmissionPolicyReconciler{
 			Client:           mgr.GetClient(),
 			operatorUsername: "system:serviceaccount:" + namespace + ":" + serviceAccount,
+			writerGroups:     append([]string{}, extraGroups...),
+			writerUsers:      append([]string{}, extraUsers...),
 		})
 }
 
@@ -78,7 +93,7 @@ func (r *engineAdmissionPolicyReconciler) Reconcile(ctx context.Context, _ ctrl.
 		ObjectMeta: metav1.ObjectMeta{Name: CorazaEngineAdmissionPolicyName},
 	}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
-		policy.Spec = engineAdmissionPolicySpec(r.operatorUsername)
+		policy.Spec = engineAdmissionPolicySpec(r.operatorUsername, r.writerGroups, r.writerUsers)
 		return nil
 	}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("reconcile Engine ValidatingAdmissionPolicy: %w", err)
@@ -99,7 +114,30 @@ func (r *engineAdmissionPolicyReconciler) Reconcile(ctx context.Context, _ ctrl.
 	return ctrl.Result{}, nil
 }
 
-func engineAdmissionPolicySpec(operatorUsername string) admissionv1.ValidatingAdmissionPolicySpec {
+func engineAdmissionPolicySpec(operatorUsername string, extraGroups, extraUsers []string) admissionv1.ValidatingAdmissionPolicySpec {
+	// System controllers that must be able to delete Engines during namespace
+	// termination and garbage collection. They are allowed for DELETE only so
+	// a tenant cannot use them to create Engines.
+	const namespaceController = "system:serviceaccount:kube-system:namespace-controller"
+	const garbageCollector = "system:serviceaccount:kube-system:generic-garbage-collector"
+
+	groups := append([]string{}, DefaultEngineWriterGroups...)
+	groups = append(groups, extraGroups...)
+	cel := fmt.Sprintf(`request.userInfo.username == %q`, operatorUsername)
+	cel += fmt.Sprintf(` || (request.operation == 'DELETE' && request.userInfo.username in [%q, %q])`, namespaceController, garbageCollector)
+	for _, g := range groups {
+		if g == "" {
+			continue
+		}
+		cel += fmt.Sprintf(` || request.userInfo.groups.exists(g, g == %q)`, g)
+	}
+	for _, u := range extraUsers {
+		if u == "" {
+			continue
+		}
+		cel += fmt.Sprintf(` || request.userInfo.username == %q`, u)
+	}
+
 	return admissionv1.ValidatingAdmissionPolicySpec{
 		FailurePolicy: new(admissionv1.Fail),
 		MatchConstraints: &admissionv1.MatchResources{
@@ -113,17 +151,21 @@ func engineAdmissionPolicySpec(operatorUsername string) admissionv1.ValidatingAd
 						APIGroups:   []string{wafv1alpha1.GroupVersion.Group},
 						APIVersions: []string{"*"},
 						// Publication consumes the accepted configuration from Engine status.
-						Resources: []string{"engines", "engines/status"},
+						// finalizers is included so a tenant with deletecollection via
+						// aggregated roles cannot freeze deletion.
+						Resources: []string{"engines", "engines/status", "engines/finalizers"},
 						Scope:     new(admissionv1.NamespacedScope),
 					},
 				},
 			}},
 		},
 		Validations: []admissionv1.Validation{{
-			Expression: fmt.Sprintf(`request.userInfo.username == %q`, operatorUsername) +
-				` || request.userInfo.groups.exists(g, g == 'system:cluster-admins')` +
-				` || request.userInfo.groups.exists(g, g == 'system:masters')`,
-			Message: "Engine writes are restricted to the Coraza operator service account and cluster admins",
+			Expression: cel,
+			Message:    "Engine writes are restricted to the Coraza operator service account and cluster admins",
+		}},
+		AuditAnnotations: []admissionv1.AuditAnnotation{{
+			Key:             "waf.coraza.io/rejected-principal",
+			ValueExpression: `!has(request.userInfo.username) ? "unknown" : request.userInfo.username + " groups=" + string(request.userInfo.groups)`,
 		}},
 	}
 }

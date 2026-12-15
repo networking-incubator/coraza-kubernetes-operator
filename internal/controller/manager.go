@@ -55,11 +55,16 @@ type Deps struct {
 	IstioRevision          string
 	OperatorNamespace      string
 	OperatorServiceAccount string
-	ECDSConfig             ECDSConfig
-	AssetBaseURL           string
-	WAFLogCollectorAddress string
-	XDS                    *xds.Dependencies
-	RulePolicy             validation.RulePolicy
+	// Engine admission policy. Empty means use the defaults (operator SA +
+	// system:cluster-admins/system:masters); disabled skips the policy.
+	EngineWriterGroups           []string
+	EngineWriterUsers            []string
+	DisableEngineAdmissionPolicy bool
+	ECDSConfig                   ECDSConfig
+	AssetBaseURL                 string
+	WAFLogCollectorAddress       string
+	XDS                          *xds.Dependencies
+	RulePolicy                   validation.RulePolicy
 	// MaxRules bounds the rules of one RuleSet.
 	MaxRules int
 }
@@ -74,8 +79,10 @@ func SetupControllers(mgr ctrl.Manager, deps Deps) error {
 	if err != nil {
 		return fmt.Errorf("register coraza metrics: %w", err)
 	}
-	if err := setupEngineAdmissionPolicy(mgr, deps.OperatorNamespace, deps.OperatorServiceAccount); err != nil {
-		return fmt.Errorf("unable to create controller for Engine admission policy: %w", err)
+	if !deps.DisableEngineAdmissionPolicy {
+		if err := setupEngineAdmissionPolicy(mgr, deps.OperatorNamespace, deps.OperatorServiceAccount, deps.EngineWriterGroups, deps.EngineWriterUsers); err != nil {
+			return fmt.Errorf("unable to create controller for Engine admission policy: %w", err)
+		}
 	}
 
 	xdsLimits := xds.DefaultLimits()

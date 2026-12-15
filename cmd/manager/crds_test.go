@@ -603,16 +603,19 @@ func testEngineAdmission(t *testing.T, cfg *rest.Config, directClient client.Cli
 	}))
 
 	for _, identity := range []struct {
-		name     string
-		username string
-		group    string
-		allowed  bool
+		name       string
+		username   string
+		group      string
+		allowed    bool
+		deleteOnly bool
 	}{
 		{name: "tenant", username: "tenant"},
 		{name: "other namespace service account", username: "system:serviceaccount:other:coraza-operator"},
 		{name: "operator", username: "system:serviceaccount:default:coraza-operator", allowed: true},
 		{name: "cluster admins", username: "cluster-admin", group: "system:cluster-admins", allowed: true},
 		{name: "masters", username: "cluster-master", group: "system:masters", allowed: true},
+		{name: "namespace-controller DELETE", username: "system:serviceaccount:kube-system:namespace-controller", deleteOnly: true},
+		{name: "garbage-collector DELETE", username: "system:serviceaccount:kube-system:generic-garbage-collector", deleteOnly: true},
 	} {
 		t.Run(identity.name, func(t *testing.T) {
 			userConfig := rest.CopyConfig(cfg)
@@ -630,6 +633,8 @@ func testEngineAdmission(t *testing.T, cfg *rest.Config, directClient client.Cli
 				err := userClient.Create(t.Context(), newEngine.DeepCopy(), client.DryRunAll)
 				if identity.allowed {
 					assert.NoError(collect, err)
+				} else if identity.deleteOnly {
+					assert.ErrorContains(collect, err, denial)
 				} else {
 					assert.ErrorContains(collect, err, denial)
 				}
@@ -639,15 +644,23 @@ func testEngineAdmission(t *testing.T, cfg *rest.Config, directClient client.Cli
 			require.NoError(t, directClient.Get(t.Context(), client.ObjectKeyFromObject(engine), &current))
 			updated := current.DeepCopy()
 			updated.Annotations = map[string]string{"engine-admission-test": "updated"}
-			for _, err := range []error{
+			createErrs := []error{
 				userClient.Update(t.Context(), updated, client.DryRunAll),
 				userClient.Status().Update(t.Context(), current.DeepCopy(), client.DryRunAll),
-				userClient.Delete(t.Context(), &current, client.DryRunAll),
-			} {
-				if identity.allowed {
-					assert.NoError(t, err)
-				} else {
-					assert.ErrorContains(t, err, denial)
+			}
+			deleteErr := userClient.Delete(t.Context(), &current, client.DryRunAll)
+			if identity.deleteOnly {
+				for _, e := range createErrs {
+					assert.ErrorContains(t, e, denial)
+				}
+				assert.NoError(t, deleteErr)
+			} else {
+				for _, e := range append(createErrs, deleteErr) {
+					if identity.allowed {
+						assert.NoError(t, e)
+					} else {
+						assert.ErrorContains(t, e, denial)
+					}
 				}
 			}
 		})

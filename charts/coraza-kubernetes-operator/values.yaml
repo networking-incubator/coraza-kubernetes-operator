@@ -244,6 +244,20 @@ networkPolicy:
 # Use the bundled module, or set spec.driver.wasm.url with sha256.
 defaultWasmImage: ""
 
+admissionPolicy:
+  # The ValidatingAdmissionPolicy that restricts Engine writes. Enabled by
+  # default; disable only if you provide an equivalent external guard.
+  enabled: true
+  # Extra subjects allowed to create/update/delete Engines besides the operator
+  # ServiceAccount and the default admin groups (system:cluster-admins,
+  # system:masters). Use this for GitOps (Argo CD/Flux) service accounts and
+  # for OCP users who get cluster-admin via a binding rather than a group.
+  # Example:
+  #   engineWriterGroups: ["waf-admins"]
+  #   engineWriterUsers: ["system:serviceaccount:openshift-gitops:argocd-application-controller"]
+  engineWriterGroups: []
+  engineWriterUsers: []
+
 openshift:
   enabled: false
 

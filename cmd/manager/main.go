@@ -174,15 +174,18 @@ func main() {
 		os.Exit(1)
 	}
 	if err := controller.SetupControllers(mgr, controller.Deps{
-		IstioRevision:          cfg.istioRevision,
-		OperatorNamespace:      podNamespace,
-		OperatorServiceAccount: operatorServiceAccount,
-		ECDSConfig:             ecdsConfig,
-		AssetBaseURL:           assetBaseURL,
-		WAFLogCollectorAddress: cfg.wafLogCollectorAddress,
-		XDS:                    xdsDeps,
-		RulePolicy:             rulePolicy,
-		MaxRules:               cfg.ruleMaxRules,
+		IstioRevision:                cfg.istioRevision,
+		OperatorNamespace:            podNamespace,
+		OperatorServiceAccount:       operatorServiceAccount,
+		EngineWriterGroups:           splitCSV(cfg.engineWriterGroups),
+		EngineWriterUsers:            splitCSV(cfg.engineWriterUsers),
+		DisableEngineAdmissionPolicy: cfg.disableEngineAdmissionPolicy,
+		ECDSConfig:                   ecdsConfig,
+		AssetBaseURL:                 assetBaseURL,
+		WAFLogCollectorAddress:       cfg.wafLogCollectorAddress,
+		XDS:                          xdsDeps,
+		RulePolicy:                   rulePolicy,
+		MaxRules:                     cfg.ruleMaxRules,
 	}); err != nil {
 		setupLog.Error(err, "unable to setup controllers")
 		os.Exit(1)
@@ -253,6 +256,11 @@ type config struct {
 	ruleMaxRequestBodyLimit int64
 	ruleResponseBodyAccess  string
 	ruleMaxRules            int
+
+	// Engine admission policy (CVE-2026-133354).
+	engineWriterGroups           string
+	engineWriterUsers            string
+	disableEngineAdmissionPolicy bool
 }
 
 func parseFlags() config {
@@ -299,6 +307,7 @@ func parseFlags() config {
 	cfg.xdsLimits.AddFlags(flag.CommandLine)
 	addStartupFlags(flag.CommandLine, &cfg)
 	addRulePolicyFlags(flag.CommandLine, &cfg)
+	addEngineAdmissionFlags(flag.CommandLine, &cfg)
 
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
@@ -340,6 +349,15 @@ func addRulePolicyFlags(fs *flag.FlagSet, cfg *config) {
 		"Allowed or Denied; Denied rejects SecResponseBodyAccess On in new or changed rules")
 	fs.IntVar(&cfg.ruleMaxRules, "rule-max-rules", controller.DefaultMaxRules,
 		"Most rules one RuleSet may hold: SecRule (each rule of a chain), SecAction and SecMarker, once per Include of a file; the OWASP CRS holds about 700")
+}
+
+func addEngineAdmissionFlags(fs *flag.FlagSet, cfg *config) {
+	fs.StringVar(&cfg.engineWriterGroups, "engine-writer-groups", "",
+		"Comma-separated groups allowed to create/update/delete Engines besides the operator ServiceAccount and the default admin groups (system:cluster-admins, system:masters). Use for GitOps SAs via group membership.")
+	fs.StringVar(&cfg.engineWriterUsers, "engine-writer-users", "",
+		"Comma-separated usernames allowed to create/update/delete Engines besides the operator ServiceAccount. Use for GitOps service accounts (e.g. system:serviceaccount:openshift-gitops:argocd-application-controller).")
+	fs.BoolVar(&cfg.disableEngineAdmissionPolicy, "disable-engine-admission-policy", false,
+		"Disable the ValidatingAdmissionPolicy for Engines. Only for clusters that provide an equivalent external guard.")
 }
 
 // rulePolicy builds the cluster rule policy from the flags.
@@ -526,6 +544,20 @@ func buildCacheOptions(operatorNamespace string) ctrlcache.Options {
 			},
 		},
 	}
+}
+
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func setupHealthChecks(mgr ctrl.Manager, deps *xds.Dependencies) {

@@ -66,6 +66,16 @@ spec:
             - --istio-revision={{ .Values.istio.revision }}
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
+            {{- if not .Values.admissionPolicy.enabled }}
+            - --disable-engine-admission-policy=true
+            {{- else }}
+            {{- with .Values.admissionPolicy.engineWriterGroups }}
+            - --engine-writer-groups={{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.admissionPolicy.engineWriterUsers }}
+            - --engine-writer-users={{ join "," . | quote }}
+            {{- end }}
+            {{- end }}
             {{- $observability := .Values.observability }}
             {{- /* helm upgrade --reuse-values from a release predating this key leaves it nil */}}
             {{- if kindIs "invalid" $observability }}{{- $observability = dict }}{{- end }}
