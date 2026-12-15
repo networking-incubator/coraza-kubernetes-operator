@@ -19,7 +19,7 @@ Gateway (WASM WAF) → coraza-als-<engine> EnvoyFilter → OTLP gRPC :4317 → c
 
 The operator does not deploy the collector. You deploy it once, tell the operator its address with the Helm value `observability.collectorAddress`, and then enable observability on each Engine that should report.
 
-Each log record carries only these attributes: `engine`, `namespace`, `driver_type`, `waf_event`, `rule_id`, `action`, `phase`, `waf_status`, `severity` and `category`. It carries no request headers, paths or bodies.
+Each log record carries only these attributes: `engine`, `namespace`, `driver_type`, `waf_event`, `rule_id`, `action`, `phase`, `waf_status`, `severity`, `category`, `inspection_complete`, `inspection_reason` and `terminal_outcome`. It carries no request headers, paths or bodies.
 
 {{% alert title="Enabling is a tenant action" color="warning" %}}
 Once the collector address is set, anyone who can create an Engine can make its Gateway send one log record per request to the shared collector. The operator applies no rate limit or quota, so size and limit the collector for your traffic.
@@ -126,7 +126,7 @@ Install the Red Hat build of OpenTelemetry from OperatorHub. In the web console,
 Deploy the collector in the operator's namespace, `coraza-system`. The manifest has three objects:
 
 - a ServiceAccount for the collector pods;
-- an `OpenTelemetryCollector` named `waf`. It receives OTLP on port `4317`, counts the WAF access logs, and serves `coraza_waf_requests_total` and `coraza_waf_blocked_requests_total` on port `9090`;
+- an `OpenTelemetryCollector` named `waf`. It receives OTLP on port `4317`, counts the WAF access logs, and serves `coraza_waf_requests_total`, `coraza_waf_blocked_requests_total` and `coraza_waf_incomplete_inspections_total` on port `9090`;
 - a NetworkPolicy that admits OTLP only from Gateway pods (pods labeled `gateway.networking.k8s.io/gateway-name`) and metrics scrapes from any namespace. It selects only the collector pods, so the operator pods are not affected.
 
 {{< sample-manifest "waf-collector.yaml" kubectl >}}
@@ -278,7 +278,7 @@ coraza_waf_requests_total{driver_type="wasm",engine="tutorial-engine",namespace=
 coraza_waf_requests_total{driver_type="wasm",engine="tutorial-engine",namespace="waf-tutorial",outcome="pass"} 1
 ```
 
-`category` and `severity` come from the rule that blocked the request; the tutorial rule sets neither, so they show their defaults.
+`category` and `severity` come from the rule that blocked the request; the tutorial rule sets neither, so they show their defaults. `coraza_waf_incomplete_inspections_total` appears only once a request was not inspected completely, for example a body larger than the inspection limit.
 
 ## Scrape the collector with Prometheus
 
@@ -318,10 +318,16 @@ clamp_min(sum(rate(coraza_waf_requests_total[5m])), 1e-9)
 |--------|------|--------|
 | `coraza_waf_requests_total` | Counter | `engine`, `namespace`, `driver_type`, `outcome` (`pass` or `block`) |
 | `coraza_waf_blocked_requests_total` | Counter | `engine`, `namespace`, `driver_type`, `category`, `severity` |
+| `coraza_waf_incomplete_inspections_total` | Counter | `engine`, `namespace`, `driver_type`, `inspection_reason` (one of the WAF's 15 reasons, such as `body_partially_inspected` or `engine_off`, or `other` for any value outside that set) |
 
 These metrics are built by the collector from access logs, so keep these limits in mind:
 
 - **`outcome="pass"` is inferred.** A request whose log has no WAF outcome counts as `pass`, so the count is not an exact number of WAF evaluations.
+- **`coraza_waf_incomplete_inspections_total` counts only what the WAF reported before the access-log line.** Its record must carry `inspection_complete=false` and an `inspection_reason`; the WAF omits the reason only when publishing it fails. These requests are not counted, so a zero rate does not mean every request was inspected:
+  - streams the WAF finalizes after Envoy wrote the access-log line: a client that cancels, an upstream that fails or resets, a request or response body cut off by a reset, and a request that never reached the WAF;
+  - traffic the WAF never saw, such as requests that pass a failed module under `failurePolicy: allow`, or that arrive before the Gateway has loaded its configuration.
+- **With `SecRuleEngine Off`, every request counts as incomplete,** with `inspection_reason="engine_off"`.
+- **Gateways must run the module this operator ships.** The access log reads the filter state of the coraza-rs version the operator pins. While a Gateway still runs an older module, for example during an upgrade before the Gateway has fetched the new one, the block fields of its records (`waf_event`, `rule_id`, `action`, `phase`, `waf_status`, `severity`, `category`) are `-`: blocked requests count as `outcome="pass"` and `coraza_waf_blocked_requests_total` does not grow. `ObservabilityReady` does not detect this.
 - **Counters live in the collector's memory.** They restart from zero when the collector pod restarts; Prometheus `rate()` handles the reset.
 - **No per-rule metric.** `rule_id` is in each log record but is not a metric label, because its cardinality cannot be bounded in this pipeline.
 

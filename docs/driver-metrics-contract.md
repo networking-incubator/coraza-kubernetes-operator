@@ -58,7 +58,8 @@ so re-verify it after an Istio upgrade that changes that behavior.
 Kubernetes and OpenShift use the same configuration. The WAF logger emits only
 these OTLP log record attributes:
 `engine`, `namespace`, `driver_type`, `waf_event`, `rule_id`, `action`, `phase`,
-`waf_status`, `severity`, and `category`. It omits generic HTTP attributes and
+`waf_status`, `severity`, `category`, `inspection_complete`, `inspection_reason`,
+and `terminal_outcome`. It omits generic HTTP attributes and
 request-formatted bodies. Ordinary mesh access logging remains independent.
 
 A platform-owned central collector materializes baseline `coraza_waf_*`
@@ -282,6 +283,29 @@ coraza_waf_blocked_requests_total{engine="gw-waf",namespace="prod",driver_type="
 coraza_waf_blocked_requests_total{engine="gw-waf",namespace="prod",driver_type="wasm",category="other",severity="WARNING"} 3
 ```
 
+## Extension Metrics
+
+These metrics are not mandatory. The central ALS collector sample exports them; a driver that exports one MUST use the name and labels below.
+
+### coraza_waf_incomplete_inspections_total
+
+Type: counter
+
+Description: Requests whose WAF state, published before the access-log line, reports an incomplete inspection (`inspection_complete=false`). Streams the WAF finalizes after the access-log line (cancellations, upstream failures, bodies cut off by a reset) and traffic the WAF never saw are not counted.
+
+Labels:
+- `engine`
+- `namespace`
+- `driver_type` - one of `wasm`, `dynamic_module`
+- `inspection_reason` - one of the 15 reasons envoy-coraza publishes (`complete`, `denied`, `unmatched_authority`, `engine_off`, `unsupported`, `incomplete`, `body_too_large`, `body_partially_inspected`, `body_memory_budget_stopped`, `request_body_not_inspected`, `retained_body_budget_exhausted`, `invalid_lifecycle`, `invalid_authority`, `upstream_failure_or_cancellation`, `finalization_error`), or `other` for any value outside that set
+
+Prometheus text format example:
+```
+# HELP coraza_waf_incomplete_inspections_total Requests the WAF did not inspect completely, by reason (from ALS).
+# TYPE coraza_waf_incomplete_inspections_total counter
+coraza_waf_incomplete_inspections_total{engine="gw-waf",namespace="prod",driver_type="wasm",inspection_reason="body_partially_inspected"} 7
+```
+
 ## Cardinality Budget Table
 
 > **Per-pod vs. per-engine:** Values below count unique label combinations per unique `(engine, namespace)` tuple. Prometheus stores separate time series per scrape target (pod). Multiply each value by the number of Gateway pod replicas to get the total series stored in Prometheus. For example, with 3 replicas per engine, `coraza_waf_rule_hits_total` worst case is 30,150 × 3 = 90,450 series. Consider this when sizing Prometheus storage and setting the top-N limit (see `coraza_waf_rule_hits_total` below).
@@ -295,6 +319,7 @@ coraza_waf_blocked_requests_total{engine="gw-waf",namespace="prod",driver_type="
 | `coraza_waf_plugin_loads_total` | 10 × 2 driver types × 2 statuses = 40 | Fixed label set |
 | `coraza_waf_plugin_rule_count` | 10 × 2 driver types = 20 | Gauge; no unbounded dimension |
 | `coraza_waf_blocked_requests_total` | 10 × 9 categories × 5 severities × 2 driver types = 900 | Fixed category and severity set |
+| `coraza_waf_incomplete_inspections_total` (extension) | 10 × 16 reasons × 2 driver types = 320 | Fixed reason set; the collector maps any other value to `other` |
 
 The dominant cardinality risk is `coraza_waf_rule_hits_total`. Keep the top-N bound with `rule_id="other"` overflow. With many Gateway replicas, lower N below 200 if the series budget requires it.
 

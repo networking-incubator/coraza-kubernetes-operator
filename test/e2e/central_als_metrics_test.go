@@ -179,7 +179,10 @@ func TestCentralALSMetricsPipeline(t *testing.T) {
 	s.Step("create Gateway and WAF Engine")
 	s.CreateGateway(ns, gwName)
 	s.ExpectGatewayProgrammed(ns, gwName)
-	s.CreateRuleSource(ns, "base", `SecRuleEngine On`)
+	// A 16-byte request-body limit with ProcessPartial makes a longer body pass as
+	// inspection_reason=body_partially_inspected, published before the access log.
+	s.CreateRuleSource(ns, "base", "SecRuleEngine On\nSecRequestBodyAccess On\n"+
+		"SecRequestBodyLimit 16\nSecRequestBodyLimitAction ProcessPartial")
 	s.CreateRuleSource(ns, "block", `SecRule ARGS_GET:q "@contains evilmonkey" "id:3001,phase:1,deny,status:403,severity:'CRITICAL',tag:'attack-other',msg:'spike block'"`)
 	s.CreateRuleSet(ns, "ruleset", []string{"base", "block"}, nil)
 	s.CreateEngine(ns, engineName, framework.EngineOpts{
@@ -212,6 +215,12 @@ func TestCentralALSMetricsPipeline(t *testing.T) {
 	for range 3 {
 		_ = proxy.Get("/spike/?q=evilmonkey")
 	}
+	s.Step("partly inspected traffic")
+	partialBody := strings.Repeat("x", 64)
+	proxy.ExpectPostAllowed("/spike/", "text/plain", partialBody)
+	for range 3 {
+		_ = proxy.Post("/spike/", "text/plain", partialBody)
+	}
 
 	s.Step("scrape central collector metrics")
 	collectorProxy := s.ProxyToPod(centralALSCollectorNamespace, "app.kubernetes.io/name=central-waf-als-collector", 9090)
@@ -226,6 +235,8 @@ func TestCentralALSMetricsPipeline(t *testing.T) {
 		append([]string{`coraza_waf_requests_total{`, `outcome="block"`}, identity...)...)
 	assertMetricLineContainsAll(t, httpc, metricsURL,
 		append([]string{`coraza_waf_blocked_requests_total{`}, identity...)...)
+	assertMetricLineContainsAll(t, httpc, metricsURL,
+		append([]string{`coraza_waf_incomplete_inspections_total{`, `inspection_reason="body_partially_inspected"`}, identity...)...)
 
 	s.Step("collector outage does not break WAF traffic")
 	scaleOut, err := fw.Kubectl(centralALSCollectorNamespace, "patch", "opentelemetrycollectors",

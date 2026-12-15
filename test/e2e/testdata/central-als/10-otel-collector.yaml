@@ -66,6 +66,8 @@ spec:
               - set(attributes["outcome"], "pass") where attributes["outcome"] == nil
               - delete_key(attributes, "severity") where attributes["severity"] == "-"
               - delete_key(attributes, "category") where attributes["category"] == "-"
+              - delete_key(attributes, "inspection_reason") where attributes["inspection_reason"] == "-"
+              - set(attributes["inspection_reason"], "other") where attributes["inspection_reason"] != nil and not IsMatch(attributes["inspection_reason"], "^(complete|denied|unmatched_authority|engine_off|unsupported|incomplete|body_too_large|body_partially_inspected|body_memory_budget_stopped|request_body_not_inspected|retained_body_budget_exhausted|invalid_lifecycle|invalid_authority|upstream_failure_or_cancellation|finalization_error)$")
               - set(attributes["driver_type"], "wasm") where attributes["driver_type"] == nil
               - set(attributes["engine"], "unknown") where attributes["engine"] == nil
               - set(attributes["namespace"], "unknown") where attributes["namespace"] == nil
@@ -100,6 +102,19 @@ spec:
               - key: category
                 default_value: other
               - key: severity
+                default_value: unknown
+          coraza_waf_incomplete_inspections_total:
+            description: Requests the WAF did not inspect completely, by reason (from ALS)
+            conditions:
+              - attributes["inspection_complete"] == "false" and attributes["inspection_reason"] != nil
+            attributes:
+              - key: engine
+                default_value: unknown
+              - key: namespace
+                default_value: unknown
+              - key: driver_type
+                default_value: wasm
+              - key: inspection_reason
                 default_value: unknown
     exporters:
       prometheus:

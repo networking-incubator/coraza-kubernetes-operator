@@ -6,6 +6,7 @@
 #   hack/wasm.sh bundle    bundle WASM_MODULE into the assets directory
 #   hack/wasm.sh verify    check the bundled module against its manifest
 #   hack/wasm.sh recommended-conf {generate|verify}  sync the documented RuleSource
+#   hack/wasm.sh filter-state-paths  check the access-log paths against the pinned module
 #
 # Makefile targets pass the inputs through the environment.
 set -euo pipefail
@@ -261,13 +262,45 @@ release() {
   WASM_MODULE="$out" bundle
 }
 
+# The WAF access log reads filter state by path. A path the pinned module does
+# not publish renders as "-" with no error, so a blocked request would be counted
+# as a pass. Check every path the access-log test expects against the prefix and
+# field names in the module's publication code at CORAZA_RS_VERSION.
+filter_state_paths() {
+  require CORAZA_RS_VERSION
+  require CORAZA_RS_DIR
+  git -C "$CORAZA_RS_DIR" rev-parse --verify --quiet "$CORAZA_RS_VERSION^{commit}" >/dev/null \
+    || die "pinned coraza-rs commit $CORAZA_RS_VERSION is not in $CORAZA_RS_DIR; run make wasm.plugin first"
+  local source prefix fields paths path field
+  # Only the production part of the file: its test module holds unrelated ("name", ...) pairs.
+  source="$(git -C "$CORAZA_RS_DIR" show "$CORAZA_RS_VERSION:envoy-coraza/src/observability.rs" | sed '/^#\[cfg(test)\]/,$d')"
+  prefix="$(sed -n 's/^const FILTER_STATE_PREFIX: &str = "\([a-z0-9.]*\)";$/\1/p' <<< "$source")"
+  [ -n "$prefix" ] || die "FILTER_STATE_PREFIX not found in envoy-coraza/src/observability.rs at $CORAZA_RS_VERSION"
+  # Published fields are the first element of ("field", value) pairs.
+  fields="$(grep -oE '\("[a-z_]+",' <<< "$source" | tr -d '(",' | sort -u)"
+  local formats
+  formats="$(grep -oE 'FILTER_STATE\([^)]*\)' "$repo_root/internal/controller/engine_controller_accesslog_test.go" | sort -u)"
+  if grep -vE '^FILTER_STATE\(wasm\.[a-z0-9._]+:PLAIN\)$' <<< "$formats"; then
+    die "the access-log formats above are not %FILTER_STATE(wasm.<path>:PLAIN)%"
+  fi
+  paths="$(sed -E 's/^FILTER_STATE\(wasm\.//; s/:PLAIN\)$//' <<< "$formats")"
+  [ -n "$paths" ] || die "no filter-state paths found in engine_controller_accesslog_test.go"
+  for path in $paths; do
+    field="${path#"$prefix".}"
+    [ "$field" != "$path" ] || die "access-log path $path is not under $prefix, the prefix the pinned module publishes"
+    grep -qxF "$field" <<< "$fields" || die "access-log path $path names a field the pinned module does not publish"
+  done
+  echo "filter-state-paths: $(wc -w <<< "$paths") access-log paths match $prefix at $CORAZA_RS_VERSION"
+}
+
 case "${1:-}" in
   plugin) build_plugin ;;
   release) release ;;
   bundle) bundle ;;
   verify) verify ;;
   recommended-conf) recommended_conf "${2:-}" ;;
+  filter-state-paths) filter_state_paths ;;
   *)
-    die "usage: $0 {plugin|release|bundle|verify|recommended-conf}"
+    die "usage: $0 {plugin|release|bundle|verify|recommended-conf|filter-state-paths}"
     ;;
 esac

@@ -156,18 +156,24 @@ func TestBuildWAFAccessLogEnvoyFilter(t *testing.T) {
 	assert.Equal(t, "collector.telemetry.svc.cluster.local", grpc.GetAuthority())
 
 	attributes := renderedConfig.GetAttributes().GetValues()
-	wantKeys := []string{"engine", "namespace", "driver_type", "waf_event", "rule_id", "action", "phase", "waf_status", "severity", "category"}
+	wantKeys := []string{
+		"engine", "namespace", "driver_type", "waf_event", "rule_id", "action", "phase", "waf_status", "severity", "category",
+		"inspection_complete", "inspection_reason", "terminal_outcome",
+	}
 	wantValues := []string{
 		engine.Name,
 		engine.Namespace,
 		"wasm",
-		"%FILTER_STATE(wasm.io.coraza.waf.event:PLAIN)%",
-		"%FILTER_STATE(wasm.io.coraza.waf.rule_id:PLAIN)%",
-		"%FILTER_STATE(wasm.io.coraza.waf.action:PLAIN)%",
-		"%FILTER_STATE(wasm.io.coraza.waf.phase:PLAIN)%",
-		"%FILTER_STATE(wasm.io.coraza.waf.status:PLAIN)%",
-		"%FILTER_STATE(wasm.io.coraza.waf.severity:PLAIN)%",
-		"%FILTER_STATE(wasm.io.coraza.waf.category:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.event:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.rule_id:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.action:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.phase:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.status:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.severity:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.category:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.inspection_complete:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.inspection_reason:PLAIN)%",
+		"%FILTER_STATE(wasm.io.coraza.waf.v1.terminal_outcome:PLAIN)%",
 	}
 	require.Len(t, attributes, len(wantKeys))
 	for i, attr := range attributes {
