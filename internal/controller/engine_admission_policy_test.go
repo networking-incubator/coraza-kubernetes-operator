@@ -38,12 +38,14 @@ func TestEngineAdmissionPolicySpec(t *testing.T) {
 		assert.NotContains(t, expr, `request.userInfo.username == "system:serviceaccount:kube-system:namespace-controller" ||`)
 	})
 
-	t.Run("finalizers are in match", func(t *testing.T) {
+	t.Run("finalizers are not in match", func(t *testing.T) {
+		// CRDs only support status/scale subresources; engines/finalizers
+		// does not exist. Finalizer removal goes via PATCH on engines itself.
 		spec := engineAdmissionPolicySpec(operator, nil, nil)
 		require.NotNil(t, spec.MatchConstraints)
 		require.Len(t, spec.MatchConstraints.ResourceRules, 1)
 		resources := spec.MatchConstraints.ResourceRules[0].Rule.Resources
-		assert.Contains(t, resources, "engines/finalizers")
+		assert.NotContains(t, resources, "engines/finalizers")
 		assert.Contains(t, resources, "engines")
 		assert.Contains(t, resources, "engines/status")
 	})
@@ -51,8 +53,9 @@ func TestEngineAdmissionPolicySpec(t *testing.T) {
 	t.Run("audit annotation present", func(t *testing.T) {
 		spec := engineAdmissionPolicySpec(operator, nil, nil)
 		require.Len(t, spec.AuditAnnotations, 1)
-		assert.Equal(t, "waf.coraza.io/rejected-principal", spec.AuditAnnotations[0].Key)
+		assert.Equal(t, "waf.coraza.io/principal", spec.AuditAnnotations[0].Key)
 		assert.Contains(t, spec.AuditAnnotations[0].ValueExpression, "request.userInfo.username")
+		assert.Contains(t, spec.AuditAnnotations[0].ValueExpression, ".join")
 	})
 
 	t.Run("empty strings are ignored", func(t *testing.T) {

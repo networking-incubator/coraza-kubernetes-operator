@@ -49,8 +49,8 @@ var DefaultEngineWriterGroups = []string{"system:cluster-admins", "system:master
 // protects Engine writes. Extra groups/users are configured via Helm
 // (admissionPolicy.engineWriterGroups/Users) so GitOps controllers and OCP
 // users who get cluster-admin via a binding can be allowed without editing the
-// policy by hand. The reconciler is fail-closed: if the API is unavailable
-// the manager does not start.
+// policy by hand. If the policy cannot be created the reconciler retries with
+// backoff; the manager stays running and requeues.
 type engineAdmissionPolicyReconciler struct {
 	client.Client
 	operatorUsername string
@@ -151,9 +151,7 @@ func engineAdmissionPolicySpec(operatorUsername string, extraGroups, extraUsers 
 						APIGroups:   []string{wafv1alpha1.GroupVersion.Group},
 						APIVersions: []string{"*"},
 						// Publication consumes the accepted configuration from Engine status.
-						// finalizers is included so a tenant with deletecollection via
-						// aggregated roles cannot freeze deletion.
-						Resources: []string{"engines", "engines/status", "engines/finalizers"},
+						Resources: []string{"engines", "engines/status"},
 						Scope:     new(admissionv1.NamespacedScope),
 					},
 				},
@@ -164,8 +162,8 @@ func engineAdmissionPolicySpec(operatorUsername string, extraGroups, extraUsers 
 			Message:    "Engine writes are restricted to the Coraza operator service account and cluster admins",
 		}},
 		AuditAnnotations: []admissionv1.AuditAnnotation{{
-			Key:             "waf.coraza.io/rejected-principal",
-			ValueExpression: `!has(request.userInfo.username) ? "unknown" : request.userInfo.username + " groups=" + string(request.userInfo.groups)`,
+			Key:             "waf.coraza.io/principal",
+			ValueExpression: `!has(request.userInfo.username) ? "unknown" : request.userInfo.username + " groups=" + request.userInfo.groups.join(",")`,
 		}},
 	}
 }

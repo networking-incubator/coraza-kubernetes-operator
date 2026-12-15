@@ -66,13 +66,15 @@ spec:
             - --istio-revision={{ .Values.istio.revision }}
             {{- end }}
             - --operator-name={{ include "coraza-operator.fullname" . }}
-            {{- if not .Values.admissionPolicy.enabled }}
+            {{- $admissionPolicy := .Values.admissionPolicy }}
+            {{- if kindIs "invalid" $admissionPolicy }}{{- $admissionPolicy = dict "enabled" true }}{{- end }}
+            {{- if not $admissionPolicy.enabled }}
             - --disable-engine-admission-policy=true
             {{- else }}
-            {{- with .Values.admissionPolicy.engineWriterGroups }}
+            {{- with $admissionPolicy.engineWriterGroups }}
             - --engine-writer-groups={{ join "," . | quote }}
             {{- end }}
-            {{- with .Values.admissionPolicy.engineWriterUsers }}
+            {{- with $admissionPolicy.engineWriterUsers }}
             - --engine-writer-users={{ join "," . | quote }}
             {{- end }}
             {{- end }}
