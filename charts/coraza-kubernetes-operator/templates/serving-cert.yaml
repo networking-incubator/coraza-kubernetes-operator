@@ -13,12 +13,14 @@ Serving certificate for ECDS and the WASM asset endpoint. `helm install` /
 upgrades via `lookup`, so the CA is not rotated on every render.
 
 The reuse only works with `helm install` / `helm upgrade`. `lookup` returns
-nothing under `helm template`, `--dry-run`, and GitOps renderers (Argo CD,
-Flux), so those flows take the generate branch and mint a fresh CA on EVERY
-render. That breaks the trust bundle inlined into EnvoyFilters: every ECDS
-stream fails TLS. Static release bundles and GitOps pipelines must set
-tls.generate=false and provide the Secret themselves (tls.existingSecret, or
-a certificate manager such as cert-manager).
+nothing under `helm template`, `--dry-run`, and Argo CD (which renders
+server-side without cluster access for template functions), so those flows
+take the generate branch and mint a fresh CA on EVERY render. That breaks
+the trust bundle inlined into EnvoyFilters: every ECDS stream fails TLS.
+Flux HelmRelease uses `helm install`/`helm upgrade`, so `lookup` works and
+the certificate is reused. Static release bundles and render-only pipelines
+must set tls.generate=false and provide the Secret themselves
+(tls.existingSecret, or a certificate manager such as cert-manager).
 
 The generated CA and leaf are valid for 365 days and are reused until the
 Secret is deleted. Rotate by deleting the Secret and re-running

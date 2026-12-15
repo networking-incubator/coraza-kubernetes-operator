@@ -14,10 +14,11 @@ Running multiple replicas may cause undefined behavior.
 
 WARNING: a self-signed serving certificate (365-day CA and leaf) was generated
 for this release. It is reused across `helm upgrade` via `lookup`, which only
-works for `helm install`/`helm upgrade`. `helm template` and GitOps tools
-(Argo CD, Flux) cannot reuse the Secret and would regenerate the CA on every
-sync. For those flows set tls.generate=false and provide tls.existingSecret
-(or manage the certificate with cert-manager).
+works for `helm install`/`helm upgrade`. `helm template`, `--dry-run`, and
+Argo CD cannot reuse the Secret and would regenerate the CA on every render.
+Flux HelmRelease uses `helm install`/`helm upgrade`, so the certificate IS
+reused. For Argo CD and other render-only flows set tls.generate=false and
+provide tls.existingSecret (or manage the certificate with cert-manager).
 {{- end }}
 
 {{- if .Values.istio.revision }}
