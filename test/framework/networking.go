@@ -115,18 +115,7 @@ func (g *GatewayProxy) ExpectBlocked(path string) {
 // could also mean the route is misconfigured.
 func (g *GatewayProxy) ExpectAllowed(path string) {
 	g.s.T.Helper()
-	require.EventuallyWithT(g.s.T, func(collect *assert.CollectT) {
-		resp, err := g.httpc.Get(g.URL(path))
-		if !assert.NoError(collect, err) {
-			return
-		}
-		defer func() {
-			_, _ = io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-		}()
-		assert.Equal(collect, http.StatusOK, resp.StatusCode,
-			"expected %s to be allowed (200), got: %d", path, resp.StatusCode)
-	}, DefaultTimeout, DefaultInterval)
+	g.ExpectStatus(path, http.StatusOK)
 }
 
 // ExpectStatus polls until the given path returns the expected HTTP status.

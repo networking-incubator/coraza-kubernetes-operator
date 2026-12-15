@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/testr"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -718,7 +719,7 @@ func newNetworkPolicyFixture(t *testing.T) *networkPolicyFixture {
 			xdsConfig:         ECDSConfig{ListenPort: 19090},
 		},
 		req:    ctrl.Request{NamespacedName: types.NamespacedName{Name: engine.Name, Namespace: engine.Namespace}},
-		log:    utils.NewTestLogger(t),
+		log:    testr.New(t),
 		direct: k8sClient.(*indexedTestClient).Client,
 	}
 }
