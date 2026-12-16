@@ -133,7 +133,7 @@ This will:
 
 **Environment Variables:**
 
-- `CORERULESET_VERSION` - CoreRuleSet version to test (default: `v4.24.1`)
+- `CORERULESET_VERSION` - CoreRuleSet version to test (default: `v4.31.0`)
 - `CONFORMANCE_EXTRA_FLAGS` - Additional flags passed to the test (e.g., `OUTPUT_FORMAT=github`)
 - `INCLUDE_TESTS` - Regex pattern to filter which tests to run (e.g., `"920100.*"` to run only rule 920100 tests)
 - `IGNORE_TEST_MANIFEST_ERRORS` - Boolean to ignore FTW test parsing errors (default: `false`)
@@ -236,7 +236,7 @@ make coraza.coreruleset.download
 This downloads and extracts the CoreRuleSet to `tmp/coreruleset/`.
 
 Environment variables:
-- `CORERULESET_VERSION` - Version to download (default: `v4.24.1`)
+- `CORERULESET_VERSION` - Version to download (default: `v4.31.0`)
 
 ## Generating RuleSource Manifests
 
@@ -571,7 +571,7 @@ make helm.sync
 | `KIND_CLUSTER_NAME` | KIND cluster name for tests | `coraza-kubernetes-operator-integration` |
 | `ISTIO_VERSION` | Istio version for deployment | `1.30.3` |
 | `METALLB_VERSION` | MetalLB version for KIND | `0.16.1` |
-| `CORERULESET_VERSION` | CoreRuleSet version | `v4.28.0` |
+| `CORERULESET_VERSION` | CoreRuleSet version | `v4.31.0` |
 | `CORAZA_WASM_IMAGE` | WASM plugin image for tests | (See `test/framework/resources.go`) |
 | `NAMESPACE` | Target namespace for deployments | `default` |
 

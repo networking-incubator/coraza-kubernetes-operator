@@ -152,4 +152,4 @@ A RuleSet's content must also fit what an Engine can deliver:
 - Compressed for delivery, the configuration must still fit 8 MiB: text with little repetition, such as random tokens, compresses poorly.
 - The RuleSet may hold at most `--rule-max-rules` rules (20000 by default, Helm `rulePolicy.maxRules`): `SecRule` (each rule of a chain), `SecAction` and `SecMarker` directives, counted once for every `Include` of a RuleData file that holds them.
 
-A RuleSet past any of these reports `Degraded` with reason `ContentTooLarge` and a message naming the limit, and keeps the content it accepted before; Engines keep serving that content. The RuleSet generated from the OWASP CRS v4.28 (`kubectl coraza generate coreruleset`) encodes to about 0.9 MiB and holds about 700 rules.
+A RuleSet past any of these reports `Degraded` with reason `ContentTooLarge` and a message naming the limit, and keeps the content it accepted before; Engines keep serving that content. The RuleSet generated from the OWASP CRS v4.31.0 (`kubectl coraza generate coreruleset`) encodes to about 0.9 MiB and holds about 700 rules.

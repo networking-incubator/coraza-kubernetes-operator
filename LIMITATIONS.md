@@ -205,7 +205,7 @@ limitations. Tracking: [#556](https://github.com/networking-incubator/coraza-kub
 ## Version Information
 
 - **Coraza**: v3.7.0
-- **CoreRuleSet**: v4.28.0
+- **CoreRuleSet**: v4.31.0
 - **Envoy/Istio**: WASM filter environment
 - **coraza-proxy-wasm**: Latest
 - **Documentation Date**: 2026-07-22
