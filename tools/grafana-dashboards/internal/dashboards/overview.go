@@ -338,11 +338,12 @@ func ecdsDelivery() section {
 			},
 		}),
 		series(panels.TimeseriesPanelConfig{
-			ID:          51,
-			Title:       "WASM asset requests",
-			Description: "WASM module downloads served by the xDS listener, by HTTP status code.",
-			Unit:        "reqps",
-			Queries:     []prom.QuerySpec{{Expr: "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))", Legend: "{{code}}"}},
+			ID:           51,
+			Title:        "WASM asset requests",
+			Description:  "WASM module downloads served by the xDS listener, by HTTP status code. Each line takes its status class color: 2xx green, 3xx blue, 4xx orange.",
+			Unit:         "reqps",
+			SeriesColors: panels.StatusCodeColors(),
+			Queries:      []prom.QuerySpec{{Expr: "sum by (code) (rate(coraza_wasm_asset_requests_total[5m]))", Legend: "{{code}}"}},
 		}),
 	}}
 }
@@ -538,11 +539,12 @@ func kubernetesAPI() section {
 			}},
 		}),
 		series(panels.TimeseriesPanelConfig{
-			ID:          31,
-			Title:       "API errors (non-2xx)",
-			Description: "Non-success API responses by status code.",
-			Unit:        "reqps",
-			Hue:         panels.ProblemHue,
+			ID:           31,
+			Title:        "API errors (non-2xx)",
+			Description:  "Non-success API responses by status code: 4xx lines are orange and 5xx lines red.",
+			Unit:         "reqps",
+			Hue:          panels.ProblemHue,
+			SeriesColors: panels.StatusCodeColors(),
 			Queries: []prom.QuerySpec{{
 				Expr:   `sum by (code) (rate(rest_client_requests_total{code!~"2.."}[5m]))`,
 				Legend: "{{code}}",

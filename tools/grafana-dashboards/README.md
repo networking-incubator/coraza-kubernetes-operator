@@ -52,6 +52,7 @@ Color means something only when it is rare: healthy data stays calm, and only pr
 | On/off flags | Map values to words (`OK` / `FAILED`), never color alone. | `okOrFailed()` |
 | Time series | Shades of blue by default. A panel that plots only problems (errors, failures, refusals) sets `Hue: panels.ProblemHue`. | `TimeseriesPanelConfig.Hue` |
 | Problem series | Red whatever the panel's hue, matched by legend words in `problemSeries`. Put the problem word in the legend as its own word, for example `{{pod}} refused {{reason}}`, and add new problem words to `problemSeries`. A word counts only at the start or after a space, so pod names never match. | `problemSeries` |
+| Status codes | A series whose legend starts with an HTTP status code takes its class color, whatever the panel's hue: 2xx green and 3xx blue stay calm, 4xx orange and 5xx red are warm. | `TimeseriesPanelConfig.SeriesColors` with `panels.StatusCodeColors()` |
 | Limits | A configured maximum is a grey dashed line. | `TimeseriesPanelConfig.LimitSeries` |
 | Alert thresholds | A dashed reference line at the alert value; the base step is `transparent`. | `TimeseriesPanelConfig.Thresholds` |
 

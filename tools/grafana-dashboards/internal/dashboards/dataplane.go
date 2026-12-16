@@ -440,10 +440,11 @@ func ruleAnalysis() section {
 func istioTraffic() section {
 	return section{id: 1040, title: "Istio traffic", collapsed: true, height: 8, panels: []placed{
 		series(panels.TimeseriesPanelConfig{
-			ID:          1041,
-			Title:       "Gateway responses by status code",
-			Description: "Responses the selected Gateways sent per second by HTTP status (5m rate, Istio istio_requests_total). A WAF block answers with its rule's status, 403 by default; the WAF connector refuses with 400, 413, 415, 421, 431, 501, 502 or 503. 5xx lines are red.",
-			Unit:        "reqps",
+			ID:           1041,
+			Title:        "Gateway responses by status code",
+			Description:  "Responses the selected Gateways sent per second by HTTP status (5m rate, Istio istio_requests_total). A WAF block answers with its rule's status, 403 by default; the WAF connector refuses with 400, 413, 415, 421, 431, 501, 502 or 503. Each line takes its status class color: 2xx green, 3xx blue, 4xx orange, 5xx red.",
+			Unit:         "reqps",
+			SeriesColors: panels.StatusCodeColors(),
 			Queries: []prom.QuerySpec{
 				{Expr: gatewayResponses("response_code", `response_code!~"5.."`), Legend: "{{response_code}}"},
 				{Expr: gatewayResponses("response_code", `response_code=~"5.."`), Legend: "{{response_code}} error"},

@@ -1554,7 +1554,7 @@
             }
           ],
           "title": "Gateway responses by status code",
-          "description": "Responses the selected Gateways sent per second by HTTP status (5m rate, Istio istio_requests_total). A WAF block answers with its rule's status, 403 by default; the WAF connector refuses with 400, 413, 415, 421, 431, 501, 502 or 503. 5xx lines are red.",
+          "description": "Responses the selected Gateways sent per second by HTTP status (5m rate, Istio istio_requests_total). A WAF block answers with its rule's status, 403 by default; the WAF connector refuses with 400, 413, 415, 421, 431, 501, 502 or 503. Each line takes its status class color: 2xx green, 3xx blue, 4xx orange, 5xx red.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1600,6 +1600,66 @@
                 "matcher": {
                   "id": "byRegexp",
                   "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^2[0-9]{2}( |$)/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "green",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^3[0-9]{2}( |$)/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "blue",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^4[0-9]{2}( |$)/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "orange",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^5[0-9]{2}( |$)/"
                 },
                 "properties": [
                   {
