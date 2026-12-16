@@ -127,8 +127,9 @@ Data-plane `coraza_waf_*` metrics are **not** scraped from the operator or from
 the Gateway's Envoy stats. An OpenTelemetry collector builds them from the WAF
 access logs that Gateways send for Engines with observability enabled; see
 [Monitoring WAF traffic]({{< relref "../howto/monitoring-waf-traffic" >}}).
-That collector exports 2 metrics, `coraza_waf_requests_total` and
-`coraza_waf_blocked_requests_total`, and no per-`rule_id` metric: bounding that
+That collector exports 3 metrics, `coraza_waf_requests_total`,
+`coraza_waf_blocked_requests_total` and `coraza_waf_incomplete_inspections_total`,
+and no per-`rule_id` metric: bounding that
 label's cardinality needs a top-N or allow-list the collector pipeline cannot
 express.
 
@@ -143,7 +144,7 @@ including the top-N rule limit, is in the
 | Source | operator `/metrics` on `:8443` | OpenTelemetry collector, built from Gateway WAF access logs |
 | Scrape target | ServiceMonitor on operator pod | ServiceMonitor on the collector Service (port `9090`) |
 | Per-rule detail | No - operator never sees rule decisions | No - `rule_id` is not a metric label |
-| Series | ~585 for a 10-Engine cluster | Per Engine: 2 for `coraza_waf_requests_total` (`outcome` is `pass` or `block`), and 1 per `category` and `severity` pair seen for `coraza_waf_blocked_requests_total` |
+| Series | ~585 for a 10-Engine cluster | Per Engine: 2 for `coraza_waf_requests_total` (`outcome` is `pass` or `block`), 1 per `category` and `severity` pair seen for `coraza_waf_blocked_requests_total`, and at most 16 for `coraza_waf_incomplete_inspections_total` (one per `inspection_reason`: the 15 values the WAF publishes, plus `other`, which the collector uses for anything else) |
 | Label path | CRD labels / controller | Required: `engine`/`namespace`/`driver_type` (see [driver metrics contract](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/driver-metrics-contract.md)) |
 
 ## ServiceMonitor label handling

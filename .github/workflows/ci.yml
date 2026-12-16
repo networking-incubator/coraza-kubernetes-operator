@@ -71,6 +71,9 @@ jobs:
           make wasm.bundle WASM_MODULE=.cache/wasm/envoy_coraza.wasm WASM_CRS=0
           make wasm.verify
 
+      - name: verify WAF access-log filter-state paths
+        run: make verify-filter-state-paths
+
       - name: build container image
         run: make build.image
 
@@ -368,12 +371,13 @@ jobs:
           GODEBUG: http2client=0
 
       - name: set up kind cluster
-        run: make cluster.kind
+        run: make cluster.kind.otel
         env:
           SKIP_IMAGE_BUILD: "true"
 
-      - name: run Coraza upstream e2e suite
-        run: make test.e2e TEST_ARGS='-run ^TestE2E_CorazaUpstreamSuite$$'
+      - name: run Coraza upstream e2e suite and central ALS metrics test
+        # The Makefile pastes TEST_ARGS into the shell unquoted, so the pattern carries its own quotes.
+        run: make test.e2e TEST_ARGS='-run "^(TestE2E_CorazaUpstreamSuite|TestCentralALSMetricsPipeline)$$"'
         env:
           KIND_CLUSTER_NAME: coraza-kubernetes-operator-integration
 

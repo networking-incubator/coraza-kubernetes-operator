@@ -28,7 +28,7 @@ import (
 // checked against: unsupportedOperators, supportedOperators, operatorAliases,
 // supportedDirectives and ctlDirectives. A test fails when the Makefile pin
 // moves, so bumping the gateway module forces a re-check of the lists.
-const gatewayModuleCheckedAt = "c19bf71606ce576dcc6257345995fdb567e41632"
+const gatewayModuleCheckedAt = "4952d5b11a53412938447cd25d7c9c75d25ad3d4"
 
 // unsupportedOperators are operators Go Coraza registers but envoy-coraza is
 // built without: it uses the coraza crate's default features, which leave out

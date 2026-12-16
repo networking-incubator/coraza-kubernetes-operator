@@ -181,6 +181,9 @@ func buildWAFAccessLogEnvoyFilter(
 			filterStateLogAttribute("waf_status", "status"),
 			filterStateLogAttribute("severity", "severity"),
 			filterStateLogAttribute("category", "category"),
+			filterStateLogAttribute("inspection_complete", "inspection_complete"),
+			filterStateLogAttribute("inspection_reason", "inspection_reason"),
+			filterStateLogAttribute("terminal_outcome", "terminal_outcome"),
 		}},
 	})
 	if err != nil {
@@ -259,7 +262,7 @@ func stringLogAttribute(key, value string) *commonv1.KeyValue {
 }
 
 func filterStateLogAttribute(key, state string) *commonv1.KeyValue {
-	return stringLogAttribute(key, "%FILTER_STATE(wasm.io.coraza.waf."+state+":PLAIN)%")
+	return stringLogAttribute(key, "%FILTER_STATE(wasm.io.coraza.waf.v1."+state+":PLAIN)%")
 }
 
 func (r *EngineReconciler) reconcileWAFAccessLog(

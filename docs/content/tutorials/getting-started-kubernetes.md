@@ -19,7 +19,7 @@ run from the repository root:
 make demo
 ```
 
-By default, `make demo` downloads the published CRS-enabled `coraza-rs` v0.0.3-rc.2 artifact,
+By default, `make demo` downloads the published CRS-enabled `coraza-rs` v0.0.4-rc.1 artifact,
 verifies its SHA-256 digest, and bundles it into the operator image. It then creates the
 cluster with Istio (Sail operator), installs the operator, applies `config/samples`, and
 asserts that a normal request passes while the demo attacks are blocked:

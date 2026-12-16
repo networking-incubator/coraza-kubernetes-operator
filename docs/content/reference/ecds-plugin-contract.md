@@ -55,7 +55,7 @@ Decoded, the document is:
 | `driver_type` | string | `wasm`. |
 | `empty_rules_policy` | string | `Reject` (default) or `Allow`. The operator rejects an empty `directives_map` policy unless this is `Allow`. |
 | `failure_policy` | string | `fail` or `allow`; the operator renders the matching native WASM `failure_policy` (`FAIL_CLOSED` or `FAIL_OPEN`). |
-| `enable_filter_state_logs` | boolean | Read by `envoy-coraza`; mirrors `Engine.spec.observability.mode == Enabled`. |
+| `enable_filter_state_logs` | boolean | Read by `envoy-coraza`; mirrors `Engine.spec.observability.mode == Enabled`. Gates every filter-state property `envoy-coraza` publishes under `io.coraza.waf.v1` (interruption and inspection fields); with it off, the plugin publishes none. A value that is not a JSON boolean fails the plugin configuration. |
 | `directives_map` | object(string -> array of strings) | One policy, `default`, holding the complete assembled SecLang text. The plugin compiles every configured policy. |
 | `default_directives` | string | Always `default`; the policy used for every authority. |
 | `rule_data` | object(string -> string) | Merged RuleData files, last-listed wins, carried as UTF-8 text (not base64). The plugin exposes them to `Include`, `@pmFromFile`, and the file-based operators. |
