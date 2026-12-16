@@ -51,9 +51,10 @@ check_metric_in_exprs() {
   local file="$1"
   local metric="$2"
   local label="$3"
-  # grep reads to the end: with -q it would exit on the first match, and under
-  # pipefail jq's resulting SIGPIPE would fail the check.
-  if collect_exprs "${file}" | grep -F "${metric}" >/dev/null; then
+  # Match the whole metric name, not a prefix of a longer one. grep reads to the
+  # end: with -q it would exit on the first match, and under pipefail jq's
+  # resulting SIGPIPE would fail the check.
+  if collect_exprs "${file}" | grep -E "(^|[^[:alnum:]_:])${metric}([^[:alnum:]_:]|\$)" >/dev/null; then
     pass "${label} references ${metric}"
   else
     fail "${label} missing reference to ${metric}"

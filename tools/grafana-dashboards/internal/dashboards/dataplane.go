@@ -35,6 +35,9 @@ const (
 	// label only with honorLabels: true.
 	wafSelector = `namespace=~"$namespace", engine=~"$engine"`
 
+	// engineReady is the operator's Ready condition of each selected Engine.
+	engineReady = `coraza_engine_condition{condition="Ready", namespace=~"$namespace", name=~"$engine"}`
+
 	// workloadLabels are Istio's labels for the workload that sent a request;
 	// a Gateway reports as the source of the requests it proxies.
 	workloadLabels = "source_workload_namespace, source_workload"
@@ -93,6 +96,7 @@ func addDataplaneIntro(builder *dashboard.DashboardBuilder) {
 	builder.WithPanel(text.NewPanelBuilder().
 		Id(1000).
 		Title("").
+		Description("What this dashboard shows, where its metrics come from, and the dashboards it links to.").
 		GridPos(dashboard.GridPos{H: 3, W: 24, X: 0, Y: 0}).
 		Mode(text.TextModeMarkdown).
 		Content(
@@ -128,7 +132,7 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 		{
 			title:       "Blocked requests",
 			expr:        wafOutcome("", "block"),
-			description: "Requests the WAF blocked, per second over 5m: the blocked line of Requests by outcome. It reads 0 while requests are reported and none is blocked.",
+			description: "Requests the WAF blocked, per second over 5m: the blocked line of Requests by outcome. It reads 0 while requests are reported and none is blocked. The rate misses an Engine's first block, which creates its series: Prometheus first scrapes the new counter at 1.",
 			unit:        "reqps",
 			steps:       calm,
 			graph:       common.BigValueGraphModeArea,
@@ -145,8 +149,8 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 	filter := []healthStat{
 		{
 			title:       "Engines not ready",
-			expr:        `count(coraza_engine_condition{condition="Ready", namespace=~"$namespace", name=~"$engine"} != 1) or vector(0)`,
-			description: "Selected Engines whose Ready condition is not True; their Gateways may not run the latest WAF configuration. CorazaEngineNotReady fires when any Engine stays not ready for 5m. Open Resource drill-down to find them.",
+			expr:        "count(" + engineReady + " != 1) or count(" + engineReady + ") * 0",
+			description: "Selected Engines whose Ready condition is not True; their Gateways may not run the latest WAF configuration. It reads 0 while every selected Engine reports Ready, and No data when Prometheus has no Ready condition for them. CorazaEngineNotReady fires when any Engine stays not ready for 5m. Open Resource drill-down to find them.",
 			unit:        "none",
 			steps:       []panels.ThresholdStep{{Color: "text"}, {Value: floatPtr(1), Color: "red"}},
 			links:       []cog.Builder[dashboard.DashboardLink]{resourcesDrillDown()},
@@ -154,7 +158,7 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 		{
 			title:       "Wasm VMs per pod (min)",
 			expr:        "min(" + wasmVMsByPod() + ")",
-			description: "Fewest Wasm VMs on any selected Gateway pod: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. No chart alert watches it. No data when the platform does not scrape the Gateways' Envoy stats." + longGatewayNote,
+			description: "Fewest Wasm VMs on any selected Gateway pod that reports Envoy stats: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. A pod whose Envoy stats are not scraped is not counted, and No data means none is. No chart alert watches it." + longGatewayNote,
 			unit:        "none",
 			steps:       []panels.ThresholdStep{{Color: "red"}, {Value: floatPtr(1), Color: "text"}},
 		},
@@ -169,7 +173,7 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 		{
 			title:       "Incomplete inspections",
 			expr:        wafIncomplete(""),
-			description: "Requests the WAF did not inspect completely, per second over 5m: the lines of Incomplete inspections by Engine together. It reads 0 while requests are reported and none is incomplete; when reports stop, it keeps its last value, and No data means no request was reported in the whole time range (1h by default). It misses streams the WAF finishes after the access-log line, such as cancellations and upstream failures, and traffic the WAF never saw, so 0 does not prove that every request was inspected. With SecRuleEngine Off every request counts.",
+			description: "Requests the WAF did not inspect completely, per second over 5m: the lines of Incomplete inspections by Engine together. It reads 0 while requests are reported and none is incomplete; when reports stop, it keeps its last value, and No data means no request was reported in the whole time range (1h by default). It misses streams the WAF finishes after the access-log line, such as cancellations and upstream failures, and traffic the WAF never saw, so 0 does not prove that every request was inspected. With SecRuleEngine Off every request counts. The rate misses an Engine's first incomplete inspection of each reason, which creates the series: Prometheus first scrapes the new counter at 1.",
 			unit:        "reqps",
 			steps:       calm,
 			graph:       common.BigValueGraphModeArea,
@@ -403,15 +407,16 @@ func incompleteInspections() section {
 	}}
 }
 
-// ruleAnalysis reads the per-rule counter of the driver metrics contract.
+// ruleAnalysis reads the per-rule counter of the driver metrics contract. Its
+// rankings leave out the rule_id="other" overflow bucket, which is no rule.
 func ruleAnalysis() section {
-	hits := "coraza_waf_rule_hits_total{" + wafSelector + "}"
-	blockingHits := "coraza_waf_rule_hits_total{" + wafSelector + `, outcome="block"}`
+	hits := "coraza_waf_rule_hits_total{" + wafSelector + `, rule_id!="other"}`
+	blockingHits := "coraza_waf_rule_hits_total{" + wafSelector + `, rule_id!="other", outcome="block"}`
 	return section{id: 1030, title: "Rule analysis", collapsed: true, height: 8, panels: []placed{
 		countTable(panels.CountTableConfig{
 			ID:          1031,
 			Title:       "Top 10 rules by hits",
-			Description: "The ten rule and outcome pairs with the most hits over the dashboard time range, from coraza_waf_rule_hits_total in the driver metrics contract (top 200 rules per Engine, the rest as other). The bundled envoy-coraza filter and the sample collector do not produce it, so this row has no data until a driver or collector does.",
+			Description: "The ten rule and outcome pairs with the most hits over the dashboard time range, from coraza_waf_rule_hits_total in the driver metrics contract (top 200 rules per Engine; the rest, counted as rule_id other, are left out here). The bundled envoy-coraza filter and the sample collector do not produce it, so this row has no data until a driver or collector does.",
 			Expr:        "topk(10, " + sumBy("rule_id, outcome", "increase("+hits+"[$__range])") + ")",
 			Labels:      []string{"rule_id", "outcome"},
 			CountName:   "Hits",
@@ -419,7 +424,7 @@ func ruleAnalysis() section {
 		series(panels.TimeseriesPanelConfig{
 			ID:          1032,
 			Title:       "Top 5 blocking rules",
-			Description: "Blocking hits per second (5m rate) of the five rules with the most blocking hits over the dashboard time range, from coraza_waf_rule_hits_total; see Top 10 rules by hits for when it has data.",
+			Description: "Blocking hits per second (5m rate) of the five rules with the most blocking hits over the dashboard time range, from coraza_waf_rule_hits_total, without the rule_id other overflow bucket; see Top 10 rules by hits for when it has data.",
 			Unit:        "ops",
 			Hue:         panels.ProblemHue,
 			Queries: []prom.QuerySpec{{
@@ -485,7 +490,7 @@ func envoyInternals() section {
 		series(panels.TimeseriesPanelConfig{
 			ID:          1051,
 			Title:       "Wasm VMs per pod",
-			Description: "Wasm VMs running on each selected Gateway pod (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line." + longGatewayNote,
+			Description: "Wasm VMs running on each selected Gateway pod that reports Envoy stats (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one; a pod whose Envoy stats are not scraped has no line. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line." + longGatewayNote,
 			Unit:        "none",
 			Queries:     []prom.QuerySpec{{Expr: wasmVMsByPod(), Legend: "{{pod}}"}},
 		}),

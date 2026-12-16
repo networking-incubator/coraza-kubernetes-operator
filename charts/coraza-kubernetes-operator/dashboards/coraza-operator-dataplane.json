@@ -23,6 +23,7 @@
       "type": "text",
       "id": 1000,
       "title": "",
+      "description": "What this dashboard shows, where its metrics come from, and the dashboards it links to.",
       "transparent": false,
       "gridPos": {
         "h": 3,
@@ -128,7 +129,7 @@
         }
       ],
       "title": "Blocked requests",
-      "description": "Requests the WAF blocked, per second over 5m: the blocked line of Requests by outcome. It reads 0 while requests are reported and none is blocked.",
+      "description": "Requests the WAF blocked, per second over 5m: the blocked line of Requests by outcome. It reads 0 while requests are reported and none is blocked. The rate misses an Engine's first block, which creates its series: Prometheus first scrapes the new counter at 1.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -247,14 +248,14 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"} != 1) or vector(0)",
+          "expr": "count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"} != 1) or count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"}) * 0",
           "instant": true,
           "range": false,
           "refId": "A"
         }
       ],
       "title": "Engines not ready",
-      "description": "Selected Engines whose Ready condition is not True; their Gateways may not run the latest WAF configuration. CorazaEngineNotReady fires when any Engine stays not ready for 5m. Open Resource drill-down to find them.",
+      "description": "Selected Engines whose Ready condition is not True; their Gateways may not run the latest WAF configuration. It reads 0 while every selected Engine reports Ready, and No data when Prometheus has no Ready condition for them. CorazaEngineNotReady fires when any Engine stays not ready for 5m. Open Resource drill-down to find them.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -336,7 +337,7 @@
         }
       ],
       "title": "Wasm VMs per pod (min)",
-      "description": "Fewest Wasm VMs on any selected Gateway pod: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. No chart alert watches it. No data when the platform does not scrape the Gateways' Envoy stats. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
+      "description": "Fewest Wasm VMs on any selected Gateway pod that reports Envoy stats: the lowest line of Wasm VMs per pod. 0 means a pod has not loaded the WAF, so it answers every request with 403, or passes it uninspected under failurePolicy allow. A pod whose Envoy stats are not scraped is not counted, and No data means none is. No chart alert watches it. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -466,7 +467,7 @@
         }
       ],
       "title": "Incomplete inspections",
-      "description": "Requests the WAF did not inspect completely, per second over 5m: the lines of Incomplete inspections by Engine together. It reads 0 while requests are reported and none is incomplete; when reports stop, it keeps its last value, and No data means no request was reported in the whole time range (1h by default). It misses streams the WAF finishes after the access-log line, such as cancellations and upstream failures, and traffic the WAF never saw, so 0 does not prove that every request was inspected. With SecRuleEngine Off every request counts.",
+      "description": "Requests the WAF did not inspect completely, per second over 5m: the lines of Incomplete inspections by Engine together. It reads 0 while requests are reported and none is incomplete; when reports stop, it keeps its last value, and No data means no request was reported in the whole time range (1h by default). It misses streams the WAF finishes after the access-log line, such as cancellations and upstream failures, and traffic the WAF never saw, so 0 does not prove that every request was inspected. With SecRuleEngine Off every request counts. The rate misses an Engine's first incomplete inspection of each reason, which creates the series: Prometheus first scrapes the new counter at 1.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -1367,7 +1368,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "topk(10, sum by (rule_id, outcome) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\"}[$__range])))",
+              "expr": "topk(10, sum by (rule_id, outcome) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", rule_id!=\"other\"}[$__range])))",
               "format": "table",
               "instant": true,
               "range": false,
@@ -1375,7 +1376,7 @@
             }
           ],
           "title": "Top 10 rules by hits",
-          "description": "The ten rule and outcome pairs with the most hits over the dashboard time range, from coraza_waf_rule_hits_total in the driver metrics contract (top 200 rules per Engine, the rest as other). The bundled envoy-coraza filter and the sample collector do not produce it, so this row has no data until a driver or collector does.",
+          "description": "The ten rule and outcome pairs with the most hits over the dashboard time range, from coraza_waf_rule_hits_total in the driver metrics contract (top 200 rules per Engine; the rest, counted as rule_id other, are left out here). The bundled envoy-coraza filter and the sample collector do not produce it, so this row has no data until a driver or collector does.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1443,7 +1444,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "sum by (rule_id) (rate(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) and on (rule_id) topk(5, sum by (rule_id) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[$__range] @ end())))",
+              "expr": "sum by (rule_id) (rate(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", rule_id!=\"other\", outcome=\"block\"}[5m])) and on (rule_id) topk(5, sum by (rule_id) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", rule_id!=\"other\", outcome=\"block\"}[$__range] @ end())))",
               "instant": false,
               "legendFormat": "rule {{rule_id}}",
               "range": true,
@@ -1451,7 +1452,7 @@
             }
           ],
           "title": "Top 5 blocking rules",
-          "description": "Blocking hits per second (5m rate) of the five rules with the most blocking hits over the dashboard time range, from coraza_waf_rule_hits_total; see Top 10 rules by hits for when it has data.",
+          "description": "Blocking hits per second (5m rate) of the five rules with the most blocking hits over the dashboard time range, from coraza_waf_rule_hits_total, without the rule_id other overflow bucket; see Top 10 rules by hits for when it has data.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -1898,7 +1899,7 @@
             }
           ],
           "title": "Wasm VMs per pod",
-          "description": "Wasm VMs running on each selected Gateway pod (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
+          "description": "Wasm VMs running on each selected Gateway pod that reports Envoy stats (Envoy stat envoy_wasm_envoy_wasm_runtime_v8_active), 0 for a pod that never created one; a pod whose Envoy stats are not scraped has no line. Envoy counts every Wasm VM in the proxy, so another Wasm extension keeps a pod above 0. The Wasm VMs stat shows the lowest line. Pods of a Gateway named with 52 or more characters (40 or more with openshift-default) are left out, because Kubernetes cuts their pod names.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",

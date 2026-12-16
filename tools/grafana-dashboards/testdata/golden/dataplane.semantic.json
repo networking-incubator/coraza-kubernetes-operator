@@ -83,7 +83,7 @@
         "y": 8
       },
       "exprs": [
-        "count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"} != 1) or vector(0)"
+        "count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"} != 1) or count(coraza_engine_condition{condition=\"Ready\", namespace=~\"$namespace\", name=~\"$engine\"}) * 0"
       ]
     },
     {
@@ -341,7 +341,7 @@
         "y": 32
       },
       "exprs": [
-        "topk(10, sum by (rule_id, outcome) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\"}[$__range])))"
+        "topk(10, sum by (rule_id, outcome) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", rule_id!=\"other\"}[$__range])))"
       ],
       "transformationIds": [
         "organize"
@@ -359,7 +359,7 @@
         "y": 32
       },
       "exprs": [
-        "sum by (rule_id) (rate(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[5m])) and on (rule_id) topk(5, sum by (rule_id) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", outcome=\"block\"}[$__range] @ end())))"
+        "sum by (rule_id) (rate(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", rule_id!=\"other\", outcome=\"block\"}[5m])) and on (rule_id) topk(5, sum by (rule_id) (increase(coraza_waf_rule_hits_total{namespace=~\"$namespace\", engine=~\"$engine\", rule_id!=\"other\", outcome=\"block\"}[$__range] @ end())))"
       ]
     },
     {
