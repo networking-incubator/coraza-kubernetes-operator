@@ -4,6 +4,8 @@
 # before the WAF sees them), we override the expected output to match Envoy's behavior.
 # This ensures we catch regressions if Envoy's behavior changes.
 #
+# Re-baseline validation: 46 unique test IDs; full-matrix counts are in ftw.yml.
+#
 # See also: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-overrides.yml
 ---
 version: "v0.0.0"
@@ -61,9 +63,9 @@ test_overrides:
   # ---------------------------------------------------------------------------
   - rule_id: 920100
     test_ids: [4]
-    reason: "CONNECT method reaches WAF but has no matching route — Envoy returns 404"
+    reason: "Envoy returns 503 for CONNECT; envoy-coraza logs no CRS rule for this request"
     output:
-      status: 404
+      status: 503
       log:
         no_expect_ids: [920100]
 
@@ -120,11 +122,11 @@ test_overrides:
 
   - rule_id: 920290
     test_ids: [1]
-    reason: "Empty Host in HTTP/1.1 — Envoy accepts the request (200), WAF detects but does not block"
+    reason: "Envoy accepts the empty-Host request; envoy-coraza logs 920280 instead of 920290"
     output:
       status: 200
       log:
-        expect_ids: [920290]
+        no_expect_ids: [920290]
 
   - rule_id: 920290
     test_ids: [4]
@@ -136,43 +138,43 @@ test_overrides:
 
   - rule_id: 920300
     test_ids: [1]
-    reason: "Envoy adds default Accept header in HTTP/2"
+    reason: "Envoy adds Accept, and envoy-coraza still logs CRS 920300"
     output:
       status: 200
       log:
-        no_expect_ids: [920300]
+        expect_ids: [920300]
 
   - rule_id: 920310
     test_ids: [1, 4]
-    reason: "Envoy normalizes empty Accept header"
+    reason: "Envoy normalizes empty Accept, and envoy-coraza still logs CRS 920310"
     output:
       status: 200
       log:
-        no_expect_ids: [920310]
+        expect_ids: [920310]
 
   - rule_id: 920311
     test_ids: [1]
-    reason: "Envoy normalizes empty Content-Type header"
+    reason: "Envoy normalizes empty Content-Type, and envoy-coraza still logs CRS 920311"
     output:
       status: 200
       log:
-        no_expect_ids: [920311]
+        expect_ids: [920311]
 
   - rule_id: 920320
     test_ids: [1]
-    reason: "Envoy adds default User-Agent header"
+    reason: "Envoy adds User-Agent, and envoy-coraza still logs CRS 920320"
     output:
       status: 200
       log:
-        no_expect_ids: [920320]
+        expect_ids: [920320]
 
   - rule_id: 920330
     test_ids: [1]
-    reason: "Envoy normalizes missing Content-Type on POST"
+    reason: "Envoy normalizes missing Content-Type, and envoy-coraza still logs CRS 920330"
     output:
       status: 200
       log:
-        no_expect_ids: [920330]
+        expect_ids: [920330]
 
   - rule_id: 920610
     test_ids: [2]
@@ -204,12 +206,20 @@ test_overrides:
         no_expect_ids: [932207]
 
   - rule_id: 932237
-    test_ids: [4, 12]
-    reason: "Referer header sanitized by Envoy (invalid characters removed)"
+    test_ids: [4]
+    reason: "Envoy sanitizes the malicious Referer before envoy-coraza inspection"
     output:
       status: 200
       log:
         no_expect_ids: [932237]
+
+  - rule_id: 932237
+    test_ids: [12]
+    reason: "The Ansible User-Agent reaches envoy-coraza and triggers CRS 932237"
+    output:
+      status: 200
+      log:
+        expect_ids: [932237]
 
   - rule_id: 932239
     test_ids: [6, 7, 19, 27, 29]
