@@ -1,0 +1,22 @@
+# Scrapes coraza_waf_* from the WAF access-log collector that
+# docs/assets/samples/waf-collector.yaml deploys in coraza-system.
+#
+# Applied by make observability.demo.dataplane, which fills in the Prometheus
+# release label. honorLabels keeps the Engine's namespace in the namespace label,
+# which the WAF dataplane dashboard filters on; the base Service label skips the
+# headless Service the OpenTelemetry Operator also creates.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: waf-collector
+  namespace: coraza-system
+  labels:
+    release: PLACEHOLDER_PROM_RELEASE
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: waf-collector
+      operator.opentelemetry.io/collector-service-type: base
+  endpoints:
+    - port: prometheus
+      honorLabels: true

@@ -857,6 +857,52 @@ observability.demo.workload: demo.workload ## Apply demo CRs and seed traffic fo
 .PHONY: observability.demo
 observability.demo: observability.prometheus.deploy observability.operator.monitoring observability.demo.workload observability.grafana.url ## Full observability demo on existing KIND cluster
 
+# Feeds the WAF dataplane dashboard on top of observability.demo: the
+# OpenTelemetry Operator and the sample WAF collector, the operator's collector
+# address, access logs from the demo Engine, a ServiceMonitor for the collector,
+# and a demo-only PodMonitor for the Gateway pods' Istio and Envoy stats.
+.PHONY: observability.demo.dataplane
+observability.demo.dataplane: ## Feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape); run after observability.demo
+	@set -e; \
+	ctx="kind-$(KIND_CLUSTER_NAME)"; \
+	cfg="$(CURDIR)/config/observability"; \
+	kubectl --context "$$ctx" cluster-info >/dev/null; \
+	if ! kubectl --context "$$ctx" get crd servicemonitors.monitoring.coreos.com >/dev/null 2>&1 || \
+		! helm --kube-context "$$ctx" status "$(HELM_RELEASE_NAME)" -n "$(HELM_RELEASE_NAMESPACE)" >/dev/null 2>&1; then \
+		echo "ERROR: run make observability.demo first" >&2; exit 1; \
+	fi; \
+	echo "=== Installing the OpenTelemetry Operator ($(OTEL_OPERATOR_VERSION)) ==="; \
+	OTEL_OPERATOR_VERSION=$(OTEL_OPERATOR_VERSION) python3 hack/kind_cluster.py otel-operator --name $(KIND_CLUSTER_NAME); \
+	echo "=== Deploying the WAF collector (docs/assets/samples/waf-collector.yaml) ==="; \
+	for i in $$(seq 1 12); do \
+		if kubectl --context "$$ctx" apply -f "$(CURDIR)/docs/assets/samples/waf-collector.yaml"; then break; fi; \
+		if [ "$$i" -eq 12 ]; then echo "ERROR: the OpenTelemetry Operator did not accept the collector" >&2; exit 1; fi; \
+		sleep 5; \
+	done; \
+	kubectl --context "$$ctx" -n coraza-system wait deployment/waf-collector --for=create --timeout=120s; \
+	kubectl --context "$$ctx" -n coraza-system rollout status deployment/waf-collector --timeout=180s; \
+	echo "=== Pointing the operator at the collector ==="; \
+	helm --kube-context "$$ctx" upgrade "$(HELM_RELEASE_NAME)" "$(HELM_CHART_DIR)" \
+		--namespace "$(HELM_RELEASE_NAMESPACE)" \
+		--reuse-values \
+		--set-string observability.collectorAddress=waf-collector.coraza-system.svc.cluster.local:4317 \
+		--wait --timeout 5m; \
+	echo "=== Enabling observability on Engine coraza ==="; \
+	kubectl --context "$$ctx" -n "$(DEMO_NAMESPACE)" patch engine coraza --type=merge \
+		-p '{"spec":{"observability":{"mode":"Enabled"}}}'; \
+	echo "=== Scraping the collector and the Gateway pods ==="; \
+	for f in waf-collector-servicemonitor.yaml istio-gateway-podmonitor.yaml; do \
+		sed -e "s/PLACEHOLDER_PROM_RELEASE/$(KUBE_PROM_STACK_RELEASE)/g" \
+			-e "s/PLACEHOLDER_MONITORING_NS/$(MONITORING_NAMESPACE)/g" \
+			"$$cfg/$$f" | kubectl --context "$$ctx" apply -f -; \
+	done; \
+	echo "=== Waiting for Engine coraza ObservabilityReady (the restarted operator first waits for its leader-election lease, about 30s) ==="; \
+	kubectl --context "$$ctx" -n "$(DEMO_NAMESPACE)" wait engine/coraza --for=condition=ObservabilityReady --timeout=300s; \
+	echo "=== Giving the Gateway time to load the access logger ==="; \
+	sleep 10; \
+	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) DEMO_NAMESPACE=$(DEMO_NAMESPACE) hack/observability/seed-traffic.sh; \
+	echo "WAF dataplane dashboard: /d/coraza-operator-dataplane (panels fill after a scrape or two)"
+
 .PHONY: demo
 demo: container-engine-detect ## Single command: get the CRS-enabled WASM module (WASM_SOURCE=release|build), create KIND, deploy the demo
 ifeq ($(WASM_SOURCE),build)
