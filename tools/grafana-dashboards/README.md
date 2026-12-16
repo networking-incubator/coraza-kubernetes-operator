@@ -28,9 +28,9 @@ The WAF dataplane dashboard uses the same tiers, with panel IDs from 1000:
 
 | Tier | Rows | State on load |
 |---|---|---|
-| 1. Health stats | **Health summary**: WAF traffic, Engine readiness, Wasm VMs and the Gateway 5xx ratio | Open |
+| 1. Health stats | **Health summary**: WAF traffic stats, then filter health stats (Engine readiness, Wasm VMs, the Gateway 5xx ratio and incomplete inspections) | Open |
 | 2. First questions | **WAF traffic** ("what does the WAF do with Gateway traffic?") | Open |
-| 3. Detail | **Attack breakdown**, **Rule analysis**, **Istio traffic**, **Envoy internals** | Collapsed |
+| 3. Detail | **Attack breakdown**, **Incomplete inspections**, **Rule analysis**, **Istio traffic**, **Envoy internals** | Collapsed |
 
 Rules:
 

@@ -24,8 +24,8 @@ func TestBuildDataplane(t *testing.T) {
 	if census.visible > maxVisibleDataPanels {
 		t.Errorf("%d data panels visible on load, want at most %d: put detail in a collapsed row", census.visible, maxVisibleDataPanels)
 	}
-	if census.total != 26 {
-		t.Errorf("expected 26 panels, collapsed rows included (full dataplane), got %d", census.total)
+	if census.total != 30 {
+		t.Errorf("expected 30 panels, collapsed rows included (full dataplane), got %d", census.total)
 	}
 
 	var names []string

@@ -73,7 +73,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 8,
         "x": 0,
         "y": 4
       },
@@ -136,8 +136,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
+        "w": 8,
+        "x": 8,
         "y": 4
       },
       "repeatDirection": "h",
@@ -199,8 +199,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 8,
+        "w": 8,
+        "x": 16,
         "y": 4
       },
       "repeatDirection": "h",
@@ -262,9 +262,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 12,
-        "y": 4
+        "w": 6,
+        "x": 0,
+        "y": 8
       },
       "links": [
         {
@@ -344,9 +344,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 16,
-        "y": 4
+        "w": 6,
+        "x": 6,
+        "y": 8
       },
       "repeatDirection": "h",
       "options": {
@@ -411,9 +411,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 20,
-        "y": 4
+        "w": 6,
+        "x": 12,
+        "y": 8
       },
       "repeatDirection": "h",
       "options": {
@@ -451,6 +451,69 @@
       }
     },
     {
+      "type": "stat",
+      "id": 1008,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum (rate(coraza_waf_incomplete_inspections_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) or sum (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0",
+          "instant": false,
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Incomplete inspections",
+      "description": "Requests the WAF did not inspect completely, per second over 5m: the lines of Incomplete inspections by Engine together. It reads 0 while requests are reported and none is incomplete; when reports stop, it keeps its last value, and No data means no request was reported in the whole time range (1h by default). It misses streams the WAF finishes after the access-log line, such as cancellations and upstream failures, and traffic the WAF never saw, so 0 does not prove that every request was inspected. With SecRuleEngine Off every request counts.",
+      "transparent": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 8
+      },
+      "repeatDirection": "h",
+      "options": {
+        "graphMode": "area",
+        "colorMode": "value",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "percentChangeColorMode": "standard",
+        "orientation": ""
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "text"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "type": "row",
       "collapsed": false,
       "title": "WAF traffic",
@@ -458,7 +521,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 8
+        "y": 12
       },
       "id": 1010,
       "panels": []
@@ -512,7 +575,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 13
       },
       "repeatDirection": "h",
       "options": {
@@ -589,7 +652,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 9
+        "y": 13
       },
       "repeatDirection": "h",
       "options": {
@@ -667,7 +730,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 17
+        "y": 21
       },
       "repeatDirection": "h",
       "options": {
@@ -744,7 +807,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 17
+        "y": 21
       },
       "repeatDirection": "h",
       "options": {
@@ -802,7 +865,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 25
+        "y": 29
       },
       "id": 1020,
       "panels": [
@@ -833,7 +896,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 26
+            "y": 30
           },
           "repeatDirection": "h",
           "options": {
@@ -910,7 +973,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 26
+            "y": 30
           },
           "repeatDirection": "h",
           "options": {
@@ -987,7 +1050,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 34
+            "y": 38
           },
           "repeatDirection": "h",
           "transformations": [
@@ -1041,12 +1104,257 @@
     {
       "type": "row",
       "collapsed": true,
+      "title": "Incomplete inspections",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "id": 1060,
+      "panels": [
+        {
+          "type": "timeseries",
+          "id": 1061,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (inspection_reason) (rate(coraza_waf_incomplete_inspections_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m]))",
+              "instant": false,
+              "legendFormat": "{{inspection_reason}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Incomplete inspections by reason",
+          "description": "Requests the WAF did not inspect completely, by inspection_reason (5m rate): one of the 15 reasons the WAF reports, such as body_partially_inspected for a body cut at SecRequestBodyLimit under ProcessPartial, or engine_off, which SecRuleEngine Off gives every request; other stands for any value outside that set. See the Incomplete inspections stat for what the counter misses.",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 31
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "red"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "timeseries",
+          "id": 1062,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (namespace, engine) (rate(coraza_waf_incomplete_inspections_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) or sum by (namespace, engine) (rate(coraza_waf_requests_total{namespace=~\"$namespace\", engine=~\"$engine\"}[5m])) * 0",
+              "instant": false,
+              "legendFormat": "{{namespace}}/{{engine}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Incomplete inspections by Engine",
+          "description": "Requests the WAF did not inspect completely per Engine (5m rate); together they make the Incomplete inspections stat. An Engine reads 0 while its Gateway reports requests and none is incomplete.",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 31
+          },
+          "repeatDirection": "h",
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "shades",
+                "fixedColor": "red"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "axisSoftMin": 0,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "table",
+          "id": 1063,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (namespace, engine, inspection_reason) (increase(coraza_waf_incomplete_inspections_total{namespace=~\"$namespace\", engine=~\"$engine\"}[$__range]))",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Incomplete inspections by Engine and reason",
+          "description": "Requests the WAF did not inspect completely over the dashboard time range, by Engine and inspection_reason, largest first.",
+          "transparent": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 39
+          },
+          "repeatDirection": "h",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "indexByName": {
+                  "Value": 3,
+                  "engine": 1,
+                  "inspection_reason": 2,
+                  "namespace": 0
+                },
+                "renameByName": {
+                  "Value": "Incomplete"
+                }
+              }
+            }
+          ],
+          "options": {
+            "frameIndex": 0,
+            "showHeader": true,
+            "showTypeIcons": false,
+            "sortBy": [
+              {
+                "displayName": "Incomplete",
+                "desc": true
+              }
+            ],
+            "footer": {
+              "show": false,
+              "reducer": []
+            },
+            "cellHeight": "sm"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "custom": {
+                "align": "auto",
+                "inspect": false
+              }
+            },
+            "overrides": []
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "collapsed": true,
       "title": "Rule analysis",
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 31
       },
       "id": 1030,
       "panels": [
@@ -1077,7 +1385,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 27
+            "y": 32
           },
           "repeatDirection": "h",
           "transformations": [
@@ -1153,7 +1461,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 27
+            "y": 32
           },
           "repeatDirection": "h",
           "options": {
@@ -1213,7 +1521,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 32
       },
       "id": 1040,
       "panels": [
@@ -1255,7 +1563,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 28
+            "y": 33
           },
           "repeatDirection": "h",
           "options": {
@@ -1332,7 +1640,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 28
+            "y": 33
           },
           "repeatDirection": "h",
           "options": {
@@ -1421,7 +1729,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 36
+            "y": 41
           },
           "repeatDirection": "h",
           "options": {
@@ -1509,7 +1817,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 36
+            "y": 41
           },
           "repeatDirection": "h",
           "options": {
@@ -1569,7 +1877,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 33
       },
       "id": 1050,
       "panels": [
@@ -1600,7 +1908,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 29
+            "y": 34
           },
           "repeatDirection": "h",
           "options": {
@@ -1677,7 +1985,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 29
+            "y": 34
           },
           "repeatDirection": "h",
           "options": {
@@ -1776,7 +2084,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 37
+            "y": 42
           },
           "repeatDirection": "h",
           "options": {
@@ -1875,7 +2183,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 37
+            "y": 42
           },
           "repeatDirection": "h",
           "options": {
@@ -1952,7 +2260,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 45
+            "y": 50
           },
           "repeatDirection": "h",
           "options": {
@@ -2029,7 +2337,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 45
+            "y": 50
           },
           "repeatDirection": "h",
           "options": {

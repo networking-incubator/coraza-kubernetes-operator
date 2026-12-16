@@ -10,20 +10,22 @@ import (
 	"github.com/networking-incubator/coraza-kubernetes-operator/tools/grafana-dashboards/internal/prom"
 )
 
-// The WAF dataplane dashboard reads top to bottom: filter health stats, then
-// the time series that answer "what does the WAF do with Gateway traffic?",
-// then collapsed rows for attacks, rules, Gateway traffic and Envoy internals.
+// The WAF dataplane dashboard reads top to bottom: traffic and filter health
+// stats, then the time series that answer "what does the WAF do with Gateway
+// traffic?", then collapsed rows for attacks, incomplete inspections, rules,
+// Gateway traffic and Envoy internals.
 // Its panel IDs start at 1000, apart from the other dashboards' ranges.
 //
 // envoy-coraza publishes no Prometheus metrics. It sets filter state that the
 // Engine's coraza-als-<engine> access logger sends to a platform-owned
-// collector, which counts the records into coraza_waf_requests_total and
-// coraza_waf_blocked_requests_total (docs/content/howto/monitoring-waf-traffic.md).
+// collector, which counts the records into coraza_waf_requests_total,
+// coraza_waf_blocked_requests_total and coraza_waf_incomplete_inspections_total
+// (docs/content/howto/monitoring-waf-traffic.md).
 // Istio, Envoy and cAdvisor metrics come from the platform's own scrape.
 
 const (
-	// dataplaneHealthEndY is the first line below the health stat row.
-	dataplaneHealthEndY uint32 = 8
+	// dataplaneHealthEndY is the first line below the two health stat rows.
+	dataplaneHealthEndY uint32 = 12
 
 	// dataplaneWindow is the rate window of every dataplane stat and graph.
 	dataplaneWindow = "[5m]"
@@ -77,6 +79,7 @@ func BuildDataplane() (dashboard.Dashboard, error) {
 	for _, s := range []section{
 		wafTraffic(),
 		attackBreakdown(),
+		incompleteInspections(),
 		ruleAnalysis(),
 		istioTraffic(),
 		envoyInternals(),
@@ -103,8 +106,9 @@ func addDataplaneIntro(builder *dashboard.DashboardBuilder) {
 	)
 }
 
-// addDataplaneHealth adds the stat row. No alert watches the traffic stats,
-// so they stay calm; only a broken Engine or filter takes a color.
+// addDataplaneHealth adds two stat rows: WAF traffic, then filter health. No
+// alert watches the traffic stats, so they stay calm; only a broken Engine or
+// filter takes a color.
 func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 	builder.WithRow(dashboard.NewRowBuilder("Health summary").
 		Id(1001).
@@ -112,7 +116,7 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 	)
 
 	calm := []panels.ThresholdStep{{Color: "text"}}
-	health := []healthStat{
+	traffic := []healthStat{
 		{
 			title:       "Requests reported",
 			expr:        wafRequests("", ""),
@@ -137,6 +141,8 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 			steps:       calm,
 			graph:       common.BigValueGraphModeArea,
 		},
+	}
+	filter := []healthStat{
 		{
 			title:       "Engines not ready",
 			expr:        `count(coraza_engine_condition{condition="Ready", namespace=~"$namespace", name=~"$engine"} != 1) or vector(0)`,
@@ -160,9 +166,18 @@ func addDataplaneHealth(builder *dashboard.DashboardBuilder) {
 			steps:       calm,
 			graph:       common.BigValueGraphModeArea,
 		},
+		{
+			title:       "Incomplete inspections",
+			expr:        wafIncomplete(""),
+			description: "Requests the WAF did not inspect completely, per second over 5m: the lines of Incomplete inspections by Engine together. It reads 0 while requests are reported and none is incomplete; when reports stop, it keeps its last value, and No data means no request was reported in the whole time range (1h by default). It misses streams the WAF finishes after the access-log line, such as cancellations and upstream failures, and traffic the WAF never saw, so 0 does not prove that every request was inspected. With SecRuleEngine Off every request counts.",
+			unit:        "reqps",
+			steps:       calm,
+			graph:       common.BigValueGraphModeArea,
+		},
 	}
 
-	addStatRow(builder, health, 1002, 4)
+	addStatRow(builder, traffic, 1002, 4)
+	addStatRow(builder, filter, 1005, 8)
 }
 
 // sumBy sums v by labels, a comma-separated list, or into one series when
@@ -197,6 +212,15 @@ func wafOutcome(by, outcome string) string {
 func blockRatio(by string) string {
 	requests := wafRequests(by, "")
 	return "(" + wafOutcome(by, "block") + ") / " + requests + " and " + requests + " > 0"
+}
+
+// wafIncomplete is the rate of requests the WAF did not inspect completely,
+// shared by the stat and the per-Engine graph. Its series exists only after a
+// first incomplete request, so it defaults to 0 wherever requests were
+// reported; by takes Engine labels only, which the fallback also carries.
+func wafIncomplete(by string) string {
+	return sumBy(by, "rate(coraza_waf_incomplete_inspections_total{"+wafSelector+"}"+dataplaneWindow+")") +
+		" or " + wafRequests(by, "") + " * 0"
 }
 
 // onGatewayWorkloads keeps the series of v, which carry Istio's workload
@@ -343,6 +367,38 @@ func attackBreakdown() section {
 			Expr:        sumBy("category, severity", "increase("+blocked+"[$__range])"),
 			Labels:      []string{"category", "severity"},
 			CountName:   "Blocked",
+		}),
+	}}
+}
+
+// incompleteInspections splits the requests the WAF did not inspect completely
+// by the reason it reported.
+func incompleteInspections() section {
+	incomplete := "coraza_waf_incomplete_inspections_total{" + wafSelector + "}"
+	return section{id: 1060, title: "Incomplete inspections", collapsed: true, height: 8, panels: []placed{
+		series(panels.TimeseriesPanelConfig{
+			ID:          1061,
+			Title:       "Incomplete inspections by reason",
+			Description: "Requests the WAF did not inspect completely, by inspection_reason (5m rate): one of the 15 reasons the WAF reports, such as body_partially_inspected for a body cut at SecRequestBodyLimit under ProcessPartial, or engine_off, which SecRuleEngine Off gives every request; other stands for any value outside that set. See the Incomplete inspections stat for what the counter misses.",
+			Unit:        "reqps",
+			Hue:         panels.ProblemHue,
+			Queries:     []prom.QuerySpec{{Expr: sumBy("inspection_reason", "rate("+incomplete+dataplaneWindow+")"), Legend: "{{inspection_reason}}"}},
+		}),
+		series(panels.TimeseriesPanelConfig{
+			ID:          1062,
+			Title:       "Incomplete inspections by Engine",
+			Description: "Requests the WAF did not inspect completely per Engine (5m rate); together they make the Incomplete inspections stat. An Engine reads 0 while its Gateway reports requests and none is incomplete.",
+			Unit:        "reqps",
+			Hue:         panels.ProblemHue,
+			Queries:     []prom.QuerySpec{{Expr: wafIncomplete("namespace, engine"), Legend: "{{namespace}}/{{engine}}"}},
+		}),
+		countTable(panels.CountTableConfig{
+			ID:          1063,
+			Title:       "Incomplete inspections by Engine and reason",
+			Description: "Requests the WAF did not inspect completely over the dashboard time range, by Engine and inspection_reason, largest first.",
+			Expr:        sumBy("namespace, engine, inspection_reason", "increase("+incomplete+"[$__range])"),
+			Labels:      []string{"namespace", "engine", "inspection_reason"},
+			CountName:   "Incomplete",
 		}),
 	}}
 }

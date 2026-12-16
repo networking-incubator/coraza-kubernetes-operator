@@ -100,6 +100,7 @@ done
 for metric in \
   coraza_waf_requests_total \
   coraza_waf_blocked_requests_total \
+  coraza_waf_incomplete_inspections_total \
   coraza_engine_condition \
   istio_requests_total \
   envoy_wasm_envoy_wasm_runtime_v8_active; do
