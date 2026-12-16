@@ -147,6 +147,59 @@ observability:
 
 [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) shows how to deploy that collector and enable metrics on an Engine.
 
+## Grant Users Access to WAF Resources
+
+On OpenShift Container Platform 5.1 and later, OLM no longer aggregates
+CRD permissions into cluster roles automatically. Cluster administrators
+must explicitly grant users or groups permission to create and manage
+Coraza WAF resources (Engine, RuleSet, RuleSource, RuleData).
+
+Create a `ClusterRole` with the required permissions:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: coraza-waf-editor
+rules:
+  - apiGroups: ["waf.k8s.coraza.io"]
+    resources:
+      - engines
+      - rulesets
+      - rulesources
+      - ruledata
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+```
+
+Bind the role to a user or group in the target namespace with a
+`RoleBinding`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: coraza-waf-editor
+  namespace: my-app
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: coraza-waf-editor
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: developer@example.com
+```
+
+Replace `my-app` with the namespace where WAF resources will be created,
+and adjust the `subjects` to match the users or groups that need access.
+
 ## Verify the Installation
 
 Check that the operator pod is running:
