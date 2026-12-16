@@ -7,9 +7,9 @@ description: "Run Prometheus, Grafana, and the Coraza control-plane and WAF data
 
 This guide walks through the local observability demo: Prometheus Operator, Grafana,
 Coraza operator metrics scraping, and the bundled dashboards. `make observability.demo`
-covers the operator; `make observability.demo.dataplane` adds the WAF traffic pipeline
-and the Gateway scrape that the WAF dataplane dashboard reads. To set up WAF traffic
-metrics on your own cluster, see [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}).
+sets up the operator's monitoring and, through `make observability.demo.dataplane`, the
+WAF traffic pipeline and the Gateway scrape that the WAF dataplane dashboard reads. To set
+up WAF traffic metrics on your own cluster, see [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}).
 
 ## Prerequisites
 
@@ -26,13 +26,11 @@ top of an existing cluster.
 # 1. Create the KIND cluster (Istio, Gateway, operator) — unchanged from other guides
 make cluster.kind
 
-# 2. Deploy Prometheus, enable operator monitoring, seed demo workload
+# 2. Deploy Prometheus, enable operator monitoring, seed demo workload,
+#    and feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape)
 make observability.demo
 
-# 3. Optional: feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape)
-make observability.demo.dataplane
-
-# 4. Open Grafana (port-forward)
+# 3. Open Grafana (port-forward)
 make observability.grafana.port-forward
 ```
 
@@ -47,7 +45,7 @@ Dashboards appear under folder **Coraza WAF**:
 
 - **Coraza Operator — Overview** — health summary, validation rates/latency, reconciliation, Kubernetes API & workqueue, ECDS serving
 - **Coraza Operator — Resources** — per-namespace CR drill-down with condition tables
-- **Coraza Operator — WAF dataplane** — WAF traffic and filter health on the Gateways; `make observability.demo.dataplane` sets up the metrics it reads (see [What `make observability.demo.dataplane` does](#what-make-observabilitydemodataplane-does))
+- **Coraza Operator — WAF dataplane** — WAF traffic and filter health on the Gateways; `make observability.demo` sets up the metrics it reads through `make observability.demo.dataplane` (see [What `make observability.demo.dataplane` does](#what-make-observabilitydemodataplane-does))
 
 Run `make observability.grafana.url` to print credentials and dashboard UIDs.
 
@@ -70,12 +68,13 @@ The dashboard reads top to bottom: health stats, then the questions most readers
 1. **`observability.prometheus.deploy`** — installs [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) in `monitoring`, configures Grafana dashboard sidecar (`searchNamespace: ALL`), and grants Prometheus RBAC to scrape the operator's authenticated `/metrics` endpoint.
 2. **`observability.operator.monitoring`** — Helm upgrade enabling `metrics.serviceMonitor`, `metrics.prometheusRule`, and `metrics.grafanaDashboard` with labels matching the Prometheus release.
 3. **`observability.demo.workload`** — applies `config/samples` into `integration-tests` and sends HTTP traffic through `coraza-gateway` to exercise the sample WAF and generate metrics.
+4. **`observability.demo.dataplane`** — feeds the WAF dataplane dashboard; see [below](#what-make-observabilitydemodataplane-does).
 
 Prometheus/Grafana config: `config/observability/`. Demo orchestration is `make observability.*`; traffic seeding uses `hack/observability/seed-traffic.sh`, and the OpenTelemetry Operator install reuses `hack/kind_cluster.py`.
 
 ## What `make observability.demo.dataplane` does
 
-Run it after `make observability.demo`. It sets up the data the **WAF dataplane** dashboard reads, as [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) describes for your own cluster:
+`make observability.demo` runs it after the steps above. Run it alone to set the dataplane up again on a cluster that already has the rest of the demo; it stops if kube-prometheus-stack or the operator's Helm release is missing. It sets up the data the **WAF dataplane** dashboard reads, as [Monitoring WAF traffic]({{< relref "monitoring-waf-traffic" >}}) describes for your own cluster:
 
 1. Installs the OpenTelemetry Operator (`OTEL_OPERATOR_VERSION`), the same way `make cluster.kind.otel` does.
 2. Deploys the sample collector `docs/assets/samples/waf-collector.yaml` in `coraza-system`. It turns the Gateway's WAF access logs into `coraza_waf_*` metrics.
@@ -219,8 +218,8 @@ helm uninstall opentelemetry-operator -n opentelemetry-operator-system
 
 | Target | Description |
 |--------|-------------|
-| `observability.demo` | Full demo orchestration |
-| `observability.demo.dataplane` | Feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape); run after `observability.demo` |
+| `observability.demo` | Full demo orchestration, WAF dataplane included |
+| `observability.demo.dataplane` | Feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape); part of `observability.demo`, can run alone after it |
 | `observability.prometheus.deploy` | Install kube-prometheus-stack only |
 | `observability.prometheus.undeploy` | Remove monitoring stack |
 | `observability.operator.monitoring` | Enable operator scrape + dashboards |

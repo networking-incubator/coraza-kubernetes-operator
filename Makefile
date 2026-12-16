@@ -855,7 +855,7 @@ observability.demo.workload: demo.workload ## Apply demo CRs and seed traffic fo
 		hack/observability/seed-traffic.sh
 
 .PHONY: observability.demo
-observability.demo: observability.prometheus.deploy observability.operator.monitoring observability.demo.workload observability.grafana.url ## Full observability demo on existing KIND cluster
+observability.demo: observability.prometheus.deploy observability.operator.monitoring observability.demo.workload observability.demo.dataplane observability.grafana.url ## Full observability demo on existing KIND cluster
 
 # Feeds the WAF dataplane dashboard on top of observability.demo: the
 # OpenTelemetry Operator and the sample WAF collector, the operator's collector
