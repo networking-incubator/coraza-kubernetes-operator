@@ -4,7 +4,7 @@
 # before the WAF sees them), we override the expected output to match Envoy's behavior.
 # This ensures we catch regressions if Envoy's behavior changes.
 #
-# Re-baseline validation: 46 unique test IDs; full-matrix counts are in ftw.yml.
+# Each override records an observed response from the Envoy pipeline.
 #
 # See also: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-overrides.yml
 ---
@@ -26,8 +26,8 @@ test_overrides:
   # Invalid HTTP Methods/Requests - Rejected by Envoy with 400
   # ---------------------------------------------------------------------------
   - rule_id: 911100
-    test_ids: [5, 7]
-    reason: "Invalid HTTP method rejected by Envoy with 400 before reaching WAF"
+    test_ids: [5, 7, 9, 10, 11, 12, 13]
+    reason: "Envoy's HTTP/1.1 codec rejects this method token with 400 before envoy-coraza"
     output:
       status: 400
       log:
@@ -58,17 +58,20 @@ test_overrides:
         no_expect_ids: [949110]
 
   # ---------------------------------------------------------------------------
-  # Valid Requests Accepted by Envoy
-  # These methods are only disabled by default in Apache/Nginx, not in Envoy
+  # Authority-form CONNECT - Refused fail-closed by envoy-coraza with 503
   # ---------------------------------------------------------------------------
   - rule_id: 920100
     test_ids: [4]
-    reason: "Envoy returns 503 for CONNECT; envoy-coraza logs no CRS rule for this request"
+    reason: "Authority-form CONNECT omits :path; envoy-coraza refuses fail-closed (outcome=incomplete phase=request-metadata status=503) before CRS rules evaluate (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)"
     output:
       status: 503
       log:
         no_expect_ids: [920100]
 
+  # ---------------------------------------------------------------------------
+  # Valid Requests Accepted by Envoy
+  # These methods are only disabled by default in Apache/Nginx, not in Envoy
+  # ---------------------------------------------------------------------------
   - rule_id: 920100
     test_ids: [8]
     reason: "Valid request accepted by Envoy (method only disabled by default in Apache)"
@@ -87,6 +90,14 @@ test_overrides:
       status: 400
       log:
         no_expect_ids: [920181]
+
+  - rule_id: 920430
+    test_ids: [11]
+    reason: "Envoy's HTTP/1.1 codec rejects HTTP/1.2 with 426 Upgrade Required before envoy-coraza"
+    output:
+      status: 426
+      log:
+        no_expect_ids: [920430]
 
   # ---------------------------------------------------------------------------
   # Connection Header Stripping - Envoy proxy behavior
@@ -122,10 +133,11 @@ test_overrides:
 
   - rule_id: 920290
     test_ids: [1]
-    reason: "Envoy accepts the empty-Host request; envoy-coraza logs 920280 instead of 920290"
+    reason: "Envoy accepts the empty-Host request and envoy-coraza logs 920280 instead of 920290 (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705)"
     output:
       status: 200
       log:
+        expect_ids: [920280]
         no_expect_ids: [920290]
 
   - rule_id: 920290
@@ -136,49 +148,9 @@ test_overrides:
       log:
         no_expect_ids: [920290]
 
-  - rule_id: 920300
-    test_ids: [1]
-    reason: "Envoy adds Accept, and envoy-coraza still logs CRS 920300"
-    output:
-      status: 200
-      log:
-        expect_ids: [920300]
-
-  - rule_id: 920310
-    test_ids: [1, 4]
-    reason: "Envoy normalizes empty Accept, and envoy-coraza still logs CRS 920310"
-    output:
-      status: 200
-      log:
-        expect_ids: [920310]
-
-  - rule_id: 920311
-    test_ids: [1]
-    reason: "Envoy normalizes empty Content-Type, and envoy-coraza still logs CRS 920311"
-    output:
-      status: 200
-      log:
-        expect_ids: [920311]
-
-  - rule_id: 920320
-    test_ids: [1]
-    reason: "Envoy adds User-Agent, and envoy-coraza still logs CRS 920320"
-    output:
-      status: 200
-      log:
-        expect_ids: [920320]
-
-  - rule_id: 920330
-    test_ids: [1]
-    reason: "Envoy normalizes missing Content-Type, and envoy-coraza still logs CRS 920330"
-    output:
-      status: 200
-      log:
-        expect_ids: [920330]
-
   - rule_id: 920610
     test_ids: [2]
-    reason: "Envoy normalizes empty Content-Type on POST"
+    reason: "Envoy removes the raw URI fragment before envoy-coraza inspection"
     output:
       status: 200
       log:
@@ -208,6 +180,14 @@ test_overrides:
   - rule_id: 932237
     test_ids: [4]
     reason: "Envoy sanitizes the malicious Referer before envoy-coraza inspection"
+    output:
+      status: 200
+      log:
+        no_expect_ids: [932237]
+
+  - rule_id: 932237
+    test_ids: [10]
+    reason: "Envoy sanitizes the malicious Referer (env --version, the same header shape as 932237-4) before envoy-coraza inspection"
     output:
       status: 200
       log:

@@ -6,8 +6,6 @@ maxmarkerretries: 5000
 # The real module logs every matched rule; the default 500-line window is too
 # small once a full CRS run produces tens of MB of gateway logs.
 maxmarkerloglines: 1000000
-# Validated 2026-12-16: 5,290 total, 5,235 passed, 55 ignored, 0 failed/skipped
-# (98.96% of the corpus passes); .ftw-overrides.yml defines 46 unique test IDs.
 testoverride:
   ignore:
     # PL4 false positives: envoy-coraza sees characters in Envoy's :path value
@@ -47,18 +45,6 @@ testoverride:
     '^949110-3$': 'benign request triggers the CRS PL4 anomaly threshold in envoy-coraza'
     '^980170-3$': 'CRS 4.31 retry_once fails; gateway logs rule 980170 on both attempts'
 
-    # coraza-rs parity cases tracked in #556. The platform expectations are
-    # retained below to record the observed Envoy behavior, but these remain
-    # ignored until the underlying parity differences are resolved.
-    '^920100-4$': 'CONNECT reaches Envoy but has no usable upstream; observed response is 503'
-    '^920290-1$': 'Envoy accepts the empty-Host request; CRS 920290 is not the observed match'
-    '^920300-1$': 'Envoy adds Accept, but envoy-coraza still logs CRS 920300'
-    '^920310-1$': 'Envoy normalizes empty Accept; envoy-coraza still logs CRS 920310'
-    '^920310-4$': 'Envoy normalizes empty Accept; envoy-coraza still logs CRS 920310'
-    '^920311-1$': 'Envoy normalizes empty Content-Type; envoy-coraza still logs CRS 920311'
-    '^920320-1$': 'Envoy adds User-Agent; envoy-coraza still logs CRS 920320'
-    '^920330-1$': 'Envoy normalizes missing Content-Type; envoy-coraza still logs CRS 920330'
-
     # CRS 4.31 plugin-contract tests need rules from the CRS test fixtures;
     # the operator's generated ruleset intentionally does not ship them.
     '^901600-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
@@ -66,23 +52,11 @@ testoverride:
     '^901610-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
     '^901610-2$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
     '^901620-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
-    '^901630-2$': "requires CRS test-plugin fixtures the operator's ruleset does not ship; Envoy normalizes HTTP/1.2 before the WAF"
+    '^901630-2$': "requires CRS test-plugin fixtures the operator's ruleset does not ship; Envoy rejects HTTP/1.2 before the WAF"
     '^901640-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
     '^901650-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
     '^901660-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
 
-    # Envoy normalizes the HTTP version before envoy-coraza can inspect it.
-    '^920430-11$': 'Envoy normalizes HTTP/1.2 before the WAF can apply CRS 920430'
-
-    # Suspected envoy-coraza @within pipe-list entry-matching bug; tracked upstream.
-    '^911100-9$': 'bogus method passes through; suspected coraza-rs @within entry-matching bug, tracked upstream (issue TBD)'
-    '^911100-10$': 'bogus method passes through; suspected coraza-rs @within entry-matching bug, tracked upstream (issue TBD)'
-    '^911100-11$': 'bogus method passes through; suspected coraza-rs @within entry-matching bug, tracked upstream (issue TBD)'
-    '^911100-12$': 'bogus method passes through; suspected coraza-rs @within entry-matching bug, tracked upstream (issue TBD)'
-    '^911100-13$': 'bogus method passes through; suspected coraza-rs @within entry-matching bug, tracked upstream (issue TBD)'
-
-    # Response CRS rule does not inspect the compressed body.
-    '^950020-2$': 'response-body decompression gap prevents CRS 950020 from inspecting this gzip response'
-
-    # Expected CRS 932237 behavior is not stable under the observed PL4 request.
-    '^932237-10$': 'expected CRS 932237 match is absent; other PL4/anomaly rules are observed instead'
+    # The phase-4 skipAfter is evaluated in phase 3 under always-on multiphase,
+    # skipping 950100; an upstream Coraza fix is pending.
+    '^950020-2$': 'phase-4 skipAfter runs in phase 3 and skips 950100 under always-on multiphase evaluation'
