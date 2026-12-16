@@ -137,10 +137,11 @@ func processFileContent(path string, ignoreIDs, autoIgnored map[string]struct{},
 		if stripped == "" || strings.HasPrefix(stripped, "#") || !strings.HasPrefix(stripped, "Sec") {
 			continue
 		}
-		if !strings.HasPrefix(stripped, "SecRule") {
+		isRule := strings.HasPrefix(stripped, "SecRule")
+		if !isRule && !strings.HasPrefix(stripped, "SecAction") {
 			continue
 		}
-		if ignorePM && strings.Contains(block, "@pmFromFile") {
+		if isRule && ignorePM && strings.Contains(block, "@pmFromFile") {
 			wishDrop[i] = true
 			continue
 		}
@@ -154,30 +155,43 @@ func processFileContent(path string, ignoreIDs, autoIgnored map[string]struct{},
 	drop := make([]bool, len(blocks))
 	copy(drop, wishDrop)
 	for _, g := range groups {
-		any := false
-		for _, i := range g {
-			if wishDrop[i] {
-				any = true
-				break
+		if len(g) > 1 && groupHasDrop(g, wishDrop) {
+			for _, i := range g {
+				drop[i] = true
 			}
-		}
-		if len(g) <= 1 || !any {
-			continue
-		}
-		for _, i := range g {
-			drop[i] = true
 		}
 	}
 
-	for _, g := range groups {
-		any := false
-		for _, i := range g {
-			if wishDrop[i] {
-				any = true
-				break
-			}
+	warns = ignoredWarns(blocks, groups, wishDrop, base, ignoreIDs, autoIgnored, ignorePM)
+
+	filtered := make([]string, 0, len(blocks))
+	for i, block := range blocks {
+		if drop[i] {
+			continue
 		}
-		if !any {
+		filtered = append(filtered, block)
+	}
+	return strings.Join(filtered, "\n"), warns, nil
+}
+
+// groupHasDrop reports whether any block of a chain group is flagged for
+// dropping.
+func groupHasDrop(group []int, wishDrop []bool) bool {
+	for _, i := range group {
+		if wishDrop[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// ignoredWarns reports every dropped directive: a whole SecRule chain when one
+// of its rules matched, a standalone SecRule, and a flagged SecAction, which
+// never joins a chain.
+func ignoredWarns(blocks []string, groups [][]int, wishDrop []bool, base string, ignoreIDs, autoIgnored map[string]struct{}, ignorePM bool) []string {
+	var warns []string
+	for _, g := range groups {
+		if !groupHasDrop(g, wishDrop) {
 			continue
 		}
 		if len(g) > 1 {
@@ -195,19 +209,16 @@ func processFileContent(path string, ignoreIDs, autoIgnored map[string]struct{},
 		}
 		rid := extractRuleID(blocks[i])
 		if _, d := ignoreIDs[rid]; d {
-			reason := ignoreReason(rid, autoIgnored)
-			warns = append(warns, fmt.Sprintf("  [warn] Ignored rules in %s:\n    - Rule ID: %s (%s)\n", base, rid, reason))
+			warns = append(warns, fmt.Sprintf("  [warn] Ignored rules in %s:\n    - Rule ID: %s (%s)\n", base, rid, ignoreReason(rid, autoIgnored)))
 		}
 	}
-
-	filtered := make([]string, 0, len(blocks))
 	for i, block := range blocks {
-		if drop[i] {
-			continue
+		if wishDrop[i] && strings.HasPrefix(strings.TrimSpace(block), "SecAction") {
+			rid := extractRuleID(block)
+			warns = append(warns, fmt.Sprintf("  [warn] Ignored rules in %s:\n    - Rule ID: %s (%s)\n", base, rid, ignoreReason(rid, autoIgnored)))
 		}
-		filtered = append(filtered, block)
 	}
-	return strings.Join(filtered, "\n"), warns, nil
+	return warns
 }
 
 func ignoreReason(ruleID string, autoIgnored map[string]struct{}) string {

@@ -66,20 +66,41 @@ SecRule ARGS "@pmFromFile foo.data" "id:2,phase:2,pass,nolog"
 func TestProcessFileContent_warnAutoIgnoreVsUserIgnore(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "x.conf")
-	content := `SecRule ARGS "@rx a" "id:922110,phase:2,pass,nolog"`
+	content := `SecRule ARGS "@rx a" "id:42,phase:2,pass,nolog"`
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 
-	_, warns, err := processFileContent(path, map[string]struct{}{"922110": {}}, map[string]struct{}{"922110": {}}, false)
+	_, warns, err := processFileContent(path, map[string]struct{}{"42": {}}, map[string]struct{}{"42": {}}, false)
 	require.NoError(t, err)
 	joined := strings.Join(warns, "")
 	require.Contains(t, joined, "--ignore-unsupported-rules")
 	require.Contains(t, joined, "profile")
 
-	_, warns2, err := processFileContent(path, map[string]struct{}{"922110": {}}, nil, false)
+	_, warns2, err := processFileContent(path, map[string]struct{}{"42": {}}, nil, false)
 	require.NoError(t, err)
 	joined2 := strings.Join(warns2, "")
 	require.Contains(t, joined2, "Rule ID in ignore list")
 	require.NotContains(t, joined2, "--ignore-unsupported-rules")
+}
+
+func TestProcessFileContent_dropsFlaggedSecAction(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "x.conf")
+	content := `SecAction \
+    "id:980170,\
+    phase:5,\
+    pass,\
+    msg:'Anomaly Scores'"
+SecAction "id:980099,phase:5,pass,nolog"
+SecRule ARGS "@rx a" "id:42,phase:2,pass,nolog"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+
+	out, warns, err := processFileContent(path, map[string]struct{}{"980170": {}}, nil, false)
+	require.NoError(t, err)
+	require.NotContains(t, out, "id:980170")
+	require.Contains(t, out, "id:980099", "an unflagged SecAction must survive")
+	require.Contains(t, out, "id:42")
+	require.Contains(t, strings.Join(warns, ""), "980170", "dropping the SecAction must be reported")
 }
 
 func TestProcessFileContent_dropsFullChainWhenIDIgnored(t *testing.T) {

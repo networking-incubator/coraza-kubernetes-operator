@@ -1,12 +1,23 @@
 package corerulesetgen
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets"
+)
+
+// The registry changes with every CRS re-baseline; derive the representative
+// IDs from it so these tests do not need an edit when an ID moves.
+var (
+	unsupportedID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
+	redundantID   = strconv.Itoa(rulesets.RedundantRuleIDs()[0])
 )
 
 func TestBuild_minimal_statsAndConfResults(t *testing.T) {
@@ -219,7 +230,7 @@ func TestBuild_excludesUnsupportedRulesWithWASMProfile(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "unsup.conf")
 	err := os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644)
 	require.NoError(t, err)
 
@@ -237,15 +248,53 @@ func TestBuild_excludesUnsupportedRulesWithWASMProfile(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:922110,")
+	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",")
 	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:42,")
+}
+
+// TestBuild_wasmProfileDropsEveryRegistryID proves the default profile leaves
+// no registered ID behind: a RuleSet that still carried one would be rejected
+// as UnsupportedRules (and never accepted) unless its annotation skipped the
+// check. Every ID is written as both a SecRule and a SecAction, because 980170
+// is a SecAction and the generator must drop both kinds.
+func TestBuild_wasmProfileDropsEveryRegistryID(t *testing.T) {
+	tmp := t.TempDir()
+	ids := rulesets.AllUnsupportedRuleIDs()
+	require.NotEmpty(t, ids)
+
+	var conf strings.Builder
+	for _, id := range ids {
+		fmt.Fprintf(&conf, "SecRule ARGS \"@rx a\" \"id:%d,phase:2,pass,nolog\"\n", id)
+		fmt.Fprintf(&conf, "SecAction \"id:%d,phase:5,pass,nolog\"\n", id)
+	}
+	conf.WriteString("SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n")
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "registry.conf"), []byte(conf.String()), 0o644))
+
+	scan, err := Scan(tmp)
+	require.NoError(t, err)
+	bundle, err := Build(Options{
+		RulesDir:               tmp,
+		Version:                "4.28.0",
+		RuleSetName:            "rs",
+		DataSourceName:         "ds",
+		IgnoreUnsupportedRules: "wasm",
+	}, scan, mustParseCRSVersion(t, "4.28.0"))
+	require.NoError(t, err)
+	require.Len(t, bundle.ExtraRuleSources, 1)
+
+	doc := bundle.ExtraRuleSources[0].Doc
+	require.Contains(t, doc, "id:42,", "a supported rule must survive")
+	require.Empty(t, rulesets.CheckUnsupportedRules(doc), "default output must not carry registry IDs")
+	for _, id := range ids {
+		require.NotContains(t, doc, fmt.Sprintf("id:%d,", id), "registry ID %d must be dropped", id)
+	}
 }
 
 func TestBuild_includesUnsupportedRulesWhenProfileNone(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "unsup.conf")
 	err := os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644)
 	require.NoError(t, err)
 
@@ -263,7 +312,7 @@ func TestBuild_includesUnsupportedRulesWhenProfileNone(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:922110,")
+	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",")
 	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:42,")
 }
 
@@ -271,7 +320,7 @@ func TestBuild_profileMergesWithUserIgnoreIDs(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "mixed.conf")
 	err := os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx c\" \"id:99,phase:2,pass,nolog\"\n"), 0o644)
 	require.NoError(t, err)
@@ -291,7 +340,7 @@ func TestBuild_profileMergesWithUserIgnoreIDs(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:922110,")
+	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",")
 	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:42,")
 	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:99,")
 }
@@ -332,7 +381,7 @@ func TestBuild_unknownProfileSkipsRegistryMerge(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "future.conf")
 	require.NoError(t, os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"), 0o644))
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"), 0o644))
 
 	ver := mustParseCRSVersion(t, "4.28.0")
 	scan, err := Scan(tmp)
@@ -348,14 +397,14 @@ func TestBuild_unknownProfileSkipsRegistryMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:922110,", "unknown profile must not merge WASM registry IDs")
+	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",", "unknown profile must not merge WASM registry IDs")
 }
 
 func TestBuild_emptyIgnoreUnsupportedRulesSkipsRegistryMerge(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "libdefault.conf")
 	require.NoError(t, os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"), 0o644))
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"), 0o644))
 
 	ver := mustParseCRSVersion(t, "4.28.0")
 	scan, err := Scan(tmp)
@@ -370,14 +419,14 @@ func TestBuild_emptyIgnoreUnsupportedRulesSkipsRegistryMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:922110,", "library zero Options must not imply wasm profile (embedders set IgnoreUnsupportedRules explicitly)")
+	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",", "library zero Options must not imply wasm profile (embedders set IgnoreUnsupportedRules explicitly)")
 }
 
 func TestBuild_redundantTierWASMUnsupportedStripped(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "redundant.conf")
 	require.NoError(t, os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:920100,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+redundantID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	ver := mustParseCRSVersion(t, "4.28.0")
@@ -394,7 +443,7 @@ func TestBuild_redundantTierWASMUnsupportedStripped(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:920100,")
+	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:"+redundantID+",")
 	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:42,")
 }
 
@@ -402,7 +451,7 @@ func TestBuild_wasmProfileTrimmedAndCaseInsensitive(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "case.conf")
 	require.NoError(t, os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	ver := mustParseCRSVersion(t, "4.28.0")
@@ -419,7 +468,7 @@ func TestBuild_wasmProfileTrimmedAndCaseInsensitive(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:922110,")
+	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",")
 	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:42,")
 }
 

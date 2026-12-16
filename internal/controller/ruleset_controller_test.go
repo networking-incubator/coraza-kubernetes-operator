@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/ecds/render"
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/assemble"
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/utils"
 )
@@ -43,6 +45,18 @@ import (
 const (
 	testNamespace = "default"
 )
+
+// unsupportedRuleID follows the live registry so a CRS re-baseline does not
+// require editing these tests.
+var unsupportedRuleID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
+
+// unsupportedRuleCategory returns the registry category of unsupportedRuleID.
+func unsupportedRuleCategory(t *testing.T) string {
+	t.Helper()
+	found := rulesets.CheckUnsupportedRules(fmt.Sprintf(`SecRule ARGS "@rx x" "id:%s,phase:2,pass"`, unsupportedRuleID))
+	require.Len(t, found, 1)
+	return found[0].Category
+}
 
 func ruleSourceTestReconciler() *RuleSourceReconciler {
 	return &RuleSourceReconciler{
@@ -612,9 +626,9 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	ns := setupTestNamespace(t, ctx)
 
 	t.Run("ruleset with unsupported rule should be rejected", func(t *testing.T) {
-		t.Log("Creating RuleSource with an unsupported multipart charset detection rule")
+		t.Log("Creating RuleSource with a rule from the unsupported registry")
 		rs := utils.NewTestRuleSource("unsupported-rules-src", ns,
-			`SecRule ARGS "@rx test" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`)
+			fmt.Sprintf(`SecRule ARGS "@rx test" "id:%s,phase:2,deny,status:403"`, unsupportedRuleID))
 		createAll(t, ctx, rs)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
@@ -649,8 +663,8 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 			Namespace: ruleSet.Namespace,
 		}, ruleSet))
 		ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionFalse, "UnsupportedRules")
-		assert.Contains(t, ready.Message, "922110")
-		assert.Contains(t, ready.Message, "multipart charset detection")
+		assert.Contains(t, ready.Message, unsupportedRuleID)
+		assert.Contains(t, ready.Message, unsupportedRuleCategory(t))
 
 		requireCondition(t, ruleSet.Status.Conditions, "Degraded", metav1.ConditionTrue, "UnsupportedRules")
 
@@ -705,7 +719,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		createAll(t, ctx, rsSupported)
 
 		rsUnsupported := utils.NewTestRuleSource("mix-unsupported-src", ns,
-			`SecRule ARGS "@rx leak" "id:922110,phase:2,deny,status:403"`)
+			fmt.Sprintf(`SecRule ARGS "@rx leak" "id:%s,phase:2,deny,status:403"`, unsupportedRuleID))
 		createAll(t, ctx, rsUnsupported)
 
 		ruleSet := utils.NewTestRuleSet(utils.RuleSetOptions{
@@ -765,7 +779,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		t.Log("Updating RuleSource to an unsupported rule (simulating a bad update)")
 		var updated wafv1alpha1.RuleSource
 		require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace}, &updated))
-		updated.Spec.Rules = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Bad update'"`
+		updated.Spec.Rules = fmt.Sprintf(`SecRule ARGS "@rx error" "id:%s,phase:2,deny,status:403"`, unsupportedRuleID)
 		require.NoError(t, k8sClient.Update(ctx, &updated))
 
 		result, err := reconcileRuleSetWithRuleSources(ctx, t, nn, reconciler)
@@ -781,8 +795,8 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	})
 
 	t.Run("ruleset with skip annotation should be accepted with unsupported rules listed in status", func(t *testing.T) {
-		t.Log("Creating RuleSource with an unsupported response body inspection rule")
-		const unsupportedRule = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`
+		t.Log("Creating RuleSource with a rule from the unsupported registry")
+		unsupportedRule := fmt.Sprintf(`SecRule ARGS "@rx error" "id:%s,phase:2,deny,status:403"`, unsupportedRuleID)
 		rs := utils.NewTestRuleSource("skip-annotation-rules-src", ns, unsupportedRule)
 		createAll(t, ctx, rs)
 
@@ -816,7 +830,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 
 		t.Log("Verifying Ready=True with unsupported rules listed in the message")
 		ready := requireCondition(t, ruleSet.Status.Conditions, "Ready", metav1.ConditionTrue, "RulesAccepted")
-		assert.Contains(t, ready.Message, "922110", "ready message should list the detected unsupported rule ID")
+		assert.Contains(t, ready.Message, unsupportedRuleID, "ready message should list the detected unsupported rule ID")
 
 		t.Log("Verifying Degraded condition is absent")
 		degraded := apimeta.FindStatusCondition(ruleSet.Status.Conditions, "Degraded")
@@ -828,7 +842,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 	})
 
 	t.Run("removing skip annotation degrades accepted ruleset with unsupported rules", func(t *testing.T) {
-		const unsupportedRule = `SecRule ARGS "@rx error" "id:922110,phase:2,deny,status:403,msg:'Multipart charset'"`
+		unsupportedRule := fmt.Sprintf(`SecRule ARGS "@rx error" "id:%s,phase:2,deny,status:403"`, unsupportedRuleID)
 		rs := utils.NewTestRuleSource("remove-skip-rules-src", ns, unsupportedRule)
 		createAll(t, ctx, rs)
 
@@ -864,7 +878,7 @@ func TestRuleSetReconciler_UnsupportedRules(t *testing.T) {
 		require.NoError(t, k8sClient.Get(ctx, nn, ruleSet))
 		degraded := requireCondition(t, ruleSet.Status.Conditions, conditionDegraded, metav1.ConditionTrue, "UnsupportedRules",
 			"RuleSet must degrade when skip-unsupported annotation is removed")
-		assert.Contains(t, degraded.Message, "922110")
+		assert.Contains(t, degraded.Message, unsupportedRuleID)
 	})
 }
 

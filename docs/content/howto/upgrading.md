@@ -92,18 +92,6 @@ kubectl delete telemetry -A -l waf.k8s.coraza.io/engine-name
 Only this operator sets that label, so the selector matches no other
 `Telemetry` resources.
 
-## Upgrading on OpenShift (OLM)
-
-If you installed the operator through OperatorHub with automatic approval, OLM handles upgrades automatically when new versions are published to the catalog.
-
-If you chose manual approval, pending upgrades appear in the OpenShift web console under **Operators > Installed Operators**. Approve the upgrade to proceed.
-
-## Checking Release Notes
-
-Before upgrading, review the release notes for any breaking changes or migration steps:
-
-- [GitHub Releases](https://github.com/networking-incubator/coraza-kubernetes-operator/releases)
-
 ### Migrating custom WASM modules
 
 Use the inventory from the step above: the new API accepts only a paired
@@ -119,6 +107,64 @@ certificate for a different name is rejected.
 Public-CA hosts are not trusted yet. An Engine
 that is left with no `url`/`sha256` will not fail visibly: it silently selects
 the bundled module instead of the old image.
+
+## Upgrading on OpenShift (OLM)
+
+If you installed the operator through OperatorHub with automatic approval, OLM handles upgrades automatically when new versions are published to the catalog.
+
+If you chose manual approval, pending upgrades appear in the OpenShift web console under **Operators > Installed Operators**. Approve the upgrade to proceed.
+
+## Checking Release Notes
+
+Before upgrading, review the release notes for any breaking changes or migration steps:
+
+- [GitHub Releases](https://github.com/networking-incubator/coraza-kubernetes-operator/releases)
+
+## CoreRuleSet rule availability
+
+The CRS 4.31 conformance update changes the default unsupported-rule registry. Review the blocking changes below before you regenerate a CRS `RuleSet`.
+
+{{% alert title="Default output now rejects PUT, PATCH and DELETE" color="warning" %}}
+A regenerated CRS `RuleSet` (`--ignore-unsupported-rules=wasm`, the default) now emits `911100`, and the generated base rules set `tx.early_blocking=1`. CRS 4.31 defaults the method allowlist to `|GET| |HEAD| |POST| |OPTIONS|`, so `911100` scores a CRITICAL phase-1 violation and `949111` denies `PUT`, `PATCH` and `DELETE` with `403` before the backend sees them.
+
+REST APIs must extend the allowlist. Add a `RuleSource` that sets the variable and list it **first** in `spec.sources`, before the generated `base-rules`:
+
+```yaml
+apiVersion: waf.k8s.coraza.io/v1alpha1
+kind: RuleSource
+metadata:
+  name: crs-policy
+spec:
+  rules: |
+    SecAction "id:1000,phase:1,nolog,pass,setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |OPTIONS| |PUT| |PATCH| |DELETE|'"
+```
+
+```yaml
+spec:
+  sources:
+    - name: crs-policy   # must precede base-rules; phase-1 rule order decides the override
+    - name: base-rules
+    # ... the remaining generated RuleSources
+```
+
+The entry must be pipe-delimited and pipe-wrapped. A `SecAction` listed after `base-rules` runs after `911100` has already scored the request and does not help; space-only lists fail closed because `!@within` then matches every request.
+{{% /alert %}}
+
+- Regenerating a CRS `RuleSet` with the matching `kubectl-coraza` (`--ignore-unsupported-rules=wasm`, the default) now emits 12 rules that were previously stripped: `911100`, `920270`, `920300`, `920310`, `920311`, `920320`, `920330`, `921250`, `922110`, `932237`, `941310`, and `959100`.
+- Rule `959100` enforces outbound anomaly scores in phase 4 during response processing, so responses that previously passed may now be blocked.
+- Request bodies are inspected but not blocked. `949110`, the phase-2 inbound blocking rule, stays stripped (unchanged by this release), while `949111` blocks phase-1 findings. A request-body attack such as a SQL injection still matches `942100` and raises the score, but nothing denies the request. Emit `949110` again with `--ignore-unsupported-rules=none` if you need body-anomaly blocking; its covered FTW cases fail only through a PL4 false positive (`920274`).
+- Rule `950020` (`phase:4,skipAfter:END-RESPONSE-959-BLOCKING-EVALUATION`, inspecting `RESPONSE_HEADERS:Content-Encoding`) is now in the incompatible registry and stripped by default. `envoy-coraza` enables multiphase evaluation unconditionally, which promotes `950020` into phase 3 where it skips phase-3 response checks such as `950100` without guarding phase 4. Of the 35 `phase:4` `skipAfter` rules in stock CRS 4.31, `950020` is the only one that inspects a phase 1–3 variable and is promoted; the other 34 inspect `TX` or `RESPONSE_BODY` and stay in phase 4, though custom `phase:4` `skipAfter` rules inspecting phase 1–3 variables are promoted the same way.
+- `980170` is a phase-5 reporting `SecAction`, not a blocking rule, and the generator now drops flagged `SecAction` directives as well as `SecRule` directives. Default output therefore no longer carries it, the "Anomaly Scores" log line disappears, and enforcement is unchanged. Before this release a default-generated `RuleSet` still contained `980170` and was rejected as `UnsupportedRules` unless annotated.
+- Rule `920430` stays stripped (it was already registered before this release): no FTW case shows it firing behind Envoy's codec, so it is now registered as redundant instead of incompatible. Default output does not enforce `tx.allowed_http_versions`; Envoy's codec still rejects malformed request lines.
+
+Compressed responses of an inspected type are refused with `502` independently of `950020`: `envoy-coraza` answers with a local reply when `SecResponseBodyAccess On`, the `Content-Type` matches `SecResponseBodyMimeType`, and `Content-Encoding` is not `identity`. Insert Envoy's decompressor filter before the WAF filter, or stop inspecting those types. See [Known Limitations]({{< relref "../explanation/known-limitations#compressed-responses-are-refused-with-502" >}}).
+
+Existing `RuleSource` and `RuleData` objects are not rewritten by an operator upgrade, but `RuleSet` reconciliation reflects the updated registry immediately:
+
+- An existing `RuleSet` that was previously `Degraded` (`UnsupportedRules`) solely for newly removed IDs such as `959100` (without `waf.k8s.coraza.io/skip-unsupported-rules-check: "true"`) becomes accepted on the first reconcile after upgrade without regenerating manifests.
+- An existing accepted `RuleSet` that still carries `950020` (for example generated by an earlier `kubectl-coraza` release) without `waf.k8s.coraza.io/skip-unsupported-rules-check: "true"` becomes `Degraded` (`UnsupportedRules`) on reconcile while its `Engine` keeps serving the previously accepted configuration until the `RuleSet` is regenerated without `950020` or annotated.
+
+Automated conformance tests exercise the full CRS (`--ignore-unsupported-rules=none`), so default-profile (`--ignore-unsupported-rules=wasm`) blocking has no automated conformance coverage in this release. Review the method allowlist, outbound anomaly handling, compressed-response `SecResponseBodyMimeType` settings, and custom `tx.allowed_*` overrides, and test regenerated policies before rolling them out.
 
 ## Rendering Schema Upgrades
 

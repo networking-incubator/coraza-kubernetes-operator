@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,7 +30,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets"
 )
+
+// The registry changes with every CRS re-baseline; derive the representative
+// ID from it so these tests do not need an edit when an ID moves.
+var unsupportedID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
 
 // -----------------------------------------------------------------------------
 // genCRS Tests
@@ -188,14 +195,14 @@ func TestGenCRS_excludesUnsupportedByDefault(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
 	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0"})
 
 	require.NoError(t, cmd.Execute())
-	assert.NotContains(t, stdout.String(), "id:922110,")
+	assert.NotContains(t, stdout.String(), "id:"+unsupportedID+",")
 	assert.Contains(t, stdout.String(), "id:42,")
 }
 
@@ -203,14 +210,14 @@ func TestGenCRS_ignoreUnsupportedRulesNone(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
 	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=none"})
 
 	require.NoError(t, cmd.Execute())
-	assert.Contains(t, stdout.String(), "id:922110,")
+	assert.Contains(t, stdout.String(), "id:"+unsupportedID+",")
 	assert.Contains(t, stdout.String(), "id:42,")
 }
 
@@ -218,14 +225,14 @@ func TestGenCRS_ignoreUnsupportedRulesExplicitWASM(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
 	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=wasm"})
 
 	require.NoError(t, cmd.Execute())
-	assert.NotContains(t, stdout.String(), "id:922110,")
+	assert.NotContains(t, stdout.String(), "id:"+unsupportedID+",")
 	assert.Contains(t, stdout.String(), "id:42,")
 }
 
@@ -233,26 +240,26 @@ func TestGenCRS_unknownIgnoreUnsupportedProfileKeepsRegistryRule(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"), 0o644))
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
 	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=ext_proc"})
 
 	require.NoError(t, cmd.Execute())
-	assert.Contains(t, stdout.String(), "id:922110,", "unknown profile should not apply WASM registry until implemented")
+	assert.Contains(t, stdout.String(), "id:"+unsupportedID+",", "unknown profile should not apply WASM registry until implemented")
 }
 
 func TestGenCRS_ignoreUnsupportedRulesWASMAllowsMixedCase(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"), 0o644))
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
 	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=WaSm"})
 
 	require.NoError(t, cmd.Execute())
-	assert.NotContains(t, stdout.String(), "id:922110,")
+	assert.NotContains(t, stdout.String(), "id:"+unsupportedID+",")
 }
 
 func TestGenCRS_skipValidationRuleSourceFlag(t *testing.T) {
