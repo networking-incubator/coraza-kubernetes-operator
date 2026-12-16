@@ -38,7 +38,7 @@ Generate **RuleSource** resources (one per `*.conf` file), an optional **RuleDat
 | Flag | Description |
 |------|-------------|
 | `--rules-dir` | Directory containing CoreRuleSet `*.conf` and optional `*.data` files. The directory is not traversed recursively. |
-| `--version` | CoreRuleSet version (e.g., `4.28.0` or `v4.28.0`). The leading `v` is normalized automatically. |
+| `--version` | CoreRuleSet version (e.g., `4.31.0` or `v4.31.0`). The leading `v` is normalized automatically. |
 
 #### Optional Flags
 
@@ -47,7 +47,7 @@ Generate **RuleSource** resources (one per `*.conf` file), an optional **RuleDat
 | `-n`, `--namespace` | (none) | Set `metadata.namespace` on all generated objects. |
 | `--ruleset-name` | `default-ruleset` | Name of the generated RuleSet resource. |
 | `--data-source-name` | `coreruleset-data` | Name of the generated RuleData object for `*.data` files. |
-| `--ignore-rules` | (none) | Comma-separated rule IDs to exclude from generated output. |
+| `--ignore-rules` | (none) | Comma-separated rule IDs to exclude from generated output. The `SecRule` chain or the `SecAction` that carries the ID is dropped. |
 | `--ignore-unsupported-rules` | `wasm` | Unsupported-rule profile to exclude. Set to `none` to include all rules (see [Known Limitations]({{< relref "../explanation/known-limitations" >}})). |
 | `--ignore-pmFromFile` | `false` | Strip `SecRule` lines that use the `@pmFromFile` directive. |
 | `--include-test-rule` | `false` | Append the X-CRS-Test rule block to the `base-rules` RuleSource. Used by conformance tests. |
@@ -71,7 +71,7 @@ Generate rules with default settings:
 ```bash
 kubectl coraza generate coreruleset \
   --rules-dir /path/to/coreruleset/rules \
-  --version 4.28.0
+  --version 4.31.0
 ```
 
 Generate rules for a specific namespace, excluding certain rule IDs:
@@ -79,7 +79,7 @@ Generate rules for a specific namespace, excluding certain rule IDs:
 ```bash
 kubectl coraza generate coreruleset \
   --rules-dir /path/to/coreruleset/rules \
-  --version 4.28.0 \
+  --version 4.31.0 \
   --namespace production \
   --ignore-rules 949110,980130
 ```
@@ -89,7 +89,7 @@ Generate rules without `@pmFromFile` directives:
 ```bash
 kubectl coraza generate coreruleset \
   --rules-dir /path/to/coreruleset/rules \
-  --version 4.28.0 \
+  --version 4.31.0 \
   --ignore-pmFromFile
 ```
 
@@ -98,6 +98,6 @@ Preview output without applying:
 ```bash
 kubectl coraza generate coreruleset \
   --rules-dir /path/to/coreruleset/rules \
-  --version 4.28.0 \
+  --version 4.31.0 \
   --dry-run=client
 ```
