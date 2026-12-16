@@ -672,6 +672,19 @@ func TestSnapshotStoreTagsHoldNoConfigurationBytes(t *testing.T) {
 			store := NewSnapshotStore()
 			require.NoError(t, store.Replace(withConfiguration(t, engineSnapshot(t, "v1"), size)))
 			perEngine := heapGrowth(before, heapBytes())
+			// When unrelated memory dies during the measurement window, GC
+			// offsets the configuration's growth and perEngine reads low.
+			// Retry with a clean window: clear the configuration by publishing
+			// another version without it, re-take the baseline (heapBytes runs
+			// two full GCs), and re-publish.
+			for retries := 0; retries < 3 && perEngine < uint64(size)/2; retries++ {
+				t.Logf("%d MiB configuration: heap growth %d KiB < %d KiB threshold; re-measuring (attempt %d/3)",
+					size>>20, perEngine>>10, (size/2)>>10, retries+1)
+				require.NoError(t, store.Replace(engineSnapshot(t, "v0")))
+				before = heapBytes()
+				require.NoError(t, store.Replace(withConfiguration(t, engineSnapshot(t, "v1"), size)))
+				perEngine = heapGrowth(before, heapBytes())
+			}
 			assert.Less(t, perEngine, uint64(size)*5/4, "the Engine holds the configuration once")
 			assert.Greater(t, perEngine, uint64(size)/2, "the heap measure sees the configuration")
 
