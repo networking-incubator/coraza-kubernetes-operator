@@ -907,7 +907,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1035,7 +1035,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1129,7 +1129,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1222,7 +1222,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1310,7 +1310,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1342,7 +1342,7 @@
         }
       ],
       "title": "WASM asset requests",
-      "description": "WASM module downloads served by the xDS listener, by HTTP status code.",
+      "description": "WASM module downloads served by the xDS listener, by HTTP status code. Each line takes its status class color: 2xx green, 3xx blue, 4xx orange.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -1387,7 +1387,67 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^2[0-9]{2}( |$)/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^3[0-9]{2}( |$)/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^4[0-9]{2}( |$)/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^5[0-9]{2}( |$)/"
             },
             "properties": [
               {
@@ -1477,7 +1537,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1554,7 +1614,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1642,7 +1702,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1719,7 +1779,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1819,7 +1879,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -1918,7 +1978,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2022,7 +2082,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2110,7 +2170,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2214,7 +2274,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2305,7 +2365,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2382,7 +2442,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2470,7 +2530,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2558,7 +2618,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2649,7 +2709,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2681,7 +2741,7 @@
             }
           ],
           "title": "API errors (non-2xx)",
-          "description": "Non-success API responses by status code.",
+          "description": "Non-success API responses by status code: 4xx lines are orange and 5xx lines red.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
@@ -2726,7 +2786,67 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^2[0-9]{2}( |$)/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "green",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^3[0-9]{2}( |$)/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "blue",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^4[0-9]{2}( |$)/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "orange",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/^5[0-9]{2}( |$)/"
                 },
                 "properties": [
                   {
@@ -2814,7 +2934,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2891,7 +3011,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -2968,7 +3088,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -3045,7 +3165,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+                  "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
                 },
                 "properties": [
                   {
@@ -3414,6 +3534,19 @@
       "icon": "external link",
       "tooltip": "",
       "url": "/d/coraza-operator-resources/coraza-operator-resources?${__url_time_range}",
+      "tags": [],
+      "asDropdown": false,
+      "placement": "inControlsMenu",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": false
+    },
+    {
+      "title": "WAF dataplane",
+      "type": "link",
+      "icon": "dashboard",
+      "tooltip": "",
+      "url": "/d/coraza-operator-dataplane/coraza-operator-dataplane?${__url_time_range}",
       "tags": [],
       "asDropdown": false,
       "placement": "inControlsMenu",

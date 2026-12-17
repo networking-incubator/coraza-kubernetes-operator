@@ -40,6 +40,7 @@ done
 echo "=== PromQL metric references ==="
 OVERVIEW="${DASH_DIR}/coraza-operator-overview.json"
 RESOURCES="${DASH_DIR}/coraza-operator-resources.json"
+DATAPLANE="${DASH_DIR}/coraza-operator-dataplane.json"
 
 # Collect expr fields from panel targets (nested rows included), not arbitrary JSON text.
 collect_exprs() {
@@ -50,7 +51,10 @@ check_metric_in_exprs() {
   local file="$1"
   local metric="$2"
   local label="$3"
-  if collect_exprs "${file}" | grep -qF "${metric}"; then
+  # Match the whole metric name, not a prefix of a longer one. grep reads to the
+  # end: with -q it would exit on the first match, and under pipefail jq's
+  # resulting SIGPIPE would fail the check.
+  if collect_exprs "${file}" | grep -E "(^|[^[:alnum:]_:])${metric}([^[:alnum:]_:]|\$)" >/dev/null; then
     pass "${label} references ${metric}"
   else
     fail "${label} missing reference to ${metric}"
@@ -92,6 +96,16 @@ check_metric_in_exprs "${RESOURCES}" controller_runtime_reconcile_total "resourc
 
 for metric in coraza_engine_condition coraza_ruleset_condition; do
   check_metric_in_exprs "${RESOURCES}" "${metric}" "resources"
+done
+
+for metric in \
+  coraza_waf_requests_total \
+  coraza_waf_blocked_requests_total \
+  coraza_waf_incomplete_inspections_total \
+  coraza_engine_condition \
+  istio_requests_total \
+  envoy_wasm_envoy_wasm_runtime_v8_active; do
+  check_metric_in_exprs "${DATAPLANE}" "${metric}" "dataplane"
 done
 
 echo "=== ConfigMap size budget ==="

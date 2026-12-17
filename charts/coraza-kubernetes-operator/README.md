@@ -201,8 +201,11 @@ subjects:
 
 When `metrics.grafanaDashboard.enabled=true` **and** `metrics.prometheusRule.enabled=true`,
 the chart deploys ConfigMaps labeled `grafana_dashboard=1` containing **Coraza Operator —
-Overview** and **Coraza Operator — Resources** dashboards. Health summary panels query
-recording rules from the chart PrometheusRule; enabling dashboards without PrometheusRule
-is not supported. Compatible with the kube-prometheus-stack Grafana sidecar.
+Overview**, **Coraza Operator — Resources** and **Coraza Operator — WAF dataplane** dashboards.
+Health summary panels query recording rules from the chart PrometheusRule; enabling dashboards
+without PrometheusRule is not supported. The WAF dataplane dashboard also needs a scrape of the
+WAF access-log collector (see [Monitoring WAF traffic](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/monitoring-waf-traffic.md))
+and reads the platform's own Istio, Envoy and cAdvisor metrics. Compatible with the
+kube-prometheus-stack Grafana sidecar.
 
 See [Operator dashboards demo on KIND](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/content/howto/observability-demo.md) for a local walkthrough.

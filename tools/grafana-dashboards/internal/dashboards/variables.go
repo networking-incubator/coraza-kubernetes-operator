@@ -66,11 +66,8 @@ func resourcesBaseBuilder() *dashboard.DashboardBuilder {
 		Refresh("30s").
 		Time("now-1h", "now").
 		Version(1).
-		Link(dashboard.NewDashboardLinkBuilder("Overview").
-			Type(dashboard.DashboardLinkTypeLink).
-			Url("/d/coraza-operator-overview/coraza-operator-overview?${__url_time_range}").
-			Icon("dashboard"),
-		).
+		Link(overviewLink()).
+		Link(dataplaneLink()).
 		WithVariable(dashboard.NewDatasourceVariableBuilder("DS_PROMETHEUS").
 			Label("Datasource").
 			Type("prometheus"),

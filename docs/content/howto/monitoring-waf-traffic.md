@@ -312,6 +312,14 @@ sum(rate(coraza_waf_requests_total{outcome="block"}[5m]))
 clamp_min(sum(rate(coraza_waf_requests_total[5m])), 1e-9)
 ```
 
+## Grafana dashboard
+
+When the chart's Grafana dashboards are enabled (`metrics.grafanaDashboard.enabled=true`), the **Coraza Operator — WAF dataplane** dashboard shows these metrics: requests by outcome, the block ratio, blocks per Engine, category and severity, and in its **Incomplete inspections** stat and row, the requests the WAF did not inspect completely, per Engine and `inspection_reason`. Pick the Engine's namespace, the Engine and its Gateway at the top of the dashboard. The limits listed under [Metrics reference](#metrics-reference) apply to these panels: a zero rate of incomplete inspections does not mean that every request was inspected. Rates also miss the request that creates a series, such as an Engine's first block: Prometheus first scrapes the new counter at 1, so a single such event may not show.
+
+The dashboard needs the operator's own metrics too: its Namespace, Engine and Gateway pickers and its Gateway panels read `coraza_engine_info`, so enable the operator's ServiceMonitor as described in [Monitoring the operator with Prometheus]({{< relref "monitoring-prometheus#enabling-the-servicemonitor" >}}). It filters the WAF metrics by their `namespace` label, which must hold the Engine's namespace: keep `honorLabels: true` on the collector's ServiceMonitor, or restore the label with metric relabeling where your setup moves it to `exported_namespace`.
+
+Its Gateway panels read metrics the operator does not provide: the **Wasm VMs per pod (min)** and **Gateway 5xx ratio** stats and the **Istio traffic** and **Envoy internals** rows need your platform to scrape the Gateway pods' Istio and Envoy metrics (`/stats/prometheus` on port `15020`) and the kubelet's cAdvisor metrics. They find a Gateway's pods by their name, `<gateway>-<class>`: set **Gateway class** when your Gateways use a GatewayClass other than `istio` or `openshift-default`. Kubernetes cuts generated pod names to 63 characters, so the per-pod panels exclude the pods of a Gateway whose name has 52 or more characters with class `istio`, or 40 or more with `openshift-default`. Its **Rule analysis** row stays empty with this collector, which produces no per-rule metric.
+
 ## Metrics reference
 
 | Metric | Type | Labels |

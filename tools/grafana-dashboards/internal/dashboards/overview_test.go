@@ -10,25 +10,29 @@ import (
 // detail lives in collapsed rows.
 const maxVisibleDataPanels = 20
 
-func TestBuildOverview(t *testing.T) {
-	dash, err := BuildOverview()
-	if err != nil {
-		t.Fatalf("BuildOverview: %v", err)
-	}
-	if dash.Uid == nil || *dash.Uid != "coraza-operator-overview" {
-		t.Fatalf("unexpected uid: %v", dash.Uid)
-	}
+// panelCensus is what checkPanels counted in a dashboard.
+type panelCensus struct {
+	// ids maps each panel and row ID to its title.
+	ids map[uint32]string
+	// visible counts the data panels shown on load.
+	visible int
+	// total counts the panels, those in collapsed rows included, but not rows.
+	total int
+}
 
-	ids := map[uint32]string{}
+// checkPanels fails t for a panel or row ID used twice or a data panel without
+// a description, and counts the dashboard's panels.
+func checkPanels(t *testing.T, dash dashboard.Dashboard) panelCensus {
+	t.Helper()
+	census := panelCensus{ids: map[uint32]string{}}
 	claim := func(id uint32, title string) {
-		if prev, dup := ids[id]; dup {
+		if prev, dup := census.ids[id]; dup {
 			t.Errorf("panel id %d used by %q and %q", id, prev, title)
 		}
-		ids[id] = title
+		census.ids[id] = title
 	}
-	var visible, total int
 	check := func(p dashboard.Panel) {
-		total++
+		census.total++
 		title := ""
 		if p.Title != nil {
 			title = *p.Title
@@ -44,7 +48,7 @@ func TestBuildOverview(t *testing.T) {
 		if item.Panel != nil {
 			check(*item.Panel)
 			if item.Panel.Type != "text" {
-				visible++
+				census.visible++
 			}
 			continue
 		}
@@ -53,11 +57,23 @@ func TestBuildOverview(t *testing.T) {
 			check(p)
 		}
 	}
+	return census
+}
 
-	if visible > maxVisibleDataPanels {
-		t.Errorf("%d data panels visible on load, want at most %d: put detail in a collapsed row", visible, maxVisibleDataPanels)
+func TestBuildOverview(t *testing.T) {
+	dash, err := BuildOverview()
+	if err != nil {
+		t.Fatalf("BuildOverview: %v", err)
 	}
-	if total != 40 {
-		t.Errorf("expected 40 panels, collapsed rows included (full overview), got %d", total)
+	if dash.Uid == nil || *dash.Uid != "coraza-operator-overview" {
+		t.Fatalf("unexpected uid: %v", dash.Uid)
+	}
+
+	census := checkPanels(t, dash)
+	if census.visible > maxVisibleDataPanels {
+		t.Errorf("%d data panels visible on load, want at most %d: put detail in a collapsed row", census.visible, maxVisibleDataPanels)
+	}
+	if census.total != 40 {
+		t.Errorf("expected 40 panels, collapsed rows included (full overview), got %d", census.total)
 	}
 }

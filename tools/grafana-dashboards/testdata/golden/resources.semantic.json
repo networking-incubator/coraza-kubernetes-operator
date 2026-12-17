@@ -205,6 +205,10 @@
     {
       "title": "Overview",
       "url": "/d/coraza-operator-overview/coraza-operator-overview?${__url_time_range}"
+    },
+    {
+      "title": "WAF dataplane",
+      "url": "/d/coraza-operator-dataplane/coraza-operator-dataplane?${__url_time_range}"
     }
   ],
   "variables": [

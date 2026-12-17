@@ -25,6 +25,7 @@ func TestCommittedDashboardsMatchGenerator(t *testing.T) {
 	}{
 		{"overview", "coraza-operator-overview.json", func() (any, error) { return BuildOverview() }},
 		{"resources", "coraza-operator-resources.json", func() (any, error) { return BuildResources() }},
+		{"dataplane", "coraza-operator-dataplane.json", func() (any, error) { return BuildDataplane() }},
 	}
 
 	for _, tc := range cases {
@@ -57,12 +58,13 @@ func TestCommittedDashboardsMatchGenerator(t *testing.T) {
 
 func TestDashboardSemanticsGolden(t *testing.T) {
 	cases := []struct {
-		name    string
-		golden  string
-		build   func() (any, error)
+		name   string
+		golden string
+		build  func() (any, error)
 	}{
 		{"overview", "overview.semantic.json", func() (any, error) { return BuildOverview() }},
 		{"resources", "resources.semantic.json", func() (any, error) { return BuildResources() }},
+		{"dataplane", "dataplane.semantic.json", func() (any, error) { return BuildDataplane() }},
 	}
 
 	for _, tc := range cases {

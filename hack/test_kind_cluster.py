@@ -54,5 +54,14 @@ class SailVersionTest(unittest.TestCase):
                     kind_cluster.resolve_sail_version("1.31.1")
 
 
+class OtelOperatorActionTest(unittest.TestCase):
+    def test_installs_the_operator_on_the_named_cluster(self):
+        with mock.patch.object(kind_cluster, "deploy_opentelemetry_operator") as deploy, mock.patch.object(
+            kind_cluster.sys, "argv", ["kind_cluster.py", "otel-operator", "--name", "demo"]
+        ):
+            kind_cluster.main()
+        deploy.assert_called_once_with("kind-demo")
+
+
 if __name__ == "__main__":
     unittest.main()

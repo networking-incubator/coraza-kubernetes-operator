@@ -1252,7 +1252,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+              "options": "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
             },
             "properties": [
               {
@@ -1396,6 +1396,19 @@
       "icon": "dashboard",
       "tooltip": "",
       "url": "/d/coraza-operator-overview/coraza-operator-overview?${__url_time_range}",
+      "tags": [],
+      "asDropdown": false,
+      "placement": "inControlsMenu",
+      "targetBlank": false,
+      "includeVars": false,
+      "keepTime": false
+    },
+    {
+      "title": "WAF dataplane",
+      "type": "link",
+      "icon": "dashboard",
+      "tooltip": "",
+      "url": "/d/coraza-operator-dataplane/coraza-operator-dataplane?${__url_time_range}",
       "tags": [],
       "asDropdown": false,
       "placement": "inControlsMenu",

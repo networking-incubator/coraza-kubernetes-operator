@@ -532,7 +532,12 @@ def setup_cluster(name: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Manage KIND integration clusters")
-    parser.add_argument("action", choices=["create", "delete", "setup"])
+    parser.add_argument(
+        "action",
+        choices=["create", "delete", "setup", "otel-operator"],
+        help="otel-operator installs the OpenTelemetry Operator on an existing cluster, as setup does "
+        "with INSTALL_OTEL_OPERATOR=true",
+    )
     parser.add_argument("--name", default="coraza-kubernetes-operator-integration", type=kind_cluster_name)
     args = parser.parse_args()
 
@@ -542,6 +547,8 @@ def main() -> None:
         setup_cluster(args.name)
     elif args.action == "delete":
         delete_cluster(args.name)
+    elif args.action == "otel-operator":
+        deploy_opentelemetry_operator(get_kind_context(args.name))
 
 
 if __name__ == "__main__":

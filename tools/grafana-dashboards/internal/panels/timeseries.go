@@ -28,6 +28,29 @@ type TimeseriesPanelConfig struct {
 	// LimitSeries matches series drawn as a grey dashed limit line, for example
 	// a configured maximum.
 	LimitSeries string
+	// SeriesColors give the series whose legend matches a regex a fixed color,
+	// for example StatusCodeColors. They come after the problem-series
+	// override, so a series that both match takes its SeriesColors color.
+	SeriesColors []SeriesColor
+}
+
+// SeriesColor is the fixed color of the series whose legend matches Regex,
+// which Grafana reads as /.../ like problemSeries.
+type SeriesColor struct {
+	Regex string
+	Color string
+}
+
+// StatusCodeColors color a series whose legend starts with an HTTP status code
+// by the code's class: 2xx green and 3xx blue stay calm, 4xx orange and 5xx
+// red are warm.
+func StatusCodeColors() []SeriesColor {
+	return []SeriesColor{
+		{Regex: "/^2[0-9]{2}( |$)/", Color: "green"},
+		{Regex: "/^3[0-9]{2}( |$)/", Color: "blue"},
+		{Regex: "/^4[0-9]{2}( |$)/", Color: "orange"},
+		{Regex: "/^5[0-9]{2}( |$)/", Color: ProblemHue},
+	}
 }
 
 // ProblemHue is the color of series and panels that show problems.
@@ -36,7 +59,7 @@ const ProblemHue = "red"
 // problemSeries matches legends of series that count problems, so they stay
 // warm whatever the panel's hue. Grafana reads /.../i as a substring regex; a
 // word counts only at the start or after a space, so a pod name never matches.
-const problemSeries = "/(^| )(rejected|failure|error|invalid|refused|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
+const problemSeries = "/(^| )(rejected|failure|error|invalid|refused|blocked|stream limit|throttled|hash mismatch|cold reconstruction)( |$)/i"
 
 // TimeseriesPanel builds a timeseries panel: series in shades of one calm hue,
 // problem series in ProblemHue.
@@ -77,6 +100,9 @@ func TimeseriesPanel(cfg TimeseriesPanelConfig) *timeseries.PanelBuilder {
 			Sort(common.SortOrderDescending),
 		).
 		Targets(prom.Queries(cfg.Queries))
+	for _, sc := range cfg.SeriesColors {
+		b = b.WithOverride(byRegexp(sc.Regex), []dashboard.DynamicConfigValue{fixedColor(sc.Color)})
+	}
 	if cfg.LimitSeries != "" {
 		b = b.WithOverride(byRegexp(cfg.LimitSeries), []dashboard.DynamicConfigValue{
 			fixedColor("#8e8e8e"), // neutral grey in both themes
