@@ -8,20 +8,18 @@ maxmarkerretries: 5000
 maxmarkerloglines: 1000000
 testoverride:
   ignore:
-    # PL4 false positives: envoy-coraza sees characters in Envoy's :path value
-    # that CRS rule 920274 treats as invalid.
-    '^920274-2$': 'PL4 false positive: Envoy :path normalization triggers CRS 920274 in envoy-coraza'
-    '^920274-3$': 'PL4 false positive: Envoy :path normalization triggers CRS 920274 in envoy-coraza'
-    '^920274-5$': 'PL4 false positive: Envoy :path normalization triggers CRS 920274 in envoy-coraza'
-    '^920274-6$': 'PL4 false positive: Envoy :path normalization triggers CRS 920274 in envoy-coraza'
+    # PL4 false positives and cascades from gateway-injected header / :path bytes.
+    '^920274-2$': 'PL4 false positive: Envoy :path pseudo-header (?) and Istio x-envoy-peer-metadata-id (~) in REQUEST_HEADERS both trigger CRS 920274 (per_pl=0-0-0-10)'
+    '^920274-3$': 'PL4 false positive: Envoy :path pseudo-header (?) and Istio x-envoy-peer-metadata-id (~) in REQUEST_HEADERS both trigger CRS 920274 (per_pl=0-0-0-10)'
+    '^920274-5$': 'PL4 false positive: Envoy :path pseudo-header (?) and Istio x-envoy-peer-metadata-id (~) in REQUEST_HEADERS both trigger CRS 920274 (per_pl=0-0-0-10)'
+    '^920274-6$': 'PL4 false positive: Istio x-envoy-peer-metadata-id (~) in REQUEST_HEADERS triggers CRS 920274 (per_pl=0-0-0-5)'
+    '^949110-2$': 'PL4 cascade from 920274: Istio x-envoy-peer-metadata-id (~) scores 5, tripping phase-2 blocking 949110'
+    '^949110-3$': 'PL4 cascade from 920274: Istio x-envoy-peer-metadata-id (~) scores 5, tripping phase-2 blocking 949110'
+    '^980170-3$': 'PL4 cascade from 920274: Istio x-envoy-peer-metadata-id (~) scores 5; rule works (phase-5 anomaly-score report fires as designed)'
 
-    # CRS 4.31 request-inspection expectations not met in the Envoy pipeline.
-    '^920171-2$': 'envoy-coraza does not detect the CRS 4.31 GET request body case'
-    '^920171-3$': 'envoy-coraza does not detect the CRS 4.31 HEAD request body case'
-    '^920430-3$': 'Envoy protocol handling prevents CRS 920430 from seeing the submitted version'
-    '^920430-5$': 'Envoy protocol handling prevents CRS 920430 from seeing the submitted version'
-    '^920430-8$': 'Envoy protocol handling prevents CRS 920430 from seeing the submitted version'
-    '^920430-9$': 'Envoy protocol handling prevents CRS 920430 from seeing the submitted version'
+    # Envoy decodes chunked framing and strips hop-by-hop Transfer-Encoding.
+    '^920171-2$': 'Envoy strips Transfer-Encoding; decoded body still inspected'
+    '^920171-3$': 'Envoy strips Transfer-Encoding; decoded body still inspected'
     '^934120-23$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
     '^934120-24$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
     '^934120-25$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
@@ -41,9 +39,6 @@ testoverride:
     '^932200-13$': 'an earlier CRS rule fires before the expected 932200 result at PL4'
     '^941210-6$': 'envoy-coraza does not produce the expected CRS 941210 HTML-entity result'
     '^944200-1$': 'envoy-coraza does not produce the expected CRS 944200 deserialization result'
-    '^949110-2$': 'benign request triggers the CRS PL4 anomaly threshold in envoy-coraza'
-    '^949110-3$': 'benign request triggers the CRS PL4 anomaly threshold in envoy-coraza'
-    '^980170-3$': 'CRS 4.31 retry_once fails; gateway logs rule 980170 on both attempts'
 
     # CRS 4.31 plugin-contract tests need rules from the CRS test fixtures;
     # the operator's generated ruleset intentionally does not ship them.
@@ -57,6 +52,5 @@ testoverride:
     '^901650-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
     '^901660-1$': "requires CRS test-plugin fixtures the operator's ruleset does not ship"
 
-    # The phase-4 skipAfter is evaluated in phase 3 under always-on multiphase,
-    # skipping 950100; an upstream Coraza fix is pending.
-    '^950020-2$': 'phase-4 skipAfter runs in phase 3 and skips 950100 under always-on multiphase evaluation'
+    # Go Coraza documents the same behavior under multiphase evaluation.
+    '^950020-2$': 'Documented Go Coraza multiphase behavior: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-multiphase.yml'

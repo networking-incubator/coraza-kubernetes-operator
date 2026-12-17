@@ -1,10 +1,7 @@
-# Platform overrides for CRS tests running against Coraza in Envoy/Istio WASM environment.
+# Platform overrides for CRS tests running against Coraza in Envoy/Istio WASM.
 #
-# Instead of ignoring tests where Envoy provides enhanced security (handling requests
-# before the WAF sees them), we override the expected output to match Envoy's behavior.
-# This ensures we catch regressions if Envoy's behavior changes.
-#
-# Each override records an observed response from the Envoy pipeline.
+# This file pins observed Envoy/Istio protocol handling and tracked
+# envoy-coraza divergences (#704 and #705) so regressions fail CI.
 #
 # See also: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-overrides.yml
 ---
@@ -16,11 +13,29 @@ meta:
     - purpose: "Overrides for CRS tests running against Coraza deployed as Envoy WASM plugin via Istio"
     - environment: "kubernetes"
 test_overrides:
-  # =============================================================================
-  # ENHANCED SECURITY: Envoy provides BETTER protection than expected by CRS tests.
-  # These are NOT security gaps - Envoy blocks/sanitizes BEFORE reaching the WAF.
-  # By overriding instead of ignoring, we can catch regressions.
-  # =============================================================================
+  # ---------------------------------------------------------------------------
+  # Tracked envoy-coraza divergences (#704, #705)
+  # ---------------------------------------------------------------------------
+  - rule_id: 920100
+    test_ids: [4]
+    reason: "Authority-form CONNECT omits :path; envoy-coraza refuses fail-closed (outcome=incomplete phase=request-metadata status=503) before CRS rules evaluate (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)"
+    output:
+      status: 503
+      log:
+        no_expect_ids: [920100]
+
+  - rule_id: 920290
+    test_ids: [1]
+    reason: "Envoy accepts the empty-Host request and envoy-coraza logs 920280 instead of 920290 (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705)"
+    output:
+      status: 200
+      log:
+        expect_ids: [920280]
+        no_expect_ids: [920290]
+
+  # ---------------------------------------------------------------------------
+  # Observed Envoy/Istio protocol handling
+  # ---------------------------------------------------------------------------
 
   # ---------------------------------------------------------------------------
   # Invalid HTTP Methods/Requests - Rejected by Envoy with 400
@@ -58,17 +73,6 @@ test_overrides:
         no_expect_ids: [949110]
 
   # ---------------------------------------------------------------------------
-  # Authority-form CONNECT - Refused fail-closed by envoy-coraza with 503
-  # ---------------------------------------------------------------------------
-  - rule_id: 920100
-    test_ids: [4]
-    reason: "Authority-form CONNECT omits :path; envoy-coraza refuses fail-closed (outcome=incomplete phase=request-metadata status=503) before CRS rules evaluate (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)"
-    output:
-      status: 503
-      log:
-        no_expect_ids: [920100]
-
-  # ---------------------------------------------------------------------------
   # Valid Requests Accepted by Envoy
   # These methods are only disabled by default in Apache/Nginx, not in Envoy
   # ---------------------------------------------------------------------------
@@ -92,8 +96,8 @@ test_overrides:
         no_expect_ids: [920181]
 
   - rule_id: 920430
-    test_ids: [11]
-    reason: "Envoy's HTTP/1.1 codec rejects HTTP/1.2 with 426 Upgrade Required before envoy-coraza"
+    test_ids: [3, 5, 8, 9, 11]
+    reason: "Envoy's HTTP/1.1 codec rejects unsupported HTTP versions with 426 Upgrade Required before envoy-coraza"
     output:
       status: 426
       log:
@@ -130,15 +134,6 @@ test_overrides:
       status: 426
       log:
         no_expect_ids: [920280]
-
-  - rule_id: 920290
-    test_ids: [1]
-    reason: "Envoy accepts the empty-Host request and envoy-coraza logs 920280 instead of 920290 (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705)"
-    output:
-      status: 200
-      log:
-        expect_ids: [920280]
-        no_expect_ids: [920290]
 
   - rule_id: 920290
     test_ids: [4]
