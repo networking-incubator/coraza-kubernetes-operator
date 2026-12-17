@@ -14,11 +14,8 @@ import (
 )
 
 // The registry changes with every CRS re-baseline; derive the representative
-// IDs from it so these tests do not need an edit when an ID moves.
-var (
-	unsupportedID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
-	redundantID   = strconv.Itoa(rulesets.RedundantRuleIDs()[0])
-)
+// ID from it so these tests do not need an edit when an ID moves.
+var unsupportedID = strconv.Itoa(rulesets.AllUnsupportedRuleIDs()[0])
 
 func TestBuild_minimal_statsAndConfResults(t *testing.T) {
 	dir := filepath.Join("testdata", "minimal", "rules")
@@ -417,31 +414,6 @@ func TestBuild_emptyIgnoreUnsupportedRulesSkipsRegistryMerge(t *testing.T) {
 
 	require.Len(t, bundle.ExtraRuleSources, 1)
 	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:"+unsupportedID+",", "library zero Options must not imply wasm profile (embedders set IgnoreUnsupportedRules explicitly)")
-}
-
-func TestBuild_redundantTierWASMUnsupportedStripped(t *testing.T) {
-	tmp := t.TempDir()
-	path := filepath.Join(tmp, "redundant.conf")
-	require.NoError(t, os.WriteFile(path, []byte(
-		"SecRule ARGS \"@rx a\" \"id:"+redundantID+",phase:2,pass,nolog\"\n"+
-			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
-
-	ver := mustParseCRSVersion(t, "4.28.0")
-	scan, err := Scan(tmp)
-	require.NoError(t, err)
-
-	bundle, err := Build(Options{
-		RulesDir:               tmp,
-		Version:                "4.28.0",
-		RuleSetName:            "rs",
-		DataSourceName:         "ds",
-		IgnoreUnsupportedRules: "wasm",
-	}, scan, ver)
-	require.NoError(t, err)
-
-	require.Len(t, bundle.ExtraRuleSources, 1)
-	require.NotContains(t, bundle.ExtraRuleSources[0].Doc, "id:"+redundantID+",")
-	require.Contains(t, bundle.ExtraRuleSources[0].Doc, "id:42,")
 }
 
 func TestBuild_wasmProfileTrimmedAndCaseInsensitive(t *testing.T) {

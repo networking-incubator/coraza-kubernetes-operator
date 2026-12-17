@@ -48,7 +48,7 @@ const (
 
 // unsupportedRuleID follows the live registry so a CRS re-baseline does not
 // require editing these tests.
-var unsupportedRuleID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
+var unsupportedRuleID = strconv.Itoa(rulesets.AllUnsupportedRuleIDs()[0])
 
 // unsupportedRuleCategory returns the registry category of unsupportedRuleID.
 func unsupportedRuleCategory(t *testing.T) string {

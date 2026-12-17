@@ -36,7 +36,7 @@ import (
 
 // The registry changes with every CRS re-baseline; derive the representative
 // ID from it so these tests do not need an edit when an ID moves.
-var unsupportedID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
+var unsupportedID = strconv.Itoa(rulesets.AllUnsupportedRuleIDs()[0])
 
 // -----------------------------------------------------------------------------
 // genCRS Tests

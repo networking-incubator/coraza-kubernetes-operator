@@ -1,7 +1,11 @@
 # Platform overrides for CRS tests running against Coraza in Envoy/Istio WASM.
 #
-# This file pins observed Envoy/Istio protocol handling and tracked
-# envoy-coraza divergences (#704 and #705) so regressions fail CI.
+# This file pins observed Envoy/Istio protocol handling, envoy-coraza
+# behavior (#704, closed as by design) and divergences (#705), and
+# observed-match cases (920290-1 -> expect_ids [920280], 932237-12 ->
+# [932237], and the ARGS_GET/ARGS_POST log-name and multipart parse-error
+# cases below), so a change in Envoy's or envoy-coraza's handling fails the
+# suite.
 #
 # See also: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-overrides.yml
 ---
@@ -14,7 +18,7 @@ meta:
     - environment: "kubernetes"
 test_overrides:
   # ---------------------------------------------------------------------------
-  # Tracked envoy-coraza divergences (#704, #705)
+  # envoy-coraza behavior (#704, by design) and divergence (#705)
   # ---------------------------------------------------------------------------
   - rule_id: 920100
     test_ids: [4]
@@ -32,6 +36,64 @@ test_overrides:
       log:
         expect_ids: [920280]
         no_expect_ids: [920290]
+
+  # ---------------------------------------------------------------------------
+  # Observed CRS matches logged with a different target name or parse error.
+  # Upstream match_regex expects ModSecurity's ARGS:<name>; envoy-coraza logs
+  # the source collection, ARGS_GET:<name> or ARGS_POST:<name>. The overrides
+  # keep the upstream assertion with that one name changed.
+  # ---------------------------------------------------------------------------
+  - rule_id: 932300
+    test_ids: [10]
+    reason: "932300 matches; envoy-coraza logs ARGS_POST:textarea where upstream expects ARGS:textarea"
+    output:
+      log:
+        expect_ids: [932300]
+        match_regex: 'Matched Data:.*MAIL FROM:<Smith@bar.com> found within ARGS_POST:textarea:.*MAIL FROM:<Smith@bar.com>'
+
+  - rule_id: 933120
+    test_ids: [2]
+    reason: "933120 matches; envoy-coraza logs ARGS_POST:var where upstream expects ARGS:var"
+    output:
+      log:
+        expect_ids: [933120]
+        match_regex: 'session.referer_check=t found within ARGS_POST:var:'
+
+  - rule_id: 932200
+    test_ids: [13]
+    reason: "932200 matches; envoy-coraza logs ARGS_GET:host where upstream expects ARGS:host"
+    output:
+      log:
+        expect_ids: [932200]
+        match_regex: 'found within ARGS_GET:host:'
+
+  - rule_id: 920540
+    test_ids: [4]
+    reason: "920540 matches; envoy-coraza logs ARGS_POST:testarg where upstream expects ARGS:testarg"
+    output:
+      log:
+        expect_ids: [920540]
+        match_regex: 'ARGS_POST:testarg'
+
+  - rule_id: 931130
+    test_ids: [24]
+    reason: "931130 matches; envoy-coraza logs ARGS_GET:x where upstream expects ARGS:x"
+    output:
+      log:
+        expect_ids: [931130]
+        match_regex: 'found within ARGS_GET:x'
+
+  # Upstream accepts ModSecurity's "Invalid part header (contains invalid
+  # character)" parse error or a 922130 match. envoy-coraza's multipart parser
+  # rejects the same control byte in the part header as a parse error with a
+  # different message, so the body-parse rule 200002 matches instead.
+  - rule_id: 922130
+    test_ids: [1, 2, 7]
+    reason: "envoy-coraza rejects the control byte in the multipart part header as a parse error (MULTIPART: malformed MIME header line); 200002 matches instead of 922130"
+    output:
+      log:
+        expect_ids: [200002]
+        match_regex: 'MULTIPART: malformed MIME header line'
 
   # ---------------------------------------------------------------------------
   # Observed Envoy/Istio protocol handling
@@ -63,6 +125,14 @@ test_overrides:
       status: 200
       log:
         no_expect_ids: [920100]
+
+  - rule_id: 934120
+    test_ids: [23, 24, 25, 26, 39]
+    reason: "Envoy's HTTP/1.1 codec rejects raw UTF-8 in the request line with 400 before the WAF; percent-encoded forms match 934120"
+    output:
+      status: 400
+      log:
+        no_expect_ids: [934120]
 
   - rule_id: 949110
     test_ids: [4]
@@ -103,6 +173,22 @@ test_overrides:
       log:
         no_expect_ids: [920430]
 
+  - rule_id: 941210
+    test_ids: [6]
+    reason: "Istio/Envoy rejects HTTP/1.0 with 426 before the WAF; this payload matches over HTTP/1.1"
+    output:
+      status: 426
+      log:
+        no_expect_ids: [941210]
+
+  - rule_id: 944200
+    test_ids: [1]
+    reason: "Istio/Envoy rejects the encoded HTTP/1.0 POST with 426 before the WAF; this payload matches over HTTP/1.1"
+    output:
+      status: 426
+      log:
+        no_expect_ids: [944200]
+
   # ---------------------------------------------------------------------------
   # Connection Header Stripping - Envoy proxy behavior
   # Envoy strips Connection header before WAF inspection, request passes through
@@ -114,6 +200,28 @@ test_overrides:
       status: 200
       log:
         no_expect_ids: [920210]
+
+  # ---------------------------------------------------------------------------
+  # HTTP/1.1 request framing normalization
+  # ---------------------------------------------------------------------------
+  - rule_id: 920171
+    test_ids: [2, 3]
+    reason: "Envoy decodes chunked framing and strips Transfer-Encoding on GET/HEAD; the decoded body is still inspected"
+    output:
+      status: 200
+      log:
+        no_expect_ids: [920171]
+
+  # ---------------------------------------------------------------------------
+  # Bare carriage-return header normalization
+  # ---------------------------------------------------------------------------
+  - rule_id: 921140
+    test_ids: [1]
+    reason: "Envoy strips the bare CR inside the header value and forwards the request; CRS expects the server to reject it with 400"
+    output:
+      status: 200
+      log:
+        no_expect_ids: [921140]
 
   # ---------------------------------------------------------------------------
   # HTTP/2 Header Normalization - Missing/Empty headers

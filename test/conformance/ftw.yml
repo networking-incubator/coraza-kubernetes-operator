@@ -17,28 +17,7 @@ testoverride:
     '^949110-3$': 'PL4 cascade from 920274: Istio x-envoy-peer-metadata-id (~) scores 5, tripping phase-2 blocking 949110'
     '^980170-3$': 'PL4 cascade from 920274: Istio x-envoy-peer-metadata-id (~) scores 5; rule works (phase-5 anomaly-score report fires as designed)'
 
-    # Envoy decodes chunked framing and strips hop-by-hop Transfer-Encoding.
-    '^920171-2$': 'Envoy strips Transfer-Encoding; decoded body still inspected'
-    '^920171-3$': 'Envoy strips Transfer-Encoding; decoded body still inspected'
-    '^934120-23$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
-    '^934120-24$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
-    '^934120-25$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
-    '^934120-26$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
-    '^934120-39$': 'envoy-coraza does not match this CRS 4.31 enclosed-alphanumeric HTTP/2 case'
-    '^932300-10$': 'CRS 4.31 multiphase evaluation does not produce the expected 932300 result in envoy-coraza'
-    '^933120-2$': 'CRS 4.31 multiphase evaluation does not produce the expected 933120 result in envoy-coraza'
-    '^920540-4$': 'CRS 4.31 target-format expectation differs from envoy-coraza behavior'
     '^920540-5$': 'CRS 4.31 empty-body JSON exclusion does not match envoy-coraza behavior'
-    '^931130-24$': 'CRS 4.31 target-format expectation differs from envoy-coraza behavior'
-
-    # These cases still fail, although other tests for the same rule pass.
-    '^921140-1$': 'envoy-coraza blocks this request at a different layer than the CRS expectation'
-    '^922130-1$': 'CRS 4.31 match_regex error behavior differs in envoy-coraza'
-    '^922130-2$': 'CRS 4.31 match_regex error behavior differs in envoy-coraza'
-    '^922130-7$': 'CRS 4.31 match_regex error behavior differs in envoy-coraza'
-    '^932200-13$': 'an earlier CRS rule fires before the expected 932200 result at PL4'
-    '^941210-6$': 'envoy-coraza does not produce the expected CRS 941210 HTML-entity result'
-    '^944200-1$': 'envoy-coraza does not produce the expected CRS 944200 deserialization result'
 
     # CRS 4.31 plugin-contract tests need rules from the CRS test fixtures;
     # the operator's generated ruleset intentionally does not ship them.
