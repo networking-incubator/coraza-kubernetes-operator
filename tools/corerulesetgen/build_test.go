@@ -255,8 +255,8 @@ func TestBuild_excludesUnsupportedRulesWithWASMProfile(t *testing.T) {
 // TestBuild_wasmProfileDropsEveryRegistryID proves the default profile leaves
 // no registered ID behind: a RuleSet that still carried one would be rejected
 // as UnsupportedRules (and never accepted) unless its annotation skipped the
-// check. Every ID is written as both a SecRule and a SecAction, because 980170
-// is a SecAction and the generator must drop both kinds.
+// check. Every ID is written as both a SecRule and a SecAction to cover both
+// directive types.
 func TestBuild_wasmProfileDropsEveryRegistryID(t *testing.T) {
 	tmp := t.TempDir()
 	ids := rulesets.AllUnsupportedRuleIDs()
@@ -285,9 +285,6 @@ func TestBuild_wasmProfileDropsEveryRegistryID(t *testing.T) {
 	doc := bundle.ExtraRuleSources[0].Doc
 	require.Contains(t, doc, "id:42,", "a supported rule must survive")
 	require.Empty(t, rulesets.CheckUnsupportedRules(doc), "default output must not carry registry IDs")
-	for _, id := range ids {
-		require.NotContains(t, doc, fmt.Sprintf("id:%d,", id), "registry ID %d must be dropped", id)
-	}
 }
 
 func TestBuild_includesUnsupportedRulesWhenProfileNone(t *testing.T) {

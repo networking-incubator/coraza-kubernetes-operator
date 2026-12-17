@@ -37,20 +37,18 @@ func TestRegistryCompleteness(t *testing.T) {
 	}{
 		// Incompatible tier.
 		920274: {"PL4 false positives", TierIncompatible},
-		920171: {"GET/HEAD body detection", TierIncompatible},
 		934120: {"enclosed alphanumerics HTTP/2", TierIncompatible},
 		932300: {"multiphase evaluation", TierIncompatible},
 		933120: {"multiphase evaluation", TierIncompatible},
 		950020: {"multiphase response-rule phase handling", TierIncompatible},
-		949110: {"request-body anomaly blocking", TierIncompatible},
 		921140: {"under investigation", TierIncompatible},
 		922130: {"under investigation", TierIncompatible},
 		932200: {"under investigation", TierIncompatible},
 		941210: {"under investigation", TierIncompatible},
 		944200: {"under investigation", TierIncompatible},
-		980170: {"under investigation", TierIncompatible},
 		// Redundant tier.
 		920100: {"HTTP method handling", TierRedundant},
+		920171: {"GET/HEAD body detection", TierRedundant},
 		920181: {"protocol enforcement", TierRedundant},
 		920210: {"protocol enforcement", TierRedundant},
 		920430: {"protocol enforcement", TierRedundant},
@@ -81,8 +79,8 @@ func TestRegistryCompleteness(t *testing.T) {
 		assert.NotEmpty(t, unsupportedRules[id].Description, "description of rule %d", id)
 	}
 
-	assert.Len(t, IncompatibleRuleIDs(), 13, "incompatible tier count")
-	assert.Len(t, RedundantRuleIDs(), 15, "redundant tier count")
+	assert.Len(t, IncompatibleRuleIDs(), 10, "incompatible tier count")
+	assert.Len(t, RedundantRuleIDs(), 16, "redundant tier count")
 }
 
 func TestAllUnsupportedRuleIDs(t *testing.T) {
@@ -170,10 +168,10 @@ func TestCheckUnsupportedRules_MixedSupportedAndUnsupported(t *testing.T) {
 	ids := IncompatibleRuleIDs()
 	require.GreaterOrEqual(t, len(ids), 2, "registry needs two incompatible rules for this test")
 	first, second := ids[0], ids[1]
-	found := CheckUnsupportedRules(secRulesWithIDs(1, first, 2, second, 3))
+	require.Less(t, first, second, "incompatible IDs are sorted for this test")
+	found := CheckUnsupportedRules(secRulesWithIDs(1, second, 2, first, 3))
 	require.Len(t, found, 2)
-	assert.Equal(t, first, found[0].ID)
-	assert.Equal(t, second, found[1].ID)
+	assert.Equal(t, []int{first, second}, []int{found[0].ID, found[1].ID})
 }
 
 func TestCheckUnsupportedRules_DuplicateIDsDeduped(t *testing.T) {
@@ -208,11 +206,13 @@ func TestCheckUnsupportedRules_QuotedIDs(t *testing.T) {
 }
 
 func TestCheckUnsupportedRules_MixedTiers(t *testing.T) {
-	found := CheckUnsupportedRules(secRulesWithIDs(IncompatibleRuleIDs()[0], RedundantRuleIDs()[0]))
+	incompatibleID := IncompatibleRuleIDs()[0]
+	redundantID := RedundantRuleIDs()[0]
+	require.Greater(t, incompatibleID, redundantID, "input must be unsorted to guard result order")
+	found := CheckUnsupportedRules(secRulesWithIDs(incompatibleID, redundantID))
 	require.Len(t, found, 2)
-
-	tiers := []Tier{found[0].Tier, found[1].Tier}
-	assert.ElementsMatch(t, []Tier{TierIncompatible, TierRedundant}, tiers)
+	assert.Equal(t, []int{redundantID, incompatibleID}, []int{found[0].ID, found[1].ID})
+	assert.Equal(t, []Tier{TierRedundant, TierIncompatible}, []Tier{found[0].Tier, found[1].Tier})
 }
 
 func TestFormatUnsupportedMessage_Empty(t *testing.T) {
@@ -221,9 +221,7 @@ func TestFormatUnsupportedMessage_Empty(t *testing.T) {
 }
 
 func TestFormatUnsupportedMessage_SingleRule(t *testing.T) {
-	found := []UnsupportedRule{
-		{ID: 920171, Category: "GET/HEAD body detection", Tier: TierIncompatible, Description: "GET/HEAD request bodies are not detected by envoy-coraza"},
-	}
+	found := []UnsupportedRule{unsupportedRules[920171]}
 	msg := FormatUnsupportedMessage(found)
 	assert.Contains(t, msg, "1 unsupported rule(s)")
 	assert.Contains(t, msg, "rule 920171")
@@ -233,8 +231,8 @@ func TestFormatUnsupportedMessage_SingleRule(t *testing.T) {
 
 func TestFormatUnsupportedMessage_MultipleRules(t *testing.T) {
 	found := []UnsupportedRule{
-		{ID: 920274, Category: "PL4 false positives", Tier: TierIncompatible, Description: "PL4 false positives from Envoy :path pseudo-header population"},
-		{ID: 920171, Category: "GET/HEAD body detection", Tier: TierIncompatible, Description: "GET/HEAD request bodies are not detected by envoy-coraza"},
+		unsupportedRules[920274],
+		unsupportedRules[920171],
 	}
 	msg := FormatUnsupportedMessage(found)
 	assert.Contains(t, msg, "2 unsupported rule(s)")
