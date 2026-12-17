@@ -492,7 +492,7 @@ test.tools:
 # Coraza Coreruleset targets
 # -------------------------------------------------------------------------------
 
-CORERULESET_VERSION ?= v4.28.0
+CORERULESET_VERSION ?= v4.31.0
 LOCALRULES ?= $(CURDIR)/tmp/rules
 CORERULESET_DIR ?= $(CURDIR)/tmp/coreruleset
 TMP_DOWNLOAD_DIR ?= $(CURDIR)/tmp/download

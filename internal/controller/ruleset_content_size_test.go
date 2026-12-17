@@ -65,12 +65,11 @@ func TestContentSize(t *testing.T) {
 	fill := func(name string, n int) assemble.DataInput {
 		return assemble.DataInput{Name: name, Files: map[string]string{"a.data": strings.Repeat("a", n-len(`"a.data":""`))}}
 	}
-	// kubectl coraza generate coreruleset emits, for CRS v4.28.0, 28
-	// RuleSources with 722740 bytes of rule text and one RuleData with 21
-	// files of 171356 bytes.
-	crs := assemble.Inputs{Data: []assemble.DataInput{{Name: "crs-data", Files: testFiles("crs-", 21, 171356/21+1)}}}
+	// coreruleset.verify-parity emits, for CRS v4.31.0, 28 RuleSources with
+	// 742770 bytes of rule text and one RuleData with 18 files of 156632 bytes.
+	crs := assemble.Inputs{Data: []assemble.DataInput{{Name: "crs-data", Files: testFiles("crs-", 18, 156632/18+1)}}}
 	for i := range 28 {
-		crs.Sources = append(crs.Sources, source(fmt.Sprintf("crs-%d", i), strings.Repeat("#", 722740/28+1)))
+		crs.Sources = append(crs.Sources, source(fmt.Sprintf("crs-%d", i), strings.Repeat("#", 742770/28+1)))
 	}
 	tests := []struct {
 		name    string
@@ -576,7 +575,7 @@ func TestRuleSetReconciler_ContentLimits(t *testing.T) {
 // rule a tuning directive addresses when the module embeds CRS.
 func TestRuleSetReconciler_ContentLimitsCountCRSTuning(t *testing.T) {
 	previous := validation.BundledCRSVersion
-	validation.BundledCRSVersion = "4.28.0"
+	validation.BundledCRSVersion = "4.31.0"
 	t.Cleanup(func() { validation.BundledCRSVersion = previous })
 
 	var rules strings.Builder

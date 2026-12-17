@@ -88,7 +88,7 @@ func TestCountRules(t *testing.T) {
 // when the module embeds CRS.
 func TestCountRulesCountsCRSTuningStandIns(t *testing.T) {
 	previous := BundledCRSVersion
-	BundledCRSVersion = "4.28.0"
+	BundledCRSVersion = "4.31.0"
 	t.Cleanup(func() { BundledCRSVersion = previous })
 
 	var tuning strings.Builder

@@ -1,8 +1,7 @@
-# Platform overrides for CRS tests running against Coraza in Envoy/Istio WASM environment.
+# Platform overrides for CRS tests running against Coraza in Envoy/Istio WASM.
 #
-# Instead of ignoring tests where Envoy provides enhanced security (handling requests
-# before the WAF sees them), we override the expected output to match Envoy's behavior.
-# This ensures we catch regressions if Envoy's behavior changes.
+# This file pins observed Envoy/Istio protocol handling and tracked
+# envoy-coraza divergences (#704 and #705) so regressions fail CI.
 #
 # See also: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-overrides.yml
 ---
@@ -14,18 +13,36 @@ meta:
     - purpose: "Overrides for CRS tests running against Coraza deployed as Envoy WASM plugin via Istio"
     - environment: "kubernetes"
 test_overrides:
-  # =============================================================================
-  # ENHANCED SECURITY: Envoy provides BETTER protection than expected by CRS tests.
-  # These are NOT security gaps - Envoy blocks/sanitizes BEFORE reaching the WAF.
-  # By overriding instead of ignoring, we can catch regressions.
-  # =============================================================================
+  # ---------------------------------------------------------------------------
+  # Tracked envoy-coraza divergences (#704, #705)
+  # ---------------------------------------------------------------------------
+  - rule_id: 920100
+    test_ids: [4]
+    reason: "Authority-form CONNECT omits :path; envoy-coraza refuses fail-closed (outcome=incomplete phase=request-metadata status=503) before CRS rules evaluate (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)"
+    output:
+      status: 503
+      log:
+        no_expect_ids: [920100]
+
+  - rule_id: 920290
+    test_ids: [1]
+    reason: "Envoy accepts the empty-Host request and envoy-coraza logs 920280 instead of 920290 (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705)"
+    output:
+      status: 200
+      log:
+        expect_ids: [920280]
+        no_expect_ids: [920290]
+
+  # ---------------------------------------------------------------------------
+  # Observed Envoy/Istio protocol handling
+  # ---------------------------------------------------------------------------
 
   # ---------------------------------------------------------------------------
   # Invalid HTTP Methods/Requests - Rejected by Envoy with 400
   # ---------------------------------------------------------------------------
   - rule_id: 911100
-    test_ids: [5, 7]
-    reason: "Invalid HTTP method rejected by Envoy with 400 before reaching WAF"
+    test_ids: [5, 7, 9, 10, 11, 12, 13]
+    reason: "Envoy's HTTP/1.1 codec rejects this method token with 400 before envoy-coraza"
     output:
       status: 400
       log:
@@ -60,14 +77,6 @@ test_overrides:
   # These methods are only disabled by default in Apache/Nginx, not in Envoy
   # ---------------------------------------------------------------------------
   - rule_id: 920100
-    test_ids: [4]
-    reason: "CONNECT method reaches WAF but has no matching route — Envoy returns 404"
-    output:
-      status: 404
-      log:
-        no_expect_ids: [920100]
-
-  - rule_id: 920100
     test_ids: [8]
     reason: "Valid request accepted by Envoy (method only disabled by default in Apache)"
     output:
@@ -85,6 +94,14 @@ test_overrides:
       status: 400
       log:
         no_expect_ids: [920181]
+
+  - rule_id: 920430
+    test_ids: [3, 5, 8, 9, 11]
+    reason: "Envoy's HTTP/1.1 codec rejects unsupported HTTP versions with 426 Upgrade Required before envoy-coraza"
+    output:
+      status: 426
+      log:
+        no_expect_ids: [920430]
 
   # ---------------------------------------------------------------------------
   # Connection Header Stripping - Envoy proxy behavior
@@ -119,14 +136,6 @@ test_overrides:
         no_expect_ids: [920280]
 
   - rule_id: 920290
-    test_ids: [1]
-    reason: "Empty Host in HTTP/1.1 — Envoy accepts the request (200), WAF detects but does not block"
-    output:
-      status: 200
-      log:
-        expect_ids: [920290]
-
-  - rule_id: 920290
     test_ids: [4]
     reason: "HTTP/1.0 with empty Host — Istio gateway requires HTTP/1.1+, returns 426 Upgrade Required"
     output:
@@ -134,49 +143,9 @@ test_overrides:
       log:
         no_expect_ids: [920290]
 
-  - rule_id: 920300
-    test_ids: [1]
-    reason: "Envoy adds default Accept header in HTTP/2"
-    output:
-      status: 200
-      log:
-        no_expect_ids: [920300]
-
-  - rule_id: 920310
-    test_ids: [1, 4]
-    reason: "Envoy normalizes empty Accept header"
-    output:
-      status: 200
-      log:
-        no_expect_ids: [920310]
-
-  - rule_id: 920311
-    test_ids: [1]
-    reason: "Envoy normalizes empty Content-Type header"
-    output:
-      status: 200
-      log:
-        no_expect_ids: [920311]
-
-  - rule_id: 920320
-    test_ids: [1]
-    reason: "Envoy adds default User-Agent header"
-    output:
-      status: 200
-      log:
-        no_expect_ids: [920320]
-
-  - rule_id: 920330
-    test_ids: [1]
-    reason: "Envoy normalizes missing Content-Type on POST"
-    output:
-      status: 200
-      log:
-        no_expect_ids: [920330]
-
   - rule_id: 920610
     test_ids: [2]
-    reason: "Envoy normalizes empty Content-Type on POST"
+    reason: "Envoy removes the raw URI fragment before envoy-coraza inspection"
     output:
       status: 200
       log:
@@ -204,12 +173,28 @@ test_overrides:
         no_expect_ids: [932207]
 
   - rule_id: 932237
-    test_ids: [4, 12]
-    reason: "Referer header sanitized by Envoy (invalid characters removed)"
+    test_ids: [4]
+    reason: "Envoy sanitizes the malicious Referer before envoy-coraza inspection"
     output:
       status: 200
       log:
         no_expect_ids: [932237]
+
+  - rule_id: 932237
+    test_ids: [10]
+    reason: "Envoy sanitizes the malicious Referer (env --version, the same header shape as 932237-4) before envoy-coraza inspection"
+    output:
+      status: 200
+      log:
+        no_expect_ids: [932237]
+
+  - rule_id: 932237
+    test_ids: [12]
+    reason: "The Ansible User-Agent reaches envoy-coraza and triggers CRS 932237"
+    output:
+      status: 200
+      log:
+        expect_ids: [932237]
 
   - rule_id: 932239
     test_ids: [6, 7, 19, 27, 29]

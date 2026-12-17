@@ -33,7 +33,7 @@ import (
 var ruleIDPattern = regexp.MustCompile(`\bid:['"]?(\d+)['"]?`)
 
 // unsupportedRules is the registry of all known unsupported rule IDs.
-// Coupled to CoreRuleSet v4.28.0 (source: LIMITATIONS.md, test/conformance/ftw.yml).
+// Coupled to CoreRuleSet v4.31.0 (source: LIMITATIONS.md, test/conformance/ftw.yml).
 var unsupportedRules = buildRegistry()
 
 // -----------------------------------------------------------------------------
@@ -149,60 +149,44 @@ func buildRegistry() map[int]UnsupportedRule {
 	// Incompatible Tier — rules that do not function in WASM mode
 	// -------------------------------------------------------------------------
 
-	// Multipart charset detection: Envoy body handling prevents detection.
-	r[922110] = UnsupportedRule{
-		ID:          922110,
-		Category:    "multipart charset detection",
-		Tier:        TierIncompatible,
-		Description: "multipart charset detection does not function in Envoy/Kubernetes",
-	}
-
-	// PL4 false positives: Envoy :path pseudo-header triggers PL4 violations.
+	// At PL4, Istio's x-envoy-peer-metadata-id (~) triggers this rule on every
+	// gateway request, and Envoy's :path (?) triggers it on query requests.
 	r[920274] = UnsupportedRule{
 		ID:          920274,
 		Category:    "PL4 false positives",
 		Tier:        TierIncompatible,
-		Description: "PL4 false positives from Envoy :path pseudo-header population",
+		Description: "PL4 false positives: Istio adds x-envoy-peer-metadata-id with '~' on every gateway request, and Envoy's :path includes '?' on query URIs; both bytes are outside @validateByteRange 32,34,38,42-59,61,65-90,95,97-122 in REQUEST_HEADERS",
 	}
 
-	// Coraza/WASM bugs
-	r[920171] = UnsupportedRule{
-		ID:          920171,
-		Category:    "GET/HEAD body detection",
-		Tier:        TierIncompatible,
-		Description: "GET/HEAD with body not detected (coraza-proxy-wasm bug)",
-	}
-	r[920430] = UnsupportedRule{
-		ID:          920430,
-		Category:    "protocol version detection",
-		Tier:        TierIncompatible,
-		Description: "invalid HTTP protocol version not detected (coraza-proxy-wasm bug)",
-	}
+	// CRS 4.31 conformance gaps in envoy-coraza.
 	r[934120] = UnsupportedRule{
 		ID:          934120,
 		Category:    "enclosed alphanumerics HTTP/2",
 		Tier:        TierIncompatible,
-		Description: "enclosed alphanumerics not detected in HTTP/2 (coraza-proxy-wasm bug)",
+		Description: "enclosed alphanumerics are not detected in some HTTP/2 requests by envoy-coraza",
 	}
 	r[932300] = UnsupportedRule{
 		ID:          932300,
 		Category:    "multiphase evaluation",
 		Tier:        TierIncompatible,
-		Description: "fails with multiphase evaluation enabled (Coraza bug)",
+		Description: "CRS 4.31 multiphase evaluation does not produce the expected result in envoy-coraza",
 	}
 	r[933120] = UnsupportedRule{
 		ID:          933120,
 		Category:    "multiphase evaluation",
 		Tier:        TierIncompatible,
-		Description: "fails with multiphase evaluation enabled (Coraza bug)",
+		Description: "CRS 4.31 multiphase evaluation does not produce the expected result in envoy-coraza",
 	}
-
-	// CRS 4.28 regressions (Coraza 3.7.0 + CRS 4.28.0)
-	r[941310] = UnsupportedRule{
-		ID:          941310,
-		Category:    "regex/XML attribute inspection",
+	// envoy-coraza always enables multiphase evaluation. This phase-4
+	// skipAfter rule inspects RESPONSE_HEADERS:Content-Encoding, so it is
+	// promoted into phase 3 and skips phase-3 response checks such as 950100;
+	// its skip role is moot because envoy-coraza refuses inspectable
+	// compressed responses fail-closed with 502 before phase-4 body rules run.
+	r[950020] = UnsupportedRule{
+		ID:          950020,
+		Category:    "multiphase response-rule phase handling",
 		Tier:        TierIncompatible,
-		Description: "raw non-ASCII bytes in body not matched by RE2-based regex engine, and XML attribute values (XML://@*) not inspected (Coraza bug, CRS 4.28 GHSA-6jp8 fix)",
+		Description: "phase-4 skipAfter runs in phase 3 and skips response rules under multiphase evaluation; compressed inspectable responses are already refused with 502",
 	}
 
 	// -------------------------------------------------------------------------
@@ -213,15 +197,11 @@ func buildRegistry() map[int]UnsupportedRule {
 		id   int
 		desc string
 	}{
-		{920270, "behavioral difference — blocked at different layer"},
 		{921140, "behavioral difference — blocked at different layer"},
-		{921250, "cookie $Version detection not matching"},
 		{922130, "match_regex behavior difference"},
 		{932200, "detected by earlier rule instead of expected rule"},
 		{941210, "HTML entity decoding — transformation chain issue"},
 		{944200, "Java deserialization pattern not detected"},
-		{959100, "retry_once mechanism not working in environment"},
-		{980170, "retry_once mechanism not working in environment"},
 	} {
 		r[entry.id] = UnsupportedRule{
 			ID:          entry.id,
@@ -235,14 +215,14 @@ func buildRegistry() map[int]UnsupportedRule {
 	// Redundant Tier — rules that work but Envoy handles some cases first
 	// -------------------------------------------------------------------------
 
-	// HTTP method/request handling: Envoy rejects invalid methods with 400.
-	for _, id := range []int{911100, 920100, 949110} {
-		r[id] = UnsupportedRule{
-			ID:          id,
-			Category:    "HTTP method handling",
-			Tier:        TierRedundant,
-			Description: "some request patterns handled by Envoy before reaching WAF",
-		}
+	// Envoy rejects malformed methods before the WAF in 920100-10/-14;
+	// envoy-coraza refuses authority-form CONNECT (920100-4) fail-closed
+	// with 503 because the request carries no :path to inspect.
+	r[920100] = UnsupportedRule{
+		ID:          920100,
+		Category:    "HTTP method handling",
+		Tier:        TierRedundant,
+		Description: "some request patterns handled by Envoy before reaching WAF",
 	}
 
 	// Protocol enforcement
@@ -254,9 +234,24 @@ func buildRegistry() map[int]UnsupportedRule {
 			Description: "protocol enforcement handled by Envoy proxy layer",
 		}
 	}
+	r[920171] = UnsupportedRule{
+		ID:          920171,
+		Category:    "GET/HEAD body detection",
+		Tier:        TierRedundant,
+		Description: "Envoy's HTTP/1.1 codec decodes chunked framing and strips hop-by-hop Transfer-Encoding before envoy-coraza; the decoded body remains inspected (920640/920273 fire), same proxy-stripping class as 920210",
+	}
+	// The FTW cases that expect 920430 to fire do not show it firing behind
+	// Envoy's codec; the codec rejects or normalizes the anomalous versions.
+	r[920430] = UnsupportedRule{
+		ID:          920430,
+		Category:    "protocol enforcement",
+		Tier:        TierRedundant,
+		Description: "Envoy's codec rejects or normalizes anomalous HTTP protocol versions before the WAF sees them",
+	}
 
-	// HTTP/2 normalization: Envoy normalizes missing/empty headers.
-	for _, id := range []int{920280, 920290, 920300, 920310, 920311, 920320, 920330, 920610} {
+	// 920290-1 logs 920280 instead of 920290; 920280 also has cases where
+	// Envoy rejects the request before the WAF sees it.
+	for _, id := range []int{920280, 920290} {
 		r[id] = UnsupportedRule{
 			ID:          id,
 			Category:    "HTTP/2 normalization",
@@ -264,9 +259,16 @@ func buildRegistry() map[int]UnsupportedRule {
 			Description: "header normalization handled by Envoy in HTTP/2",
 		}
 	}
+	r[920610] = UnsupportedRule{
+		ID:          920610,
+		Category:    "URI normalization",
+		Tier:        TierRedundant,
+		Description: "Envoy removes raw URI fragments before CRS 920610 can inspect them",
+	}
 
-	// Header sanitization: Envoy sanitizes malicious payloads in headers.
-	for _, id := range []int{932161, 932207, 932237, 932239, 932390, 941101, 941110, 941120, 942280} {
+	// Envoy sanitizes malicious Referer payloads (and rejects HTTP/1.0 in
+	// 932207) before the WAF sees them.
+	for _, id := range []int{932161, 932207, 932239, 932390, 941101, 941110, 941120, 942280} {
 		r[id] = UnsupportedRule{
 			ID:          id,
 			Category:    "header sanitization",

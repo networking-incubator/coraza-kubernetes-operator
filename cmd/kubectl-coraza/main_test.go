@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,7 +30,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets"
 )
+
+// The registry changes with every CRS re-baseline; derive the representative
+// ID from it so these tests do not need an edit when an ID moves.
+var unsupportedID = strconv.Itoa(rulesets.IncompatibleRuleIDs()[0])
 
 // -----------------------------------------------------------------------------
 // genCRS Tests
@@ -38,7 +45,7 @@ import (
 func TestGenCRS_minimalFixture(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -51,7 +58,7 @@ func TestGenCRS_minimalFixture(t *testing.T) {
 func TestGenCRS_ignoreRules(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-rules", "100"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-rules", "100"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -62,7 +69,7 @@ func TestGenCRS_ignoreRules(t *testing.T) {
 func TestGenCRS_ignoreRulesMultiple(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-rules", " 200 , 100 , "})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-rules", " 200 , 100 , "})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -73,7 +80,7 @@ func TestGenCRS_ignoreRulesMultiple(t *testing.T) {
 func TestGenCRS_ignoreRulesEmpty(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, _, stderr := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-rules", " , , "})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-rules", " , , "})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -84,7 +91,7 @@ func TestGenCRS_ignoreRulesEmpty(t *testing.T) {
 func TestGenCRS_ignoreRulesWritesToCmdStderr(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, _, stderr := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-rules", "100"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-rules", "100"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -98,7 +105,7 @@ func TestGenCRS_ignoreRulesWritesToCmdStderr(t *testing.T) {
 func TestGenCRS_dryRun(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--dry-run", "client"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--dry-run", "client"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -110,7 +117,7 @@ func TestGenCRS_dryRun(t *testing.T) {
 func TestGenCRS_dryRunCaseInsensitive(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--dry-run", " CLIENT "})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--dry-run", " CLIENT "})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -122,7 +129,7 @@ func TestGenCRS_dryRunCaseInsensitive(t *testing.T) {
 func TestGenCRS_namespace(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "-n", "waf-system"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "-n", "waf-system"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -132,7 +139,7 @@ func TestGenCRS_namespace(t *testing.T) {
 func TestGenCRS_customRulesetName(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ruleset-name", "my-ruleset"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ruleset-name", "my-ruleset"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -144,7 +151,7 @@ func TestGenCRS_customRulesetName(t *testing.T) {
 
 func TestGenCRS_invalidRulesDir(t *testing.T) {
 	cmd, _, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", "/nonexistent/path", "--version", "4.28.0"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", "/nonexistent/path", "--version", "4.31.0"})
 
 	err := cmd.Execute()
 	require.Error(t, err)
@@ -162,7 +169,7 @@ func TestGenCRS_invalidVersion(t *testing.T) {
 func TestGenCRS_invalidRulesetName(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, _, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ruleset-name", "INVALID NAME!"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ruleset-name", "INVALID NAME!"})
 
 	err := cmd.Execute()
 	require.Error(t, err)
@@ -188,14 +195,14 @@ func TestGenCRS_excludesUnsupportedByDefault(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0"})
 
 	require.NoError(t, cmd.Execute())
-	assert.NotContains(t, stdout.String(), "id:922110,")
+	assert.NotContains(t, stdout.String(), "id:"+unsupportedID+",")
 	assert.Contains(t, stdout.String(), "id:42,")
 }
 
@@ -203,14 +210,14 @@ func TestGenCRS_ignoreUnsupportedRulesNone(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=none"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-unsupported-rules=none"})
 
 	require.NoError(t, cmd.Execute())
-	assert.Contains(t, stdout.String(), "id:922110,")
+	assert.Contains(t, stdout.String(), "id:"+unsupportedID+",")
 	assert.Contains(t, stdout.String(), "id:42,")
 }
 
@@ -218,14 +225,14 @@ func TestGenCRS_ignoreUnsupportedRulesExplicitWASM(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"+
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"+
 			"SecRule ARGS \"@rx b\" \"id:42,phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=wasm"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-unsupported-rules=wasm"})
 
 	require.NoError(t, cmd.Execute())
-	assert.NotContains(t, stdout.String(), "id:922110,")
+	assert.NotContains(t, stdout.String(), "id:"+unsupportedID+",")
 	assert.Contains(t, stdout.String(), "id:42,")
 }
 
@@ -233,26 +240,26 @@ func TestGenCRS_unknownIgnoreUnsupportedProfileKeepsRegistryRule(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"), 0o644))
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=ext_proc"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-unsupported-rules=ext_proc"})
 
 	require.NoError(t, cmd.Execute())
-	assert.Contains(t, stdout.String(), "id:922110,", "unknown profile should not apply WASM registry until implemented")
+	assert.Contains(t, stdout.String(), "id:"+unsupportedID+",", "unknown profile should not apply WASM registry until implemented")
 }
 
 func TestGenCRS_ignoreUnsupportedRulesWASMAllowsMixedCase(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "unsup.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(
-		"SecRule ARGS \"@rx a\" \"id:922110,phase:2,pass,nolog\"\n"), 0o644))
+		"SecRule ARGS \"@rx a\" \"id:"+unsupportedID+",phase:2,pass,nolog\"\n"), 0o644))
 
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.28.0", "--ignore-unsupported-rules=WaSm"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "4.31.0", "--ignore-unsupported-rules=WaSm"})
 
 	require.NoError(t, cmd.Execute())
-	assert.NotContains(t, stdout.String(), "id:922110,")
+	assert.NotContains(t, stdout.String(), "id:"+unsupportedID+",")
 }
 
 func TestGenCRS_skipValidationRuleSourceFlag(t *testing.T) {
@@ -265,7 +272,7 @@ func TestGenCRS_skipValidationRuleSourceFlag(t *testing.T) {
 	cmd.SetArgs([]string{
 		"generate", "coreruleset",
 		"--rules-dir", dir,
-		"--version", "4.28.0",
+		"--version", "4.31.0",
 		"--skip-validation-rulesource=patch",
 	})
 
@@ -284,7 +291,7 @@ func TestGenCRS_missingRequiredFlags(t *testing.T) {
 func TestGenCRS_versionWithPrefix(t *testing.T) {
 	dir := testdataDir(t, "minimal")
 	cmd, stdout, _ := newTestCommand(t)
-	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "v4.28.0"})
+	cmd.SetArgs([]string{"generate", "coreruleset", "--rules-dir", dir, "--version", "v4.31.0"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
@@ -297,7 +304,7 @@ func TestGenCRS_generatedManifestsParseAsYAML(t *testing.T) {
 		fixture string
 		version string
 	}{
-		{"minimal", "minimal", "4.28.0"},
+		{"minimal", "minimal", "4.31.0"},
 		{"withRuleData", "withdata", "4.0.0"},
 	}
 	for _, tc := range cases {

@@ -133,7 +133,7 @@ This will:
 
 **Environment Variables:**
 
-- `CORERULESET_VERSION` - CoreRuleSet version to test (default: `v4.24.1`)
+- `CORERULESET_VERSION` - CoreRuleSet version to test (default: `v4.31.0`)
 - `CONFORMANCE_EXTRA_FLAGS` - Additional flags passed to the test (e.g., `OUTPUT_FORMAT=github`)
 - `INCLUDE_TESTS` - Regex pattern to filter which tests to run (e.g., `"920100.*"` to run only rule 920100 tests)
 - `IGNORE_TEST_MANIFEST_ERRORS` - Boolean to ignore FTW test parsing errors (default: `false`)
@@ -236,7 +236,7 @@ make coraza.coreruleset.download
 This downloads and extracts the CoreRuleSet to `tmp/coreruleset/`.
 
 Environment variables:
-- `CORERULESET_VERSION` - Version to download (default: `v4.24.1`)
+- `CORERULESET_VERSION` - Version to download (default: `v4.31.0`)
 
 ## Generating RuleSource Manifests
 
@@ -266,7 +266,7 @@ Install the plugin for ad hoc use: build `bin/kubectl-coraza` (`make build`) and
 
 - `--rules-dir` - Rules directory (required)
 - `--version` - CoreRuleSet version (required); accepts `4.24.1` and `v4.24.1`
-- `--ignore-rules` - Comma-separated rule IDs to exclude (e.g. `949110,949111,980130`)
+- `--ignore-rules` - Comma-separated rule IDs to exclude (e.g. `942100,980130`)
 - `--ignore-pmFromFile` - Strip rules containing `@pmFromFile` (not supported by Coraza WASM paths)
 - `--ignore-unsupported-rules` - Profile to drop WASM-unsupported rule IDs (`wasm` default; `none` for full CRS)
 - `--skip-validation-rulesource` - Comma-separated RuleSource names to annotate with `rule-validation: "false"`
@@ -281,7 +281,7 @@ The version is normalized (leading `v` stripped) and validated before use.
 
 ```bash
 # Generate rules excluding specific rule IDs
-make CORERULESET_EXTRA_FLAGS="--ignore-rules 949110,980130" coraza.generaterules
+make CORERULESET_EXTRA_FLAGS="--ignore-rules 942100,980130" coraza.generaterules
 
 # Generate rules ignoring @pmFromFile directives
 make CORERULESET_EXTRA_FLAGS="--ignore-pmFromFile" coraza.generaterules
@@ -571,7 +571,7 @@ make helm.sync
 | `KIND_CLUSTER_NAME` | KIND cluster name for tests | `coraza-kubernetes-operator-integration` |
 | `ISTIO_VERSION` | Istio version for deployment | `1.30.3` |
 | `METALLB_VERSION` | MetalLB version for KIND | `0.16.1` |
-| `CORERULESET_VERSION` | CoreRuleSet version | `v4.28.0` |
+| `CORERULESET_VERSION` | CoreRuleSet version | `v4.31.0` |
 | `CORAZA_WASM_IMAGE` | WASM plugin image for tests | (See `test/framework/resources.go`) |
 | `NAMESPACE` | Target namespace for deployments | `default` |
 
