@@ -277,7 +277,7 @@ wasm.verify: ## Verify the bundle digest; use WASM_VERIFY_RELEASE=1 for release 
 # the pinned Binaryen release; Envoy 1.40+ ignores the stubs.
 CORAZA_RS_REPO ?= https://github.com/networking-incubator/coraza-rs
 # Coraza-rs commit used by source builds and the release tag parity check.
-CORAZA_RS_VERSION ?= 4952d5b11a53412938447cd25d7c9c75d25ad3d4
+CORAZA_RS_VERSION ?= 37b18f18d2779d8ccd01848114b324498a88529c
 CORAZA_RS_DIR ?= $(CURDIR)/.cache/coraza-rs
 # Raw module produced by wasm.plugin (ignored by git, outside the source repo).
 WASM_MODULE_OUT ?= $(CURDIR)/.cache/wasm/envoy_coraza.wasm
@@ -323,14 +323,14 @@ wasm.crs: ## Build and bundle a CRS-enabled module from source (demo only; the r
 # and demo download these instead of compiling Rust; source-build targets remain
 # available for CI and development. Digests are pinned so a re-uploaded asset
 # fails instead of shipping bytes the release did not publish.
-WASM_RELEASE_VERSION ?= v0.0.4-rc.1
+WASM_RELEASE_VERSION ?= v0.0.4-rc.2
 # Developer override for testing an artifact built from another commit;
 # release verification still requires CORAZA_RS_VERSION.
 WASM_RELEASE_GIT_SHA ?= $(CORAZA_RS_VERSION)
 WASM_RELEASE_BASE ?= https://github.com/networking-incubator/coraza-rs/releases/download/$(WASM_RELEASE_VERSION)
 WASM_RELEASE_DIR ?= $(CURDIR)/.cache/coraza-rs-release/$(WASM_RELEASE_VERSION)
 WASM_RELEASE_ASSET ?= $(if $(filter 1,$(WASM_CRS)),coraza-rs-crs.wasm,coraza-rs.wasm)
-WASM_RELEASE_SHA256 ?= $(if $(filter 1,$(WASM_CRS)),38293fbf6a832eb40718d2a4384b339cc46decec46cb98a1694528bc2b600bde,51a22de9aee0294d54d420bdaf58d0d0acf59a9ce3534ac9cdae9b064cf1b086)
+WASM_RELEASE_SHA256 ?= $(if $(filter 1,$(WASM_CRS)),47eacea4bffb08629aab99e75c04d2fdde7bd8056a2e11524f4d3f96d73b840e,74feb0ba060f5419aa63d8cbbd63d2a1d23f908a9a62e0e611246cf12a4168a2)
 WASM_RELEASE_CRS_VERSION ?= v4.31.0
 
 .PHONY: wasm.release

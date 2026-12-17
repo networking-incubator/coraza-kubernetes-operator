@@ -11,7 +11,8 @@ environment, not a claim about every Coraza deployment mode.
 
 ## Conformance baseline
 
-The full matrix uses `envoy-coraza` from `coraza-rs` commit `4952d5b`,
+The full matrix uses `envoy-coraza` from `coraza-rs` commit
+`37b18f18d2779d8ccd01848114b324498a88529c`,
 CoreRuleSet `v4.31.0`, Istio `1.31.1` / Envoy `1.39`, and
 `tx.blocking_paranoia_level=4`, which `--include-test-rule` sets in the
 conformance ruleset (default generation stays at Paranoia Level 1).
@@ -102,11 +103,11 @@ phase=request-metadata status=503`) before any CRS rule evaluates; see
 [#704](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)
 (closed as by design).
 Rule `920100` remains in default output.
-`920290-1` expects `400` but Envoy returns `200`, and the WAF logs `920280`
-rather than `920290`; its override asserts the `920280` match and the absence of
-`920290`, tracked in
-[#705](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705).
-Both rules remain in default output.
+`920290-1` expects Apache to reject the empty `Host:` with `400`, but Envoy
+returns `200` in `DetectionOnly`. The pinned `envoy-coraza` synthesizes `Host`
+from Envoy's empty `:authority`, so CRS `920290` matches rather than `920280`.
+Its platform override asserts `expect_ids: [920290]` and
+`no_expect_ids: [920280]`. Both rules remain in default output.
 
 `920610-2` expects `400` for a raw URI fragment, but Envoy removes the fragment
 before WAF inspection and returns `200` without a `920610` match. This case
@@ -246,7 +247,7 @@ before WAF inspection. By default, the decompressor skips responses with
 `Cache-Control: no-transform`; those can still reach the WAF compressed and
 receive `502`. Alternatively, disable backend compression or response
 inspection for the affected types. The behavior is documented in
-`envoy-coraza`'s README at the pinned commit (`4952d5b`) and applies with or
+`envoy-coraza`'s README at the pinned commit (`37b18f1`) and applies with or
 without `950020`.
 
 ### PL4 false positives (920274)

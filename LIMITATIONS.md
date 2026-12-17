@@ -73,7 +73,7 @@ RuleSet built from it is accepted without
 The full matrix uses:
 
 - `envoy-coraza` from `networking-incubator/coraza-rs` commit
-  `4952d5b11a53412938447cd25d7c9c75d25ad3d4`
+  `37b18f18d2779d8ccd01848114b324498a88529c`
 - OWASP CoreRuleSet `v4.31.0`
 - Istio `1.31.1` / Envoy `1.39`
 - `tx.blocking_paranoia_level=4` in the conformance ruleset, which
@@ -127,11 +127,11 @@ Other request cases have distinct observed Envoy behavior:
   [#704](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)
   (closed as by design).
   Rule `920100` remains in default output.
-- `920290-1` expects `400` upstream, but Envoy returns `200`; the WAF logs
-  `920280`, not `920290`. Its override asserts both the observed `920280` match
-  and the absence of `920290`, so a no-match response cannot pass. Both rules
-  remain in default output. Tracked in
-  [#705](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705).
+- `920290-1` expects Apache to reject the empty `Host:` with `400`, but Envoy
+  returns `200` in `DetectionOnly`. The pinned `envoy-coraza` synthesizes `Host`
+  from Envoy's empty `:authority`, so CRS `920290` matches. Its override asserts
+  `expect_ids: [920290]` and `no_expect_ids: [920280]`, so a missing or wrong
+  match cannot pass. Both rules remain in default output.
 - `920610-2` expects `400` for a raw URI fragment, but Envoy removes the
   fragment before WAF inspection and returns `200` without a `920610` match.
   Rule `920610` remains in default output.
@@ -291,7 +291,7 @@ inspection for those types (`SecResponseBodyAccess Off`, or remove the type
 from `SecResponseBodyMimeType`).
 
 This behavior is documented in `envoy-coraza`'s README at the pinned commit
-(`4952d5b`, "a response of an inspected type with a `Content-Encoding` other
+(`37b18f1`, "a response of an inspected type with a `Content-Encoding` other
 than `identity` ... with 502") and implemented in
 `envoy-coraza/src/stream.rs` (`inspect_response_headers`). It is a filter
 limitation, not a CRS rule; it applies with or without `950020`.

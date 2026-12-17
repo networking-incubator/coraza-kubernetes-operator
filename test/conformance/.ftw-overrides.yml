@@ -1,11 +1,10 @@
 # Platform overrides for CRS tests running against Coraza in Envoy/Istio WASM.
 #
 # This file pins observed Envoy/Istio protocol handling, envoy-coraza
-# behavior (#704, closed as by design) and divergences (#705), and
-# observed-match cases (920290-1 -> expect_ids [920280], 932237-12 ->
-# [932237], and the ARGS_GET/ARGS_POST log-name and multipart parse-error
-# cases below), so a change in Envoy's or envoy-coraza's handling fails the
-# suite.
+# behavior (#704, by design), and observed-match cases (920290-1 ->
+# expect_ids [920290], 932237-12 -> [932237], and the ARGS_GET/ARGS_POST
+# log-name and multipart parse-error cases below), so a change in Envoy's or
+# envoy-coraza's handling fails the suite.
 #
 # See also: https://github.com/corazawaf/coraza/blob/main/testing/coreruleset/.ftw-overrides.yml
 ---
@@ -18,7 +17,7 @@ meta:
     - environment: "kubernetes"
 test_overrides:
   # ---------------------------------------------------------------------------
-  # envoy-coraza behavior (#704, by design) and divergence (#705)
+  # envoy-coraza behavior (#704, by design)
   # ---------------------------------------------------------------------------
   - rule_id: 920100
     test_ids: [4]
@@ -27,15 +26,6 @@ test_overrides:
       status: 503
       log:
         no_expect_ids: [920100]
-
-  - rule_id: 920290
-    test_ids: [1]
-    reason: "Envoy accepts the empty-Host request and envoy-coraza logs 920280 instead of 920290 (see https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705)"
-    output:
-      status: 200
-      log:
-        expect_ids: [920280]
-        no_expect_ids: [920290]
 
   # ---------------------------------------------------------------------------
   # Observed CRS matches logged with a different target name or parse error.
@@ -98,6 +88,14 @@ test_overrides:
   # ---------------------------------------------------------------------------
   # Observed Envoy/Istio protocol handling
   # ---------------------------------------------------------------------------
+  - rule_id: 920290
+    test_ids: [1]
+    reason: "Upstream expects Apache to reject the empty Host with 400; Envoy returns 200 in DetectionOnly and envoy-coraza matches 920290"
+    output:
+      status: 200
+      log:
+        expect_ids: [920290]
+        no_expect_ids: [920280]
 
   # ---------------------------------------------------------------------------
   # Invalid HTTP Methods/Requests - Rejected by Envoy with 400
