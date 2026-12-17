@@ -266,7 +266,7 @@ Install the plugin for ad hoc use: build `bin/kubectl-coraza` (`make build`) and
 
 - `--rules-dir` - Rules directory (required)
 - `--version` - CoreRuleSet version (required); accepts `4.24.1` and `v4.24.1`
-- `--ignore-rules` - Comma-separated rule IDs to exclude (e.g. `949110,949111,980130`)
+- `--ignore-rules` - Comma-separated rule IDs to exclude (e.g. `942100,980130`)
 - `--ignore-pmFromFile` - Strip rules containing `@pmFromFile` (not supported by Coraza WASM paths)
 - `--ignore-unsupported-rules` - Profile to drop WASM-unsupported rule IDs (`wasm` default; `none` for full CRS)
 - `--skip-validation-rulesource` - Comma-separated RuleSource names to annotate with `rule-validation: "false"`
@@ -281,7 +281,7 @@ The version is normalized (leading `v` stripped) and validated before use.
 
 ```bash
 # Generate rules excluding specific rule IDs
-make CORERULESET_EXTRA_FLAGS="--ignore-rules 949110,980130" coraza.generaterules
+make CORERULESET_EXTRA_FLAGS="--ignore-rules 942100,980130" coraza.generaterules
 
 # Generate rules ignoring @pmFromFile directives
 make CORERULESET_EXTRA_FLAGS="--ignore-pmFromFile" coraza.generaterules

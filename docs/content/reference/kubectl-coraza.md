@@ -81,7 +81,7 @@ kubectl coraza generate coreruleset \
   --rules-dir /path/to/coreruleset/rules \
   --version 4.31.0 \
   --namespace production \
-  --ignore-rules 949110,980130
+  --ignore-rules 942100,980130
 ```
 
 Generate rules without `@pmFromFile` directives:

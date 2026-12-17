@@ -136,6 +136,13 @@ This typically produces:
 - At most one **RuleData** (`spec.files` maps each data filename to content) if the directory contains `*.data` files. Its name is controlled by `--data-source-name` (default `coreruleset-data`).
 - A **RuleSet** with `spec.sources` (and `spec.data` when RuleData is emitted) wired to those names in order.
 
+{{% alert title="Default policies enforce the CRS method allowlist" color="warning" %}}
+Default generated output enforces the CRS method allowlist: `PUT`, `PATCH`, and
+`DELETE` requests are denied with `403`. REST APIs can extend
+`tx.allowed_methods`; see the
+[method-allowlist recipe]({{< relref "../explanation/known-limitations#crs-431-policy-configuration" >}}).
+{{% /alert %}}
+
 ## Apply the Generated Rules
 
 ```bash
@@ -150,7 +157,7 @@ To exclude specific rule IDs from the generated output:
 kubectl coraza generate coreruleset \
   --rules-dir "coreruleset-${CRS_VERSION}/rules" \
   --version "${CRS_VERSION}" \
-  --ignore-rules 949110,980130 \
+  --ignore-rules 942100,980130 \
   > coreruleset-manifests.yaml
 ```
 
