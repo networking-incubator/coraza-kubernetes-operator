@@ -149,22 +149,16 @@ func buildRegistry() map[int]UnsupportedRule {
 	// Incompatible Tier — rules that do not function in WASM mode
 	// -------------------------------------------------------------------------
 
-	// Keep registered: 920274-1 passes, but the four PL4 false-positive cases
-	// still trigger this rule against Envoy's :path value.
+	// At PL4, Istio's x-envoy-peer-metadata-id (~) triggers this rule on every
+	// gateway request, and Envoy's :path (?) triggers it on query requests.
 	r[920274] = UnsupportedRule{
 		ID:          920274,
 		Category:    "PL4 false positives",
 		Tier:        TierIncompatible,
-		Description: "PL4 false positives from Envoy :path normalization",
+		Description: "PL4 false positives: Istio adds x-envoy-peer-metadata-id with '~' on every gateway request, and Envoy's :path includes '?' on query URIs; both bytes are outside @validateByteRange 32,34,38,42-59,61,65-90,95,97-122 in REQUEST_HEADERS",
 	}
 
 	// CRS 4.31 conformance gaps in envoy-coraza.
-	r[920171] = UnsupportedRule{
-		ID:          920171,
-		Category:    "GET/HEAD body detection",
-		Tier:        TierIncompatible,
-		Description: "GET/HEAD request bodies are not detected by envoy-coraza",
-	}
 	r[934120] = UnsupportedRule{
 		ID:          934120,
 		Category:    "enclosed alphanumerics HTTP/2",
@@ -195,19 +189,6 @@ func buildRegistry() map[int]UnsupportedRule {
 		Description: "phase-4 skipAfter runs in phase 3 and skips response rules under multiphase evaluation; compressed inspectable responses are already refused with 502",
 	}
 
-	// 949110 is the phase-2 inbound blocking rule. Its -1 and -5 cases pass and
-	// -4 stops at Envoy's method rejection, but -2 and -3 are benign requests
-	// that it blocks only because a PL4 false positive (920274, Envoy's :path
-	// value) raises the score, the same class as 920274. Stripping it leaves
-	// phase-2 request-body anomalies detected but never blocked: only the
-	// phase-1 early-blocking rule 949111 remains active.
-	r[949110] = UnsupportedRule{
-		ID:          949110,
-		Category:    "request-body anomaly blocking",
-		Tier:        TierIncompatible,
-		Description: "PL4 false positives trip phase-2 blocking (same class as 920274); stripped by default, so request-body anomalies are detected but not blocked",
-	}
-
 	// -------------------------------------------------------------------------
 	// Under Investigation - incompatible rules with unclear cause
 	// -------------------------------------------------------------------------
@@ -221,10 +202,6 @@ func buildRegistry() map[int]UnsupportedRule {
 		{932200, "detected by earlier rule instead of expected rule"},
 		{941210, "HTML entity decoding — transformation chain issue"},
 		{944200, "Java deserialization pattern not detected"},
-		// 980170-1/-2 pass, but 980170-3 still fails and logs the rule twice.
-		// It is a phase-5 reporting SecAction (anomaly-score message), not a
-		// blocking rule, so stripping it removes only that log line.
-		{980170, "retry_once fails; rule 980170 is logged on both attempts"},
 	} {
 		r[entry.id] = UnsupportedRule{
 			ID:          entry.id,
@@ -257,11 +234,14 @@ func buildRegistry() map[int]UnsupportedRule {
 			Description: "protocol enforcement handled by Envoy proxy layer",
 		}
 	}
-	// Of the 920430 FTW cases, only -5, -8 and -11 expect the rule to fire and
-	// all three are ignored or overridden to no-match; -6, -7 and -10 expect
-	// the 400 Envoy itself returns, -1, -2 and -4 assert only that the rule
-	// does not fire, and -12 asserts the same for HTTP/1.0. No case shows the
-	// rule firing behind Envoy's codec.
+	r[920171] = UnsupportedRule{
+		ID:          920171,
+		Category:    "GET/HEAD body detection",
+		Tier:        TierRedundant,
+		Description: "Envoy's HTTP/1.1 codec decodes chunked framing and strips hop-by-hop Transfer-Encoding before envoy-coraza; the decoded body remains inspected (920640/920273 fire), same proxy-stripping class as 920210",
+	}
+	// The FTW cases that expect 920430 to fire do not show it firing behind
+	// Envoy's codec; the codec rejects or normalizes the anomalous versions.
 	r[920430] = UnsupportedRule{
 		ID:          920430,
 		Category:    "protocol enforcement",
