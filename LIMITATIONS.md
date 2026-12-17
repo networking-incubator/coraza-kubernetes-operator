@@ -14,28 +14,21 @@ and update its RuleSource to submit a new revision.
 The annotation `waf.k8s.coraza.io/skip-unsupported-rules-check: "true"` skips
 the rejection check, but the issue is still logged and reported.
 
-The registry is per rule ID, while the FTW matrix is per test ID. The two tiers
-describe different kinds of divergence:
+The registry is per rule ID, while the FTW matrix is per test ID. It contains
+only two rules with verified runtime misbehavior:
 
-| Tier | Meaning |
-|---|---|
-| **Incompatible** | A rule has a verified detection gap or false-positive behavior in this WASM deployment. It can fail silently, miss an attack, or block benign traffic. |
-| **Redundant** | Envoy rejects, normalizes, or sanitizes some inputs before the WAF sees them, so the proxy and CRS can report different results even when protection is provided. |
+- `920274` can produce PL4 false positives on gateway-injected request-header
+  bytes.
+- `950020` is promoted from phase 4 to phase 3 by multiphase evaluation and
+  skips phase-3 response checks such as `950100`.
 
-Both tiers are rejected by default (26 rules total: 10 incompatible and 16
-redundant). The exact IDs and descriptions are in
+These are the only IDs rejected by the RuleSet controller and excluded by
+default `kubectl-coraza` generation (`--ignore-unsupported-rules=wasm`). Other
+observed CRS/Envoy differences below are pinned or kept ignored in FTW, but do
+not make those rules unsupported. The exact registry is in
 [`internal/rulesets/unsupported.go`](internal/rulesets/unsupported.go).
-
-The CRS 4.31 rebaseline removes 12 IDs from the previous registry
-(`911100`, `920270`, `920300`, `920310`, `920311`, `920320`, `920330`,
-`921250`, `922110`, `932237`, `941310`, and `959100`) and adds `950020`.
-`920430` is redundant because Envoy's codec rejects or normalizes anomalous
-protocol versions before the WAF sees them. The final registry removes `949110`
-and `980170` and classifies `920171` as redundant: Envoy decodes
-chunked framing and strips hop-by-hop `Transfer-Encoding`, while the decoded
-body remains inspected. Default `kubectl-coraza` generation
-(`--ignore-unsupported-rules=wasm`) emits `911100`, `949110`, `949111`,
-`959100`, and `980170`; it strips every ID in the final 26-rule registry.
+Default generation still emits `911100`, `949110`, `949111`, `959100`, and
+`980170`.
 Automated FTW conformance runs the full CRS (`--ignore-unsupported-rules=none` with
 `waf.k8s.coraza.io/skip-unsupported-rules-check: "true"`), so default-profile
 (`--ignore-unsupported-rules=wasm`) blocking has no automated conformance
@@ -87,24 +80,22 @@ The full matrix uses:
   `--include-test-rule` sets (default generation stays at the CRS default,
   Paranoia Level 1)
 
-The corpus has 5,290 FTW cases: **5,254 passed, 0 failed, 36 ignored, and
-0 skipped** (99.32% pass over the full corpus; every non-ignored case passed).
+The corpus has 5,290 FTW cases: **5,272 passed, 0 failed, 18 ignored, and
+0 skipped** (99.66% pass over the full corpus; every non-ignored case passed).
 Ignore patterns in `test/conformance/ftw.yml` are anchored so each one matches
 only its named test. Platform overrides in
-`test/conformance/.ftw-overrides.yml` assert observed Envoy responses instead
-of suppressing those cases.
+`test/conformance/.ftw-overrides.yml` assert observed Envoy responses or WAF log
+output instead of suppressing those cases.
 
 ### Ignored cases
 
 | Category | Count | Test IDs |
 |---|---:|---|
 | PL4 false positives and cascades | 7 | `920274-2/-3/-5/-6`, `949110-2/-3`, `980170-3` |
-| Envoy chunked-framing normalization | 2 | `920171-2/-3` |
-| Other CRS/engine conformance differences | 10 | `934120-23/-24/-25/-26/-39`, `932300-10`, `933120-2`, `920540-4/-5`, `931130-24` |
-| Under investigation | 7 | `921140-1`, `922130-1/-2/-7`, `932200-13`, `941210-6`, `944200-1` |
+| Empty-body JSON exclusion not applied | 1 | `920540-5` |
 | CRS test-plugin fixtures not shipped by the operator | 9 | `901600-1/-2`, `901610-1/-2`, `901620-1`, `901630-2`, `901640-1`, `901650-1`, `901660-1` |
 | Multiphase response-rule phase handling | 1 | `950020-2` |
-| **Total ignored** | **36** | |
+| **Total ignored** | **18** | |
 
 `901630-2` is counted once under plugin-fixture cases. Its HTTP/1.2 request is
 also rejected by Envoy before the WAF.
@@ -119,61 +110,60 @@ cases are platform overrides that assert the Envoy response and the absence of
 a CRS match. This is protocol-layer enforcement and defense in depth, not a
 method-allowlist bypass.
 
-Rule `920430` is registered as redundant and stripped from default output. None
-of its 12 FTW cases shows the rule firing behind Envoy's codec: `-3`, `-5`,
-`-8`, `-9`, and `-11` have platform overrides asserting `426 Upgrade Required`
+Rule `920430` remains in default output. None of its 12 FTW cases shows the rule
+firing behind Envoy's codec: `-3`, `-5`, `-8`, `-9`, and `-11` have platform
+overrides asserting `426 Upgrade Required`
 and no `920430` match; go-ftw also accepts the `-5` override despite the
 fixture's `expect_error`. Cases `-1`, `-2`, `-4`, and `-12` assert only that the
 rule does not match, while `-6`, `-7`, and `-10` assert Envoy's `400` response.
-Declaring the rule redundant reflects that Envoy's codec rejects or normalizes
-every anomalous protocol version before the WAF sees it.
+These outcomes are pinned because Envoy's codec rejects or normalizes the
+anomalous protocol versions before the WAF sees them.
 
-Three protocol cases in redundant-tier rules have distinct observed behavior:
+Other request cases have distinct observed Envoy behavior:
 
 - `920100-4` sends an authority-form `CONNECT` request without `:path`;
   `envoy-coraza` refuses it fail-closed (`outcome=incomplete
-  phase=request-metadata status=503`) before any CRS rule evaluates. Tracked in
-  [#704](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704).
+  phase=request-metadata status=503`) before any CRS rule evaluates; see
+  [#704](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/704)
+  (closed as by design).
+  Rule `920100` remains in default output.
 - `920290-1` expects `400` upstream, but Envoy returns `200`; the WAF logs
   `920280`, not `920290`. Its override asserts both the observed `920280` match
   and the absence of `920290`, so a no-match response cannot pass. Both rules
-  are stripped from default output, so empty and missing `Host` are undetected
-  by default. Tracked in
+  remain in default output. Tracked in
   [#705](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/705).
 - `920610-2` expects `400` for a raw URI fragment, but Envoy removes the
   fragment before WAF inspection and returns `200` without a `920610` match.
-  This case still demonstrates a per-rule divergence.
+  Rule `920610` remains in default output.
 
 The six upstream cases `920300-1`, `920310-1/-4`, `920311-1`, `920320-1`, and
 `920330-1` pass with their CRS expectations and no longer need platform
 overrides or runtime registry entries.
 
-## Detection gaps and impact
+## Runtime behavior and impact
 
 ### GET/HEAD request bodies (920171)
 
 Envoy's HTTP/1.1 codec decodes chunked framing and strips the hop-by-hop
 `Transfer-Encoding` header before `envoy-coraza` runs. The decoded body is still
 inspected: CRS body rules such as `920640` and `920273` fire in the covered
-cases. This is not a request-body inspection bypass; `920171` is redundant for
-this proxy-stripped framing signal, like `920210`.
+cases. This is not a request-body inspection bypass; `920171` remains in
+default output and the decoded body is available to CRS rules.
 
 **Impact:** Envoy can forward a chunked GET or HEAD request with a valid
 `Content-Type` and a benign body. The body remains available to CRS inspection.
 
 ### Invalid HTTP protocol versions (920430)
 
-Rule `920430` is registered as redundant, so default output does not emit it.
-No FTW case demonstrates the rule firing in this pipeline: the cases that
-expect a match are overridden to assert Envoy's `426` response and no match,
-and the cases that pass either assert only its absence or expect the `400`
-response Envoy itself returns. Envoy's HTTP/1.1 codec rejects or normalizes anomalous protocol
+Rule `920430` remains in default output. In the tested pipeline, cases that
+expect a match are overridden to assert Envoy's `426` response and no match;
+the other cases either assert its absence or expect the `400` response Envoy
+returns. Envoy's HTTP/1.1 codec rejects or normalizes anomalous protocol
 versions before `envoy-coraza` sees them (see
 [Envoy protocol handling](#envoy-protocol-handling)).
 
-**Impact:** A policy that relies on `920430` as its protocol-version guard
-loses it in default output. Envoy's codec still rejects malformed request
-lines before they reach the WAF.
+**Impact:** These inputs are rejected or normalized at the Envoy codec
+boundary; the default generator does not strip `920430`.
 
 ### Request-body anomaly blocking (949110)
 
@@ -189,19 +179,45 @@ score threshold. At PL4, a false positive from `920274` can still cascade into
 `949110` on benign gateway traffic; see
 [PL4 false positives](#pl4-false-positives-920274).
 
-### Enclosed alphanumerics in HTTP/2 (934120)
+### Raw UTF-8 request lines (934120)
 
-Some enclosed-alphanumeric inputs are not detected in HTTP/2 requests.
+Envoy's HTTP/1.1 codec rejects the raw UTF-8 request-line cases
+(`934120-23/-24/-25/-26/-39`) with `400` before the WAF runs. Percent-encoded
+forms reach the WAF and match `934120`; the overrides pin the pre-WAF response
+and absence of a match for the raw forms.
 
-**Impact:** Node.js encoding-bypass attacks using these characters may succeed
-over HTTP/2.
+### Observed CRS matches logged with a different target name
 
-### Multiphase evaluation (932300 and 933120)
+The engine and live gateway WAF match `932300-10`, `933120-2`, `932200-13`,
+`920540-4`, and `931130-24`. Their upstream `match_regex` expects
+ModSecurity's `ARGS:<name>`, while `envoy-coraza` logs the source collection,
+`ARGS_GET:<name>` or `ARGS_POST:<name>`. go-ftw v2.7.0 replaces the whole stage
+output with a platform override, so each override asserts the rule ID and the
+upstream `match_regex` with that one name changed.
 
-These CRS cases do not produce their expected results with multiphase
-evaluation.
+### Multipart part-header parse errors (922130)
 
-**Impact:** The affected RCE and PHP-injection patterns may bypass detection.
+Five of the eight `922130` FTW cases pass unmodified: four negative tests
+(`-3/-5/-6/-8`) and `-4`, which matches `922130`. Upstream accepts either
+ModSecurity's "Invalid part header (contains invalid character)" parse error or
+a `922130` match for `-1`, `-2`, and `-7`. The `envoy-coraza` multipart parser
+rejects the same control byte in the part header as a parse error
+(`MULTIPART: malformed MIME header line`), so body-parse rule `200002` matches
+instead and `922130` does not run on those malformed part headers. The overrides pin `200002`
+and that message.
+
+### HTTP/1.0 cases rejected before the WAF (941210 and 944200)
+
+The engine and live gateway WAF match `941210-6` and `944200-1` over HTTP/1.1.
+The FTW inputs use HTTP/1.0, which Istio/Envoy rejects with `426` before the
+WAF; the overrides pin that response and the absence of a WAF match.
+
+### Bare carriage return in a header (921140)
+
+The engine matches the raw carriage return, but Envoy strips the bare CR from
+the header value and forwards the request with status `200`. CRS expects the
+server to reject this input with `400`; the override pins Envoy's observed
+response and the absence of a `921140` match.
 
 ### Response-rule phase handling (950020)
 
@@ -228,10 +244,10 @@ phase 1–3 variables (for example `REQUEST_HEADERS`, `REQUEST_URI`,
 **Impact:** Including `950020` under multiphase evaluation skips phase-3
 response checks without guarding phase 4.
 
-Rule `950020` is in the incompatible registry while multiphase evaluation is
-always on. The default generator strips `950020` while emitting `959100`, and
-the operator rejects RuleSets that include `950020` unless the unsupported-rule
-check is explicitly skipped. Stripping `950020` does not expose compressed
+`950020` remains in the unsupported registry because multiphase evaluation is
+always on. The default generator omits it while emitting `959100`, and the
+operator rejects RuleSets that include `950020` unless the unsupported-rule
+check is explicitly skipped. Omitting `950020` does not expose compressed
 response bodies to false positives in phase-4 body rules or `959100`, because
 `envoy-coraza` refuses those responses fail-closed before phase-4 body rules
 evaluate (see
@@ -299,10 +315,9 @@ only one leaves the other trigger.
 
 ### Other observed differences
 
-- CRS tests `920540-4/-5` and `931130-24` have log-target or exclusion
-  expectations that differ from the plugin's behavior. The log-target
-  formatting differences affect anomaly-log accuracy; an exclusion that does
-  not match can also leave a rule active when CRS expects it to be removed.
+- CRS test `920540-5` remains ignored: it sends an empty-body `POST` with
+  `Content-Type: application/json` and expects no `920540` match, but `920540`
+  matches the query argument.
 - Rule `932237` is emitted in the default CRS profile because its primary RCE
   cases pass, while three test cases require per-test handling: Envoy sanitizes
   the malicious `Referer` header before WAF inspection in `932237-4` and
@@ -312,11 +327,8 @@ only one leaves the other trigger.
   keep the cases running, so a change in Envoy's handling fails the suite
   instead of staying invisible.
 - Rule `980170` works as designed as a phase-5 reporting `SecAction`. It is no
-  longer in the registry, so default output includes it and restores the
-  "Anomaly Scores" log line.
-- Remaining under-investigation cases include rule-order differences,
-  `match_regex`, HTML entity handling, and Java deserialization. See
-  `test/conformance/ftw.yml` for the exact IDs and current observations.
+  longer in the unsupported registry, so default output includes it and
+  restores the "Anomaly Scores" log line.
 
 ## CRS 4.31 policy configuration
 
@@ -325,7 +337,7 @@ method allowlist is enforced out of the box (see
 [Default blocking posture](#default-blocking-posture)). CRS 4.31 defaults
 `tx.allowed_methods` to `|GET| |HEAD| |POST| |OPTIONS|`, and a `PUT`, `PATCH`
 or `DELETE` reaches the backend only after the allowlist is extended. Rule
-`920430` is not emitted by default; see
+`920430` is emitted by default; see
 [Invalid HTTP protocol versions](#invalid-http-protocol-versions-920430).
 
 Extend the method allowlist with a `RuleSource` that runs before

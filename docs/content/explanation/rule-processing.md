@@ -60,12 +60,7 @@ Only the operator should have write access to `rulesets/status`; the policy read
 
 ## Unsupported rule detection
 
-After compilation, the operator checks for rules that are known to be unsupported in the current execution environment. In WASM mode, unsupported rules fall into two categories:
-
-| Tier | Meaning |
-|------|---------|
-| **Incompatible** | Rules that do not function in WASM mode. They fail silently and provide no protection. |
-| **Redundant** | Rules that work, but where Envoy handles the same attack cases before they reach the WAF. |
+After compilation, the operator checks for rules with verified runtime misbehavior in the current execution environment. The WASM registry currently contains only rules `920274` and `950020`; other CRS/Envoy differences are not treated as unsupported rules. See [Known Limitations]({{< relref "/explanation/known-limitations" >}}) for their behavior.
 
 When unsupported rules are detected:
 

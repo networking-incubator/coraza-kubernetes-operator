@@ -232,7 +232,7 @@ kubectl describe rulesource <name> -n my-namespace
 
 **RuleSet Degraded with UnsupportedRules**
 
-Some rules are not compatible with the WASM execution environment. See [Known Limitations]({{< relref "../explanation/known-limitations" >}}) for details. To proceed despite unsupported rules:
+Some rules have verified runtime misbehavior in the WASM execution environment. See [Known Limitations]({{< relref "../explanation/known-limitations" >}}) for details. To proceed despite unsupported rules:
 
 ```bash
 kubectl annotate ruleset my-ruleset -n my-namespace \
