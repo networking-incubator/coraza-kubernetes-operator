@@ -17,6 +17,7 @@ Today, rule files hold two different things: rules, and settings for the WAF its
 - Rule files accept only the 13 rule directives. Any other directive, such as `SecRuleEngine`, is a load error. There is no legacy mode.
 - The WAF settings come from the Envoy plugin configuration.
 - Choosing the JSON or XML parser, and refusing broken requests, become part of the engine. Today this needs eight rules from the recommended configuration file. Broken requests are: a body that cannot be parsed, bad multipart, too many arguments, and a bad URI.
+- The engine does no I/O to deliver data. It builds the audit entry, and the connector decides where it goes. `envoy-coraza` is not the only connector: Praxis and an Envoy dynamic module may also use the library.
 - CRS 4.31 must work. The FTW and e2e tests must pass, or we explain why a test does not.
 - Go Coraza stays a reference for how rules behave, but not for settings or defaults.
 
@@ -30,12 +31,13 @@ The `Engine` API gets these settings:
 | Request body | Inspect or not, maximum size, what to do over the limit, maximum JSON depth |
 | Response body | The same, plus which content types to inspect |
 | Arguments | Maximum number of arguments |
-| Audit log | What is logged, and how |
+| Audit log | Log all requests, none, or only the relevant ones |
 | Broken requests | Refuse or not |
 | Overrides | Which settings a rule may change for one request |
 | Rule removal | Which rules may be removed by other rules |
 | Denied operators | Which SecLang operators rules may not use |
 
+- **Audit log destination is not a setting.** The connector decides it. In CKO, audit entries go to the Envoy logs.
 - **Safe by default.** An `Engine` without any of these settings is safe: mode is on, bodies are inspected, limits are set and broken requests are refused. The owner only writes what they want to change.
 - **`rulePolicy` shrinks.** In the Helm values, only `maxRules` stays. It protects the operator, which compiles the rules of every team. Denied operators and body limits move to the `Engine`. The list of denied directives is dropped.
 - **CKO will check rules with coraza-rs.** This is part of the development. Today CKO uses Go Coraza, which accepts directives that coraza-rs will refuse.
@@ -58,6 +60,14 @@ This keeps rule parsing in the engine small. The cost is that Envoy without CKO 
 - Other rule languages, such as F5 or AWS.
 - Settings that the Envoy filter cannot use, such as upload and data directories.
 - Debug log settings. They can be added later if someone needs them.
+
+### Separate plan
+
+A modernization plan for coraza-rs will be a separate document in the coraza-rs repo. It can ship after this design. It covers:
+
+- Removing code that does I/O from the engine. Candidates are the audit log writers (file, syslog, HTTPS), the debug log file, upload storage, `@inspectFile`, `@rbl` and `SecRemoteRules`. Each one gets its own decision.
+- How a connector gets the log of a request from the engine.
+- Which fields an audit entry has, and its format. This replaces the ModSecurity audit log parts. Until then, the connector uses a fixed default.
 
 ### Future scope
 
