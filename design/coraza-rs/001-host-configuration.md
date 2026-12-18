@@ -57,7 +57,7 @@ One case stays as it is: `SecRuleUpdateTargetById` for a rule that does not exis
 | Broken requests | Refuse |
 | Overrides | None |
 
-These are the values of the recommended file that CKO users copy today.
+These are the values of the recommended file that CKO users copy today ([file](../../docs/assets/samples/recommended-base-rules.yaml)). The copy of that file in coraza-rs differs in one value: its engine mode is `DetectionOnly`.
 
 ### Settings in the plugin configuration
 
@@ -69,7 +69,7 @@ These are the values of the recommended file that CKO users copy today.
 
 ### Overrides
 
-A rule can change a setting for one request with a `ctl:` action. The library checks these actions at load, using fields in `WafConfig`, so every connector gets the check.
+A rule can change a setting for one request with a `ctl:` action. The library checks these actions at load, using fields in `WafConfig`, so every connector gets the check. A `ctl:` value is always written in the rule and cannot come from a variable, so the check at load sees every case.
 
 | `ctl:` action | Rule |
 | :-- | :-- |
