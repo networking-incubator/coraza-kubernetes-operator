@@ -2,7 +2,7 @@
 
 **Status:** Draft. What, Why and Who are agreed. How is not discussed yet.
 
-This design covers coraza-rs and coraza-kubernetes-operator (CKO). It will be split into one document for each. Both changes ship together.
+This is the main document of a design in three parts. It covers coraza-rs and coraza-kubernetes-operator (CKO). Both changes ship together.
 
 ## What
 
@@ -11,37 +11,15 @@ Today, rule files hold two different things: rules, and settings for the WAF its
 - **Rules** say what to look for and what to do on a match. They stay in rule files.
 - **WAF settings** say how the WAF runs, for example the engine mode or the maximum body size. They move to the `Engine` API.
 
-### coraza-rs
+### Documents
 
-- The engine runs SecLang rules and the OWASP Core Rule Set (CRS). It does not have to be a full Coraza reimplementation.
-- Rule files accept only the 13 rule directives. Any other directive, such as `SecRuleEngine`, is a load error. There is no legacy mode.
-- The WAF settings come from the Envoy plugin configuration.
-- Choosing the JSON or XML parser, and refusing broken requests, become part of the engine. Today this needs eight rules from the recommended configuration file. Broken requests are: a body that cannot be parsed, bad multipart, too many arguments, and a bad URI.
-- The engine does no I/O to deliver data. It builds the audit entry, and the connector decides where it goes. `envoy-coraza` is not the only connector: Praxis and an Envoy dynamic module may also use the library.
-- CRS 4.31 must work. The FTW and e2e tests must pass, or we explain why a test does not.
-- Go Coraza stays a reference for how rules behave, but not for settings or defaults.
-
-### coraza-kubernetes-operator
-
-The `Engine` API gets these settings:
-
-| Group | What it controls |
+| Document | Holds |
 | :-- | :-- |
-| Engine mode | Block, only detect, or off |
-| Request body | Inspect or not, maximum size, what to do over the limit, maximum JSON depth |
-| Response body | The same, plus which content types to inspect |
-| Arguments | Maximum number of arguments |
-| Audit log | Log all requests, none, or only the relevant ones |
-| Broken requests | Refuse or not |
-| Overrides | Which settings a rule may change for one request |
-| Rule removal | Which rules may be removed by other rules |
-| Denied operators | Which SecLang operators rules may not use |
+| This one | What both sides share: why, who, where each check runs, and the directive list |
+| [coraza-rs/001-host-configuration.md](coraza-rs/001-host-configuration.md) | The coraza-rs side |
+| [005-engine-waf-settings.md](005-engine-waf-settings.md) | The CKO side |
 
-- **Audit log destination is not a setting.** The connector decides it. In CKO, audit entries go to the Envoy logs.
-- **Safe by default.** An `Engine` without any of these settings is safe: mode is on, bodies are inspected, limits are set and broken requests are refused. The owner only writes what they want to change.
-- **`rulePolicy` shrinks.** In the Helm values, only `maxRules` stays. It protects the operator, which compiles the rules of every team. Denied operators and body limits move to the `Engine`. The list of denied directives is dropped.
-- **CKO will check rules with coraza-rs.** This is part of the development. Today CKO uses Go Coraza, which accepts directives that coraza-rs will refuse.
-- **Unsupported operators stay refused.** No `Engine` setting can allow an operator that `envoy-coraza` does not support.
+The coraza-rs document lives in this repo for now, so both sides are reviewed together.
 
 ### Where each check runs
 
@@ -68,6 +46,17 @@ A modernization plan for coraza-rs will be a separate document in the coraza-rs 
 - Removing code that does I/O from the engine. Candidates are the audit log writers (file, syslog, HTTPS), the debug log file, upload storage, `@inspectFile`, `@rbl` and `SecRemoteRules`. Each one gets its own decision.
 - How a connector gets the log of a request from the engine.
 - Which fields an audit entry has, and its format. This replaces the ModSecurity audit log parts. Until then, the connector uses a fixed default.
+
+### User documentation
+
+This design must ship with a page for users that lists how coraza-rs differs from Go Coraza. The page lives in the coraza-rs docs, and the CKO docs link to it. It has four parts:
+
+- Directives that are refused, and what replaces each one.
+- Defaults that differ.
+- Operators and features that are missing.
+- Rule results that differ on purpose.
+
+The modernization plan adds to this page later.
 
 ### Future scope
 
@@ -188,19 +177,15 @@ The whole configuration is rejected for that `Engine`, and the reason is in the 
 
 ## How
 
-Not discussed yet. These documents have ideas for it. If they disagree with this document, this document wins.
+Not discussed yet. Each side has its own "how" and its own open points:
+
+- [coraza-rs](coraza-rs/001-host-configuration.md#how)
+- [CKO](005-engine-waf-settings.md#how)
+
+These documents have ideas for it. If they disagree with the three documents of this design, the design wins.
 
 - [draft-host-rules.md](draft-host-rules.md)
 - [draft-host-rules-research.md](draft-host-rules-research.md)
-
-To decide:
-
-- How to recognize the rules that CRS removes by itself.
-- The exact fields and default values.
-- What happens to each of the 57 directives that leave rule files: which `Engine` field replaces it, or that nothing does.
-- How CKO runs coraza-rs to check rules. One idea is a webhook, for example as a sidecar.
-- How CKO keeps refusing operators that `envoy-coraza` does not support, once it no longer uses Go Coraza.
-- How to split this design into two documents.
 
 ## Appendix: all directives
 
