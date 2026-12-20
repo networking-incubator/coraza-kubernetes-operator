@@ -1,6 +1,6 @@
 # Host configuration and rules
 
-**Status:** Draft. What, Why and Who are agreed. The coraza-rs "how" is written. The CKO "how" is not discussed yet.
+**Status:** Draft. What, Why and Who are agreed. Each side has its "how" written. The CKO side still has open points.
 
 This is the main document of a design in three parts. It covers coraza-rs and coraza-kubernetes-operator (CKO). Both changes ship together.
 
@@ -177,7 +177,7 @@ The whole configuration is rejected for that `Engine`, and the reason is in the 
 
 ## How
 
-Each side has its own "how" and its own open points. The CKO one is not discussed yet.
+Each side has its own "how". The CKO side still has open points.
 
 - [coraza-rs](coraza-rs/001-host-configuration.md#how)
 - [CKO](005-engine-waf-settings.md#how)

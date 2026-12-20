@@ -1,6 +1,6 @@
 # Host configuration in coraza-rs
 
-**Status:** Draft. What and How are agreed. Setting names are not decided yet.
+**Status:** Draft. What and How are agreed.
 
 This is the coraza-rs side of [Host configuration and rules](../004-host-configuration-and-rules.md). That document has the why, the who, and the [list of all directives](../004-host-configuration-and-rules.md#appendix-all-directives). The CKO side is in [005-engine-waf-settings.md](../005-engine-waf-settings.md).
 
@@ -119,6 +119,6 @@ This design removes the directive, not the ability. Something that WASM cannot s
 | Debug log file | Not available | Can be set in code |
 | Audit log file, type, format, parts | Locked by the connector | Can be set in code |
 
-To decide:
+### Setting names
 
-- The names of the settings in `WafConfig` and in the plugin configuration.
+The settings in the plugin configuration use the same words as the `Engine` fields, in snake case, such as `request_body.limit_bytes`. The fields are listed in the [CKO document](../005-engine-waf-settings.md#engine-fields).
