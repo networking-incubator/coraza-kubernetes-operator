@@ -32,6 +32,41 @@ CKO also runs the engine checks when it can, so users see the problem early. The
 
 This keeps rule parsing in the engine small. The cost is that Envoy without CKO does not get the API-only checks.
 
+### Three kinds of limits
+
+| Limit | Set by | Example |
+| :-- | :-- | :-- |
+| Operator-wide | The CKO installation | `maxRules`, size of rule data |
+| Connector ceiling | The connector | 16 MiB request body in `envoy-coraza` |
+| `Engine` setting | The administrator | `requestBody.limitBytes` |
+
+An `Engine` setting can never go above the first two. A rule override cannot either.
+
+### Upgrades
+
+This is alpha, so this design has no upgrade work. After that, upgrades must be progressive and never breaking:
+
+- The control plane supports older drivers.
+- A driver works with a newer control plane.
+- A newer driver works with an older control plane, and uses safe defaults.
+
+How to do this is an open question in the [CKO document](005-engine-waf-settings.md#how).
+
+### Tests required for a release
+
+FTW and e2e tests do not cover the new contract. A release also needs these:
+
+| Tests | What they prove |
+| :-- | :-- |
+| Directive list | Exactly 13 directives are accepted, and the other 57 are refused |
+| Settings | Defaults, fields left out, bad values and unknown fields |
+| Permissions | Every override and every removal form |
+| Program and module | Both accept and refuse the same inputs, with the same settings in effect |
+| Shared `RuleSet` | Two `Engine` objects accept or refuse it on their own |
+| Publication | Refusal, restart, the program being down, and recovery |
+| Baseline rules | The behavior of the eight replaced rules |
+| CRS 4.31 | Embedded and as `RuleSource` objects, each with its documented permissions |
+
 ### Out of scope
 
 - Upgrade, migration and compatibility with current installations. The project is alpha.
@@ -140,15 +175,14 @@ Nice to have, not part of this design. This team would adjust the WAF for its ow
 
 ### Who can change the WAF behavior
 
-Only the administrator, in the `Engine`.
+The administrator controls the engine settings and which operations rules may use. The rule manager is trusted to decide what protection the rules give.
 
 A rule can change some settings for one request. This is refused by default. The administrator can allow each one:
 
-- Switching to detection only.
-- Switching the engine off. This is a separate permission from detection only.
+- Switching the engine mode to blocking, to detection only, or to off. Each one is a separate permission.
 - Changing the body or audit settings.
 
-The overrides that CRS 4.31 needs always work.
+Three overrides always work, because CRS 4.31 needs them. They are exceptions to the administrator's control, and the [coraza-rs document](coraza-rs/001-host-configuration.md#overrides) lists them.
 
 These permissions apply to all rules of the `Engine`, not to one user or team.
 
@@ -160,15 +194,15 @@ CRS settings, such as the anomaly threshold and the sampling percentage, also be
 
 ### Who can bypass rules
 
-The administrator decides which rules may be removed by other rules:
+The administrator decides which rules may be removed or changed by other rules. This limits removal operations. It does not promise that a protection stays on.
 
 - None. This is the default.
 - Some, listed by rule ID.
 - All, for an administrator who trusts the rule manager.
 
-Telling a rule to skip one field, such as `ARGS:password`, also counts as removal. This is the usual fix for a false positive, so by default the administrator must allow it first.
+Telling a rule to skip one field, such as `ARGS:password`, also counts as removal. This is the usual fix for a false positive, so by default the administrator must allow it first. Changing the action of another rule counts too.
 
-- **CRS can always remove its own rules.** CRS 4.31 needs this. We will revisit it, because we have not decided how to recognize these rules.
+- **An embedded CRS is not checked.** CKO never sees its text. A CRS loaded as `RuleSource` objects is checked like any other rules. CRS 4.31 removes some of its own rules, so its users choose "All".
 - **Leaving a rule out is allowed.** The rule manager can leave a `RuleSource` out of the `RuleSet`. The administrator chooses the `RuleSet`, so they trust what is in it.
 
 ### What happens when a rule is not allowed
