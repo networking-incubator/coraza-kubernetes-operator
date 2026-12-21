@@ -47,6 +47,7 @@ dist/
 !RELEASE.md
 !LIMITATIONS.md
 !design/*.md
+!design/**/*.md
 
 # documentation site (Hugo)
 !docs/*.md
