@@ -18,21 +18,28 @@ package framework
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 )
 
 const (
 	defaultOperatorNamespace = "coraza-system"
-	openshiftGatewayClass    = "openshift-default"
-	openshiftGatewayRevision = "openshift-gateway"
-	openshiftIstioNamespace  = "openshift-ingress"
 	istioSystemNamespace     = "istio-system"
+
+	defaultIstioRevision   = "default"
+	defaultIstioConfigMap  = "istio"
+	istiodAppLabel         = "app"
+	istiodAppName          = "istiod"
+	istioRevisionLabel     = "istio.io/rev"
+	istioMeshConfigDataKey = "mesh"
 )
 
 // OperatorNamespace returns OPERATOR_NAMESPACE, or coraza-system when unset.
@@ -44,62 +51,148 @@ func OperatorNamespace() string {
 }
 
 // IstioRootNamespace returns Istio's config root namespace (where unscoped
-// EnvoyFilters apply mesh-wide): ISTIO_ROOT_NAMESPACE when set, else the
-// cluster's Istio mesh ConfigMap, else openshift-ingress / coraza-system.
+// EnvoyFilters apply mesh-wide). ISTIO_ROOT_NAMESPACE wins when set. Otherwise
+// the mesh ConfigMap belonging to the active istiod revision is located and
+// parsed; resolution fails rather than guessing when that is not unambiguous.
 func (s *Scenario) IstioRootNamespace() string {
+	s.T.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), diagnosticTimeout)
 	defer cancel()
-	return resolveIstioRootNamespace(ctx, s.F.KubeClient)
+
+	ns, err := resolveIstioRootNamespace(ctx, s.F.KubeClient)
+	if err != nil {
+		s.T.Fatalf("resolve Istio root namespace: %v", err)
+		return ""
+	}
+	return ns
 }
 
-func resolveIstioRootNamespace(ctx context.Context, client kubernetes.Interface) string {
+func resolveIstioRootNamespace(ctx context.Context, client kubernetes.Interface) (string, error) {
 	if ns := strings.TrimSpace(os.Getenv("ISTIO_ROOT_NAMESPACE")); ns != "" {
-		return ns
+		return ns, nil
 	}
+
+	revision := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION"))
 	if ns, ok := istioRootNamespaceFromMeshConfig(ctx, client); ok {
-		return ns
+		return ns, nil
 	}
-	return envIstioRootNamespace()
+	return "", fmt.Errorf(
+		"no valid, unambiguous mesh ConfigMap %q for Istio revision %q; set ISTIO_ROOT_NAMESPACE",
+		meshConfigMapName(revision), revisionDisplayName(revision),
+	)
 }
 
-func envIstioRootNamespace() string {
-	if strings.TrimSpace(os.Getenv("GATEWAY_CLASS")) == openshiftGatewayClass ||
-		strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION")) == openshiftGatewayRevision {
-		return openshiftIstioNamespace
-	}
-	return defaultOperatorNamespace
-}
-
+// istioRootNamespaceFromMeshConfig discovers the control plane for the
+// requested revision and reads its mesh ConfigMap. It returns false for any
+// missing, ambiguous, inaccessible, or invalid configuration; callers must not
+// substitute a namespace guess.
 func istioRootNamespaceFromMeshConfig(ctx context.Context, client kubernetes.Interface) (string, bool) {
-	names := []string{"istio"}
-	if rev := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION")); rev != "" && rev != "default" {
-		names = []string{"istio-" + rev, "istio"}
+	revision := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION"))
+	configMapName := meshConfigMapName(revision)
+
+	namespaces, podErr := istiodNamespaces(ctx, client, revision)
+	if podErr == nil && len(namespaces) > 1 {
+		// Multiple control planes for one revision make the target ambiguous even
+		// if only one of them happens to have a ConfigMap.
+		return "", false
 	}
-	namespaces := []string{defaultOperatorNamespace, openshiftIstioNamespace, istioSystemNamespace}
-	if envIstioRootNamespace() == openshiftIstioNamespace {
-		namespaces = []string{openshiftIstioNamespace, istioSystemNamespace, defaultOperatorNamespace}
+	if podErr == nil && len(namespaces) == 1 {
+		// A running revisioned istiod reads exactly this ConfigMap from its own
+		// namespace (POD_NAMESPACE). Never substitute another namespace's copy.
+		cm, err := client.CoreV1().ConfigMaps(namespaces[0]).Get(ctx, configMapName, metav1.GetOptions{})
+		if err != nil {
+			return "", false
+		}
+		return rootNamespaceFromMeshConfigMap(cm)
 	}
 
-	for _, name := range names {
-		for _, ns := range namespaces {
-			cm, err := client.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+	// If pods cannot be listed (or none match), a single cluster-wide
+	// ConfigMap with the exact revision-specific name is still unambiguous.
+	configMaps, err := findMeshConfigMaps(ctx, client, configMapName)
+	if err != nil || len(configMaps) != 1 {
+		return "", false
+	}
+	return rootNamespaceFromMeshConfigMap(&configMaps[0])
+}
+
+func meshConfigMapName(revision string) string {
+	if revision == "" || revision == defaultIstioRevision {
+		return defaultIstioConfigMap
+	}
+	return defaultIstioConfigMap + "-" + revision
+}
+
+func revisionDisplayName(revision string) string {
+	if revision == "" {
+		return defaultIstioRevision
+	}
+	return revision
+}
+
+func istiodNamespaces(ctx context.Context, client kubernetes.Interface, revision string) ([]string, error) {
+	selector := labels.Set{istiodAppLabel: istiodAppName}
+	namedRevision := revision != "" && revision != defaultIstioRevision
+	if namedRevision {
+		selector[istioRevisionLabel] = revision
+	}
+
+	pods, err := client.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		LabelSelector: labels.SelectorFromSet(selector).String(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[string]struct{})
+	for i := range pods.Items {
+		podRevision := pods.Items[i].Labels[istioRevisionLabel]
+		if namedRevision {
+			if podRevision != revision {
 				continue
 			}
-			if err != nil {
-				return "", false
-			}
-			var mesh struct {
-				RootNamespace string `json:"rootNamespace"`
-			}
-			// istiod defaults unset rootNamespace to the ConfigMap's own namespace.
-			if yaml.Unmarshal([]byte(cm.Data["mesh"]), &mesh) == nil {
-				if root := strings.TrimSpace(mesh.RootNamespace); root != "" {
-					return root, true
-				}
-			}
-			return cm.Namespace, true
+		} else if podRevision != "" && podRevision != defaultIstioRevision {
+			continue
+		}
+		seen[pods.Items[i].Namespace] = struct{}{}
+	}
+
+	namespaces := make([]string, 0, len(seen))
+	for namespace := range seen {
+		namespaces = append(namespaces, namespace)
+	}
+	return namespaces, nil
+}
+
+func findMeshConfigMaps(ctx context.Context, client kubernetes.Interface, name string) ([]corev1.ConfigMap, error) {
+	configMaps, err := client.CoreV1().ConfigMaps(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector(metav1.ObjectNameField, name).String(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	matches := make([]corev1.ConfigMap, 0, 1)
+	for i := range configMaps.Items {
+		if configMaps.Items[i].Name == name {
+			matches = append(matches, configMaps.Items[i])
 		}
 	}
-	return "", false
+	return matches, nil
+}
+
+func rootNamespaceFromMeshConfigMap(cm *corev1.ConfigMap) (string, bool) {
+	var mesh struct {
+		RootNamespace string `json:"rootNamespace"`
+	}
+	if err := yaml.Unmarshal([]byte(cm.Data[istioMeshConfigDataKey]), &mesh); err != nil {
+		return "", false
+	}
+	if root := strings.TrimSpace(mesh.RootNamespace); root != "" {
+		return root, true
+	}
+
+	// istiod starts from mesh.DefaultMeshConfig(), where RootNamespace is
+	// constants.IstioSystemNamespace, then overlays the ConfigMap. An omitted
+	// rootNamespace therefore means "istio-system", not cm.Namespace.
+	return istioSystemNamespace, true
 }

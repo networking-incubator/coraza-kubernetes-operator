@@ -44,7 +44,7 @@ Other variables (needed only for integration/conformance/e2e):
 | `ISTIO_GATEWAY_REVISION` | `coraza` | `istio.io/rev` label on test Gateways |
 | `GATEWAY_CLASS` | `istio` | GatewayClass for test Gateways (`openshift-default` on OpenShift Gateway API) |
 | `OPERATOR_NAMESPACE` | `coraza-system` | Namespace the operator under test runs in (`openshift-waf` for OpenShift OLM) |
-| `ISTIO_ROOT_NAMESPACE` | _(cluster mesh ConfigMap, else `coraza-system` on kind / `openshift-ingress` on OpenShift Gateway API)_ | Istio config root namespace |
+| `ISTIO_ROOT_NAMESPACE` | _(active revision's mesh ConfigMap; `istio-system` when `mesh.rootNamespace` is omitted)_ | Istio config root namespace. Auto-discovery uses the `istiod` pod for `ISTIO_GATEWAY_REVISION` and the exact `istio` / `istio-<revision>` ConfigMap in its namespace, or a unique cluster-wide ConfigMap with that name when pods are unavailable. Set this explicitly when multiple `istiod` namespaces match, when no unique pod namespace is available and zero or multiple matching ConfigMaps are found, or when the selected ConfigMap cannot be read or is invalid. |
 | `K8S_VERSION` | _(latest GA)_ | envtest binary version for unit tests |
 
 ### 3. Running unit tests
