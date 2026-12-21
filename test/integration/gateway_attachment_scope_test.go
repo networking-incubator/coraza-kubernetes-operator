@@ -37,7 +37,7 @@ import (
 func TestRootNamespaceEnvoyFilterTargetRefs(t *testing.T) {
 	s := fw.NewScenario(t)
 	foreignNS := s.GenerateNamespace("gateway-scope")
-	const rootNamespace = "coraza-system"
+	rootNamespace := s.IstioRootNamespace()
 	gatewayName := foreignNS
 	gatewayClass := os.Getenv("GATEWAY_CLASS")
 	if gatewayClass == "" {

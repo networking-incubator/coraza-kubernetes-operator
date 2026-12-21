@@ -42,6 +42,9 @@ Other variables (needed only for integration/conformance/e2e):
 |----------|---------|---------|
 | `KIND_CLUSTER_NAME` | `coraza-kubernetes-operator-integration` | Kind cluster name |
 | `ISTIO_GATEWAY_REVISION` | `coraza` | `istio.io/rev` label on test Gateways |
+| `GATEWAY_CLASS` | `istio` | GatewayClass for test Gateways (`openshift-default` on OpenShift Gateway API) |
+| `OPERATOR_NAMESPACE` | `coraza-system` | Namespace the operator under test runs in (`openshift-waf` for OpenShift OLM) |
+| `ISTIO_ROOT_NAMESPACE` | _(cluster mesh ConfigMap, else `coraza-system` on kind / `openshift-ingress` on OpenShift Gateway API)_ | Istio config root namespace |
 | `K8S_VERSION` | _(latest GA)_ | envtest binary version for unit tests |
 
 ### 3. Running unit tests
@@ -105,6 +108,12 @@ kubectl rollout status deployment/coraza-kubernetes-operator -n coraza-system --
 make test.integration    # Integration tests
 make test.conformance    # Conformance tests (also runs coreruleset parity check)
 make test.e2e            # End-to-end tests
+```
+
+For an OpenShift OLM install (operator in `openshift-waf`, no `coraza-system` namespace), also set the install's namespace and Gateway API profile, and clear `KIND_CLUSTER_NAME` for external clusters:
+
+```bash
+OPERATOR_NAMESPACE=openshift-waf GATEWAY_CLASS=openshift-default ISTIO_GATEWAY_REVISION=openshift-gateway make test.integration
 ```
 
 If the Kind cluster does not exist yet:
