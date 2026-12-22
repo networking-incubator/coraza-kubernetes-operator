@@ -202,7 +202,7 @@ The administrator decides which rules may be removed or changed by other rules. 
 
 Telling a rule to skip one field, such as `ARGS:password`, also counts as removal. This is the usual fix for a false positive, so by default the administrator must allow it first. Changing the action of another rule counts too.
 
-- **An embedded CRS is not checked.** CKO never sees its text. A CRS loaded as `RuleSource` objects is checked like any other rules. CRS 4.31 removes some of its own rules, so its users choose "All".
+- **Rules from an embedded CRS are exempt.** The program that checks the rules marks where each rule comes from. A CRS loaded as `RuleSource` objects is checked like any other rules. CRS 4.31 removes some of its own rules, so its users choose "All".
 - **Leaving a rule out is allowed.** The rule manager can leave a `RuleSource` out of the `RuleSet`. The administrator chooses the `RuleSet`, so they trust what is in it.
 
 ### What happens when a rule is not allowed
