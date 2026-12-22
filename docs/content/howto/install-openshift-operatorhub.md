@@ -67,6 +67,12 @@ spec:
 oc apply -f subscription.yaml
 ```
 
+### Serving certificate
+
+An OLM install mints its own xDS certificate: the operator creates a CA and a serving certificate at startup and keeps them in a `coraza-kubernetes-operator-xds-cert` Secret in the install namespace. Nothing has to be created by hand, and the same bundle works on clusters with no OpenShift service CA. See [Operator-minted certificate]({{< relref "../reference/helm-values#operator-minted-certificate" >}}) for lifetimes and rotation.
+
+A Helm install is different: there the OpenShift service CA issues the certificate, as described under [OpenShift Values](#openshift-values).
+
 ## Install with Helm
 
 If the operator is not yet available in OperatorHub, you can install it with Helm.

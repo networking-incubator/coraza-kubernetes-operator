@@ -88,6 +88,13 @@ spec:
             {{- else }}
             - --xds-ca-path=/etc/coraza-tls/{{ .Values.tls.caName | default "ca.crt" }}
             {{- end }}
+            {{- if include "coraza-operator.tlsSelfSigned" . }}
+            - --xds-self-signed-cert=true
+            - --xds-self-signed-secret={{ include "coraza-operator.selfSignedSecretName" . }}
+            {{- with .Values.tls.sans }}
+            - --xds-self-signed-dns-names={{ join "," . }}
+            {{- end }}
+            {{- end }}
             - --xds-auth-failure-rate={{ .Values.xds.authFailureRate }}
             - --xds-auth-failure-burst={{ .Values.xds.authFailureBurst }}
             - --xds-max-request-bytes={{ int .Values.xds.maxRequestBytes }}
@@ -194,7 +201,9 @@ spec:
           volumeMounts:
             - name: xds-serving-cert
               mountPath: /etc/coraza-tls
-              readOnly: true
+              {{- /* Self-signed mode writes the material here; every other
+                     mode has it mounted from a Secret the operator only reads. */}}
+              readOnly: {{ if include "coraza-operator.tlsSelfSigned" . }}false{{ else }}true{{ end }}
             {{- if include "coraza-operator.serviceCA" . }}
             - name: xds-ca
               mountPath: /etc/coraza-ca
@@ -212,9 +221,19 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
       volumes:
+        {{- if include "coraza-operator.tlsSelfSigned" . }}
+        # Writable and empty at start: the operator mints the material into it
+        # from the Secret it owns. Mounting that Secret instead would block the
+        # kubelet from starting the pod that has to create it.
+        - name: xds-serving-cert
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- else }}
         - name: xds-serving-cert
           secret:
             secretName: {{ include "coraza-operator.servingCertSecretName" . }}
+        {{- end }}
         {{- if include "coraza-operator.serviceCA" . }}
         # Injected by the OpenShift service CA. Mapping only service-ca.crt
         # keeps the kubelet from starting the operator before the bundle is

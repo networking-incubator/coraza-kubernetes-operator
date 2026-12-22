@@ -48,6 +48,8 @@ The Coraza Kubernetes Operator Helm chart is located at `charts/coraza-kubernete
 | `tls.generate` | bool | `true` | Generate a self-signed serving certificate (365-day CA and leaf) when `tls.existingSecret` is empty. Reuse across upgrades via `lookup` works only with `helm install`/`helm upgrade`; set to `false` for `helm template`, `--dry-run`, and Argo CD, which cannot reuse the Secret and would regenerate the CA on every sync. Flux HelmRelease uses `helm install`/`helm upgrade`, so the certificate is reused. |
 | `tls.sans` | list | `[]` | Extra DNS SANs added when the serving certificate is generated. Changing this list does not update a reused Secret; rotate the certificate and restart the operator before using a newly added hostname. |
 | `tls.serviceCA.enabled` | bool | `null` | Take the serving certificate from the OpenShift service CA: the operator Service is annotated with `service.beta.openshift.io/serving-cert-secret-name` and a `<fullname>-service-ca` ConfigMap with `service.beta.openshift.io/inject-cabundle: "true"` supplies the CA. `null` follows `openshift.enabled` unless `tls.existingSecret` is set; `true`/`false` force it. Takes precedence over `tls.generate`. Incompatible with `tls.existingSecret`, `tls.sans`, and custom `tls.certName`/`keyName`/`caName`. See [OpenShift service CA](#openshift-service-ca). |
+| `tls.selfSigned.enabled` | bool | `false` | Let the operator mint and renew its own CA and serving certificate at startup, keeping them in a Secret it owns and writing them to an emptyDir mounted at `/etc/coraza-tls`. Needs neither Helm nor a cluster certificate issuer, so it is the only mode that works for OLM bundles and static manifests on vanilla Kubernetes. Takes precedence over `tls.serviceCA.enabled` and `tls.generate`. Incompatible with `tls.existingSecret`. See [Operator-minted certificate](#operator-minted-certificate). |
+| `tls.selfSigned.secretName` | string | `""` | Secret the operator creates and renews when `tls.selfSigned.enabled` is on. Empty uses `<fullname>-xds-cert`. Must not name a Secret written by anything else: the operator overwrites it on renewal. |
 | `networkPolicy.egress.enabled` | bool | `false` | Restrict the operator's egress to the Kubernetes API server. Adds `Egress` to the operator NetworkPolicy with one rule for `apiServer.cidrs` on `apiServer.ports`. No DNS rule is added. |
 | `networkPolicy.egress.apiServer.cidrs` | list | `[]` | API server endpoint addresses in CIDR form (usually `/32` or `/128`). When empty, `helm install`/`helm upgrade` read them from the `kubernetes` EndpointSlice in the `default` namespace; if none are found, rendering fails. Set explicitly for `helm template` and GitOps renderers. |
 | `networkPolicy.egress.apiServer.ports` | list | `[6443, 443]` | API server endpoint ports allowed by the egress rule; at least one is required. When the addresses are read from the `kubernetes` EndpointSlice, its ports are allowed too. |
@@ -108,6 +110,23 @@ The chart's default `tls.generate=true` mints a self-signed CA and leaf (365-day
 For Argo CD, `helm template`, and static-manifest installs, set `tls.generate=false` and provide the serving Secret out-of-band — via `tls.existingSecret`, platform tooling, or a certificate manager such as cert-manager (the chart itself adds no cert-manager dependency). Rotate a helm-managed certificate by deleting the generated Secret and re-running `helm upgrade`. Changing `tls.sans` does not update a reused Secret; rotate the certificate and restart the chart-rendered Deployment before using a newly added hostname. A new CA requires this restart so EnvoyFilters receive the new trust bundle; a leaf-only renewal does not.
 
 Rotate before expiry: Gateways reject an expired certificate. The operator reports upcoming expiry through metrics, logs and alerts (see [xDS serving certificate]({{< relref "../howto/monitoring-prometheus#xds-serving-certificate" >}})); expiry does not affect operator readiness.
+
+### Operator-minted certificate
+
+`tls.selfSigned.enabled=true` moves the job into the operator: at startup it mints a CA and a serving certificate, stores both in the Secret named by `tls.selfSigned.secretName` (default `<fullname>-xds-cert`), and writes them to an emptyDir the Deployment mounts at `/etc/coraza-tls`. Helm renders no key material and the cluster issues nothing, so this is the only mode that works with no certificate issuer present at all — which is what an OLM bundle on vanilla Kubernetes has. It is what the published bundle uses.
+
+The Secret, not the local copy, is the source of truth. Every replica reads the same one, so they all serve a chain that verifies against the single CA published to Gateways; a replica that loses the race to create or renew adopts the winner's material rather than overwriting it. Renewal is a compare-and-swap on the stored `resourceVersion`.
+
+| Lifetime | Value | On expiry |
+|---|---|---|
+| CA | 10 years | Replaced wholesale; every Engine re-renders its EnvoyFilter to publish the new bundle |
+| Serving certificate | 1 year | Renewed under the same CA 30 days ahead, checked every 12 hours. Gateways see no change |
+
+The certificate covers every form of the operator Service name (`<fullname>`, `.<namespace>`, `.svc`, `.svc.cluster.local`), the `--xds-advertise-address` host, `localhost` and the loopback addresses. Add more with `tls.sans`, which is passed through as `--xds-self-signed-dns-names`; unlike the Helm-generated mode, changing it does take effect, because the operator notices the stored certificate no longer covers the configured names and renews it under the same CA.
+
+Deleting the Secret makes the operator mint a new CA on its next pass, which breaks Gateway trust until every Engine re-renders. Rotate the leaf instead by deleting only `tls.crt` from the Secret.
+
+This mode needs `get`, `create` and `update` on Secrets in the release namespace. The chart's Role grants them.
 
 ### OpenShift service CA
 

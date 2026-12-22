@@ -21,6 +21,17 @@ reused. For Argo CD and other render-only flows set tls.generate=false and
 provide tls.existingSecret (or manage the certificate with cert-manager).
 {{- end }}
 
+{{- if include "coraza-operator.tlsSelfSigned" . }}
+
+NOTE: the operator mints its own xDS CA and serving certificate at startup and
+keeps them in the Secret {{ include "coraza-operator.selfSignedSecretName" . }},
+which it alone owns. The CA lasts ten years; the serving certificate lasts a
+year and is renewed under the same CA, so Gateways never see the bundle change.
+Nothing is stored in the release, so `helm template`, Argo CD and other
+render-only flows are safe. Deleting that Secret makes the operator mint a new
+CA, and every Engine must then re-render its EnvoyFilter to publish it.
+{{- end }}
+
 {{- if .Values.istio.revision }}
 Istio integration is configured (revision: {{ .Values.istio.revision }}).
 {{- else }}

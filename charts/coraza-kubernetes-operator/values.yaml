@@ -220,6 +220,26 @@ tls:
     # null follows openshift.enabled (on for OpenShift unless existingSecret
     # is set); true or false forces it. Only works on OpenShift.
     enabled: null
+  # Let the operator mint and renew its own CA and serving certificate at
+  # startup, keeping them in a Secret it owns and writing them to an emptyDir
+  # the Deployment mounts at /etc/coraza-tls. This is the only mode that needs
+  # neither Helm nor a cluster certificate issuer, so it is what the OLM bundle
+  # and static manifests use; on a plain Kubernetes cluster the service CA
+  # issues nothing and the operator would wait forever for a Secret.
+  #
+  # The CA lasts ten years and the serving certificate one, renewed under the
+  # same CA 30 days ahead of expiry, so Gateways never see the bundle change.
+  # Every replica reads the same Secret, so they all serve a chain the
+  # published CA verifies. Needs get/create/update on Secrets in the release
+  # namespace, which the chart's Role grants.
+  #
+  # Takes precedence over serviceCA and generate. Incompatible with
+  # existingSecret: the operator would overwrite a Secret it does not own.
+  selfSigned:
+    enabled: false
+    # Secret the operator creates and renews. Empty uses <fullname>-xds-cert.
+    # It must not name a Secret written by anything else.
+    secretName: ""
 
 networkPolicy:
   # The operator only opens outbound connections to the Kubernetes API server.
