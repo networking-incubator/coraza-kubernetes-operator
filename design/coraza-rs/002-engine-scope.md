@@ -74,7 +74,7 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | `FULL_REQUEST` | Yes | No | A second copy of the whole request. Use the variables for its parts |
 | `GEO`, `IP`, `SESSIONID`, `USERID` and other variables that never get a value | Accepted, no effect | No | See [Variables that are always empty](#variables-that-are-always-empty) |
 | **Extending the engine** | | | |
-| Custom operators, actions, transformations, body parsers | Yes | No | Host code must not decide the result of a rule. The debug logger is the only host code that runs during evaluation. Go projects do use this, so it is a real loss |
+| Custom operators, actions, transformations, body parsers | Yes | No | A connector cannot add its own code to rules, so rules give the same result in every connector. Some Go projects use this, for example for GeoIP and rate limits, so it is a real loss. We can add it back when a connector needs it |
 | Custom audit writers and formatters | Yes | No | The connector has the log entry |
 | HTTP server middleware | Yes | No | That is the job of a connector |
 | Choice of when a rule runs (multiphase) | Build option | Always on | See [One way to run rules](#one-way-to-run-rules) |
@@ -426,6 +426,7 @@ How to mask is an [open question](#masking-headers-log-data-and-the-uri).
 ### Debug log
 
 - The connector passes a debug logger, or there is no debug log.
+- The debug logger is the only connector code that the engine calls while rules run. It cannot change the result of a rule.
 - The debug level stays a setting of `WafConfig`, for the library only. The `Engine` has no field for it, as 004 says.
 
 ### One way to run rules
