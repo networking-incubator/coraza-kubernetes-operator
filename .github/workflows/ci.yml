@@ -248,8 +248,7 @@ jobs:
       - name: verify go module integrity
         run: |
           go mod verify
-          cd tools/github_project_manager && go mod verify
-          cd ../grafana-dashboards && go mod verify
+          cd tools/grafana-dashboards && go mod verify
 
       - name: run tools tests
         run: make test.tools
