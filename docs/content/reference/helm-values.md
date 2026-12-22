@@ -132,7 +132,7 @@ To force a leaf renewal, blank the stored certificate and let the operator sign 
 kubectl patch secret <secret-name> -n <namespace> --type merge -p '{"data":{"tls.crt":""}}'
 ```
 
-Set the value empty rather than removing the key: Kubernetes rejects a `kubernetes.io/tls` Secret that has no `tls.crt`. The operator picks it up on its next 12-hour pass, or immediately on restart. The CA is untouched, so Gateways notice nothing.
+Set the value empty rather than removing the key: Kubernetes rejects a `kubernetes.io/tls` Secret that has no `tls.crt`. The operator picks it up on its next 12-hour pass, or immediately on restart. The CA is untouched, so Gateways notice nothing — unless the CA is itself inside its last 30 days, in which case see the exception below.
 
 **Replacing the CA needs a restart, and a restart alone will not do it.** A running operator never mints a CA; it reports an error on each pass instead. That is deliberate: the listener caches the CA bundle it read at startup and the Engine reconciler publishes that copy into every EnvoyFilter, so a replica that quietly switched CAs would serve a chain its own Gateways could not verify, with nothing to retract it. For the same reason a running replica refuses material whose CA another replica replaced.
 
@@ -140,8 +140,9 @@ A restart only mints a CA when the stored one is missing or unusable — otherwi
 
 - **Intentional rotation.** Delete the Secret (or blank its `ca.crt` and `ca.key`), then restart every replica. One mints the new CA and the rest adopt it.
 - **Recovery after the Secret was lost.** Restart every replica. Nothing else is needed; the first one to start mints a new CA.
+- **The CA's last 30 days.** The stored CA can no longer sign a certificate that outlives the renewal window, so it counts as unusable. A running replica stops renewing the leaf and reports an error on every pass; a restart replaces the CA even though it has not expired. Treat a restart in this window as a CA rotation, and watch `coraza_xds_ca_not_after_seconds` so it does not come as a surprise.
 
-Either way, let the Engines reconcile afterwards to publish the new bundle. Gateways fail ECDS TLS until they receive it.
+Restart the replicas in quick succession. Once one has minted a new CA, the others refuse the new material until they restart too, and keep serving under the old one. Either way, let the Engines reconcile afterwards to publish the new bundle; Gateways fail ECDS TLS until they receive it.
 
 This mode needs `get`, `create` and `update` on Secrets in the release namespace. The chart's Role grants them.
 

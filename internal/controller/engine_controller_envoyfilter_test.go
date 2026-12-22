@@ -617,6 +617,26 @@ func TestBuildEnvoyFilterAssetHostIPv6NormalizesSAN(t *testing.T) {
 	assert.Equal(t, "::1", nestedString(t, sanMatcher, "matcher", "exact"))
 }
 
+// An address written with its root label is still an address. net.ParseIP
+// rejects the trailing dot, so without trimming it the host would fall
+// through to the DNS branch and demand a DNS SAN spelled "192.0.2.10." —
+// which no issuer writes, leaving the asset channel permanently unsatisfied.
+func TestBuildEnvoyFilterAssetHostIPWithRootLabelUsesIPSAN(t *testing.T) {
+	artifact, _ := newEnvoyFilterTestArtifact(t)
+	ef, err := buildEnvoyFilter(newEnvoyFilterTestEngine(), artifact,
+		render.BinaryRef{URL: "https://192.0.2.10./plugin.wasm"},
+		EnvoyFilterConfig{AdvertiseAddress: envoyFilterTestAdvertise, CAPEM: []byte(envoyFilterTestCA)}, "fail")
+	require.NoError(t, err)
+
+	cluster := nestedMap(t, asMap(t, nestedSlice(t, ef.Object, "spec", "configPatches")[0]), "patch", "value")
+	sanMatchers := nestedSlice(t, cluster, "transport_socket", "typed_config",
+		"common_tls_context", "validation_context", "match_typed_subject_alt_names")
+	require.Len(t, sanMatchers, 1)
+	sanMatcher := asMap(t, sanMatchers[0])
+	assert.Equal(t, "IP_ADDRESS", nestedString(t, sanMatcher, "san_type"))
+	assert.Equal(t, "192.0.2.10", nestedString(t, sanMatcher, "matcher", "exact"))
+}
+
 func TestBuildEnvoyFilterErrors(t *testing.T) {
 	artifact, binary := newEnvoyFilterTestArtifact(t)
 	engine := newEnvoyFilterTestEngine()

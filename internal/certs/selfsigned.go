@@ -33,6 +33,8 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -200,6 +202,18 @@ func (m Material) Check(dnsNames []string, ips []net.IP, deadline time.Time) err
 	}
 
 	for _, name := range dnsNames {
+		if strings.HasSuffix(name, ".") {
+			// VerifyHostname trims the root label before matching, so it
+			// cannot tell this spelling from the trimmed one and a
+			// certificate carrying only the trimmed name would look
+			// complete. The asset cluster matches its host with an anchored
+			// literal regex, so the exact spelling has to be present or that
+			// channel fails until some unrelated renewal happens to add it.
+			if !slices.Contains(leaf.DNSNames, name) {
+				return fmt.Errorf("serving certificate does not carry %q exactly", name)
+			}
+			continue
+		}
 		if err := leaf.VerifyHostname(name); err != nil {
 			return fmt.Errorf("serving certificate does not cover %q: %w", name, err)
 		}

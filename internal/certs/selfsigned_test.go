@@ -157,6 +157,30 @@ func TestCheckRejectsUnusableMaterial(t *testing.T) {
 	}
 }
 
+// VerifyHostname trims the root label before matching, so it cannot tell
+// "waf.example.com." from "waf.example.com". Check has to demand the exact
+// spelling, or a certificate predating the configuration change looks
+// complete and is never renewed to carry it — while the asset cluster's
+// anchored literal matcher keeps rejecting it.
+func TestCheckDemandsTheExactRootDottedName(t *testing.T) {
+	now := testNow()
+	trimmedOnly, err := Generate([]string{"waf.example.com"}, nil, now)
+	require.NoError(t, err)
+
+	// Go itself accepts the dotted name against the trimmed SAN, which is
+	// exactly why Check cannot lean on it.
+	require.NoError(t, leafOf(t, trimmedOnly).VerifyHostname("waf.example.com."))
+
+	require.ErrorContains(t,
+		trimmedOnly.Check([]string{"waf.example.com."}, nil, now),
+		`does not carry "waf.example.com." exactly`)
+
+	// Carrying both spellings satisfies both.
+	both, err := Generate([]string{"waf.example.com", "waf.example.com."}, nil, now)
+	require.NoError(t, err)
+	require.NoError(t, both.Check([]string{"waf.example.com", "waf.example.com."}, nil, now))
+}
+
 func TestRenewKeepsTheCAAndRefreshesTheLeaf(t *testing.T) {
 	now := testNow()
 	original, err := Generate(testNames, testIPs, now)
