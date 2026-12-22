@@ -141,7 +141,7 @@ CRS causes the third case if we only delete the parser, because rule 901340 forc
 
 - It reads fields, part headers, file names and file sizes, in memory. It stores no files.
 - It does not inspect the content of a file. The user page must say this.
-- **It refuses a body that applications can read in different ways**, instead of guessing what each one does. The list is [below](#which-multipart-bodies-are-refused). This is part of the "broken requests" setting of 001, so it needs no rule. The cost is that a few unusual but valid clients get a 400.
+- **It refuses a fixed list of bodies that applications can read in different ways**, instead of guessing what each one does. The list is [below](#which-multipart-bodies-are-refused). This is part of the "broken requests" setting of 001, so it needs no rule. The cost is that a few unusual but valid clients get a 400.
 - A request with more than 100 files counts as a broken request. The number is fixed, not a setting. When "broken requests" are not refused, more files pass, and rules still see all their names and sizes.
 
 **File uploads in Envoy** stay refused by default, in both connectors. A setting of the `Engine` allows them, with the values `Refuse` (the default) and `Allow`. Then the fields, the file names and the sizes are still inspected, and the content of the files is not. Today, while the engine blocks, the only way to accept an upload is to turn off body inspection for that path, which also stops the inspection of the fields.
@@ -160,6 +160,7 @@ The list is everything that sets `MULTIPART_STRICT_ERROR` in Go Coraza 3.9.0, an
 | Data after the last boundary | Flagged | Not flagged |
 | A part header split over two lines | Flagged | Not flagged |
 | A part with no name, whose value is not in `ARGS` | Not flagged | Not flagged |
+| A file part with only `filename*`, and no `filename` | Flagged | Not flagged |
 | A boundary with an open quote, or that is not in the body | Flagged | Flagged |
 | No final boundary | Flagged | Flagged |
 | A part header with no colon, or with a control character | Flagged | Flagged |
@@ -168,6 +169,8 @@ The list is everything that sets `MULTIPART_STRICT_ERROR` in Go Coraza 3.9.0, an
 coraza-rs also flags a repeated part header, invalid quoting and a malformed file name, as Go does.
 
 These bodies are not refused: a boundary in quotes, a space before the `=` or after the boundary line, and LF line endings everywhere. Both engines read their fields.
+
+A file part whose `filename` and `filename*` are different is not refused either, because some clients send a plain name and a UTF-8 version of it. **Rules must see both names**, in `FILES` and `MULTIPART_FILENAME`, as in Go. Then a rule that looks for `shell.php` finds it, whichever name the application uses. Both engines already do this for `FILES`.
 
 If the users of coraza-rs never send multipart forms, refusing all of them becomes a good option. We have no numbers on that.
 
@@ -486,7 +489,7 @@ A lint rejects calls to files, network, processes and the environment in the eng
 - The capability manifest drops the removed features. Today it wrongly says that `DURATION`, `FULL_REQUEST_LENGTH`, `URLENCODED_ERROR` and `MULTIPART_DATA_AFTER` are implemented, and that Go never fills `AUTH_TYPE`, `PATH_INFO`, `REMOTE_HOST` and `FULL_REQUEST`.
 - The difference ledger lists each removal as intentional.
 - Tests of removed features are deleted. Tests that use an audit callback to look at a result use `finish()`.
-- New tests cover an attack in the path with `@restpath` and multiphase, multipart bodies that applications read in different ways, a request with more than 100 files, uploads allowed and refused with each engine mode and "broken requests" value, an attack in a field next to an allowed upload, each variable that the engine starts to fill, each new load error in each place where a rule can name the feature, a rule that blocks with `nolog` or `noauditlog`, `outcome` after a mode change and after a `deny` in phase 5, data leak rules on a JSON response, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
+- New tests cover an attack in the path with `@restpath` and multiphase, multipart bodies that applications read in different ways, a file part with two different names, a request with more than 100 files, uploads allowed and refused with each engine mode and "broken requests" value, an attack in a field next to an allowed upload, each variable that the engine starts to fill, each new load error in each place where a rule can name the feature, a rule that blocks with `nolog` or `noauditlog`, `outcome` after a mode change and after a `deny` in phase 5, data leak rules on a JSON response, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
 - The FTW and e2e tests must pass, as design 004 requires.
 - The CRS tests run with multiphase. This needs a fix first: the runner refuses the CRS file `920539.yaml`, because all its tests are commented out.
 - `coraza/README.md`, `docs/ci.md`, `ftw-runner/README.md` and the CI jobs for the removed features are updated.
