@@ -29,10 +29,10 @@ The framework has three layers:
 | `HTTPBIN_IMAGE` | Override the default go-httpbin backend image |
 | `ARTIFACTS_DIR` | If set, write diagnostic dumps (YAML, logs, events) to this directory on test failure |
 
-For an OpenShift OLM install (operator in `openshift-waf`, Istio control plane in `openshift-ingress`, no `coraza-system` namespace), pass the install's namespace and Gateway API profile. Clear `KIND_CLUSTER_NAME` (`KIND_CLUSTER_NAME= make ...`) when the kubeconfig already targets the external cluster.
+For an OpenShift OLM install (operator in `openshift-waf`, Istio control plane in `openshift-ingress`, no `coraza-system` namespace), clear `KIND_CLUSTER_NAME` so `KUBECONFIG` targets the external cluster and pass the install's namespace and Gateway API profile:
 
 ```bash
-OPERATOR_NAMESPACE=openshift-waf GATEWAY_CLASS=openshift-default ISTIO_GATEWAY_REVISION=openshift-gateway make test.integration
+KIND_CLUSTER_NAME= OPERATOR_NAMESPACE=openshift-waf GATEWAY_CLASS=openshift-default ISTIO_GATEWAY_REVISION=openshift-gateway make test.integration
 ```
 
 Engines built by the framework always use the operator's bundled module; there

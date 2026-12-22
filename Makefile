@@ -478,7 +478,7 @@ test.coverage.ci:
 	echo "Total: $${total}%"
 
 .PHONY: test.integration
-test.integration: container-engine-detect
+test.integration: $(if $(KIND_CLUSTER_NAME),container-engine-detect)
 	go clean -testcache
 	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
 		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \
@@ -486,7 +486,7 @@ test.integration: container-engine-detect
 		go test -tags=integration -parallel 1 ./test/integration/... -v
 
 .PHONY: test.e2e
-test.e2e: container-engine-detect
+test.e2e: $(if $(KIND_CLUSTER_NAME),container-engine-detect)
 	go clean -testcache
 	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
 		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \

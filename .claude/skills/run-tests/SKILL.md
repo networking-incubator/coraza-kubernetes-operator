@@ -110,10 +110,10 @@ make test.conformance    # Conformance tests (also runs coreruleset parity check
 make test.e2e            # End-to-end tests
 ```
 
-For an OpenShift OLM install (operator in `openshift-waf`, no `coraza-system` namespace), also set the install's namespace and Gateway API profile, and clear `KIND_CLUSTER_NAME` for external clusters:
+For an OpenShift OLM install (operator in `openshift-waf`, no `coraza-system` namespace), clear `KIND_CLUSTER_NAME` so `KUBECONFIG` targets the external cluster and pass the install's namespace and Gateway API profile:
 
 ```bash
-OPERATOR_NAMESPACE=openshift-waf GATEWAY_CLASS=openshift-default ISTIO_GATEWAY_REVISION=openshift-gateway make test.integration
+KIND_CLUSTER_NAME= OPERATOR_NAMESPACE=openshift-waf GATEWAY_CLASS=openshift-default ISTIO_GATEWAY_REVISION=openshift-gateway make test.integration
 ```
 
 If the Kind cluster does not exist yet:

@@ -145,6 +145,9 @@ func istiodNamespaces(ctx context.Context, client kubernetes.Interface, revision
 
 	seen := make(map[string]struct{})
 	for i := range pods.Items {
+		if pods.Items[i].DeletionTimestamp != nil || !isPodReady(&pods.Items[i]) {
+			continue
+		}
 		podRevision := pods.Items[i].Labels[istioRevisionLabel]
 		if namedRevision {
 			if podRevision != revision {

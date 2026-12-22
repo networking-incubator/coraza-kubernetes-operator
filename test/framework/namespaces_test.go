@@ -83,7 +83,25 @@ func istiodPod(namespace, revision string, suffix ...string) *corev1.Pod {
 			Name:      name,
 			Labels:    labels,
 		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			}},
+		},
 	}
+}
+
+func terminatingPod(pod *corev1.Pod) *corev1.Pod {
+	now := metav1.Now()
+	pod.DeletionTimestamp = &now
+	return pod
+}
+
+func failedPod(pod *corev1.Pod) *corev1.Pod {
+	pod.Status = corev1.PodStatus{Phase: corev1.PodFailed}
+	return pod
 }
 
 func TestResolveIstioRootNamespace(t *testing.T) {
@@ -189,6 +207,28 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 				istiodPod("other-system", "coraza"),
 				meshConfigMap("coraza-system", "istio-coraza", "coraza-system"),
 				meshConfigMap("other-system", "istio-coraza", "other-root"),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "terminating or failed istiod pods in other namespaces are ignored",
+			revision: "coraza",
+			objects: []runtime.Object{
+				istiodPod("coraza-system", "coraza"),
+				terminatingPod(istiodPod("old-system", "coraza")),
+				failedPod(istiodPod("failed-system", "coraza")),
+				meshConfigMap("coraza-system", "istio-coraza", "coraza-system"),
+				meshConfigMap("old-system", "istio-coraza", "stale-root"),
+			},
+			want: "coraza-system",
+		},
+		{
+			name:     "terminating istiod pod cannot select a stale namespace",
+			revision: "coraza",
+			objects: []runtime.Object{
+				terminatingPod(istiodPod("old-system", "coraza")),
+				meshConfigMap("old-system", "istio-coraza", "stale-root"),
+				meshConfigMap("coraza-system", "istio-coraza", "coraza-system"),
 			},
 			wantErr: true,
 		},
