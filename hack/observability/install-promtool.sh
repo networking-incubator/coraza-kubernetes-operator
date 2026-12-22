@@ -8,8 +8,14 @@ set -euo pipefail
 INSTALL_DIR="${INSTALL_DIR:-${GOBIN:-${HOME}/.local/bin}}"
 mkdir -p "${INSTALL_DIR}"
 
-OS="$(go env GOOS)"
-ARCH="$(go env GOARCH)"
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$(uname -m)" in
+  x86_64|amd64)  ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  ppc64le)       ARCH=ppc64le ;;
+  s390x)         ARCH=s390x ;;
+  *)             echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
 PROM_ARCHIVE="prometheus-${PROM_VERSION}.${OS}-${ARCH}.tar.gz"
 PROM_URL="https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/${PROM_ARCHIVE}"
 
