@@ -49,8 +49,8 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | `ctl` to remove or change rules | Yes | Yes | The settings that `ctl` accepts are in 001 |
 | `ctl:forceResponseBodyVariable`, `ctl:responseBodyProcessor` | Yes | No | The content types to inspect are a setting |
 | `t:sha1` | Yes | Yes, but not in a `fips` build | CRS uses it. See [The `fips` feature](#the-fips-feature) |
-| `t:md5` | Yes | No | Not used by CRS |
-| `@validateSchema` | Yes | No | Large dependency, opens files. To reconsider |
+| `t:md5` | Yes | No | Not used by CRS. A rule that compares with a list of MD5 values has no replacement |
+| `@validateSchema` | Yes | No | Its dependency is too large. It can be added again, see [Why `@validateSchema` leaves for now](#why-validateschema-leaves-for-now) |
 | `@restpath`, `ARGS_PATH` | Yes | Yes | See [Why `@restpath` stays](#why-restpath-stays) |
 | `@validateNid` | Yes | No | Covers only two countries. Use `@rx`, without the check digit |
 | **I/O** | | | |
@@ -65,7 +65,7 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | Time zone of `TIME*` variables | Local | UTC | Same result on every host |
 | **Accepted by Coraza without doing the job** | | | |
 | `exec` | Accepted without a script, no effect. With a script, a load error | No | The engine starts no programs |
-| `@geoLookup` | Accepted, always matches | No | The proxy adds the country as a header |
+| `@geoLookup` | Only with a plugin, such as `coraza-geoip`. Without it, accepted and always matches | No | The proxy adds the country as a header, and removes any copy that the client sends |
 | `initcol` | Accepted, no effect | Accepted, no effect, with a warning | CRS has a rule with it |
 | `expirevar` | Accepted, no effect | No | Needs storage across requests |
 | `DURATION`, `RESPONSE_XML` | Accepted, no effect | No | Never have a real value |
@@ -73,7 +73,7 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | `FULL_REQUEST` | Yes | No | A second copy of the whole request. Use the variables for its parts |
 | `GEO`, `IP`, `SESSIONID`, `USERID` and other variables that never get a value | Accepted, no effect | No | See [Variables that are always empty](#variables-that-are-always-empty) |
 | **Extending the engine** | | | |
-| Custom operators, actions, transformations, body parsers | Yes | No | Host code must not decide the result of a rule. The debug logger is the only host code that runs during evaluation |
+| Custom operators, actions, transformations, body parsers | Yes | No | Host code must not decide the result of a rule. The debug logger is the only host code that runs during evaluation. Go projects do use this, so it is a real loss |
 | Custom audit writers and formatters | Yes | No | The connector has the log entry |
 | HTTP server middleware | Yes | No | That is the job of a connector |
 | Choice of when a rule runs (multiphase) | Build option | Always on | See [One way to run rules](#one-way-to-run-rules) |
@@ -191,12 +191,34 @@ Request times showed no steady difference. The cost is memory while loading: the
 
 | Removed | Notes |
 | :-- | :-- |
-| `@validateSchema`, the `validate-schema` feature and the `jsonschema` dependency | [coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) decides if it comes back |
-| Time zone code | `TIME*` variables use UTC. A rule about office hours must be written in UTC |
-| `register_operator`, `register_transformation`, `register_action`, `register_body_processor` | Only tests use them |
-| `@validateNid`, `t:md5` | |
+| `@validateSchema`, the `validate-schema` feature and the `jsonschema` dependency | See [Why `@validateSchema` leaves for now](#why-validateschema-leaves-for-now) |
+| Time zone code | `TIME*` variables use UTC. A rule about office hours must be written in UTC, and shifts by an hour when daylight saving time changes. The user page must say this |
+| `register_operator`, `register_transformation`, `register_action`, `register_body_processor` | In coraza-rs only tests use them. In Go, public projects use them for GeoIP, rate limits and their own operators. We can add one back when a connector needs it |
+| `@validateNid`, `t:md5` | `@validateNid` checks Chilean and US identity numbers, and `@rx` cannot check the Chilean check digit. `t:sha1` stays |
 | `case_sensitive_args_keys` | |
 | `WafConfig` fields `web_app_id`, `sensor_id`, `server_signature`, `collection_timeout`, `data_dir`, `request_body_no_files_limit`, `upload_file_mode` | They have no effect on filtering. 001 must not list them |
+
+### Why `@validateSchema` leaves for now
+
+A schema describes what a valid JSON body looks like, and refuses everything else. CRS looks for known attacks. They complement each other, so this is a real loss.
+
+We tested one example API with a strict schema:
+
+| Requests | Stopped by CRS defaults | Stopped by the schema |
+| :-- | :-- | :-- |
+| 11 invalid requests, such as an extra `isAdmin` field or a negative age | 2 | 11 |
+| 1669 CRS test payloads in a strict `name` field | 1157 | 1523 |
+| The same payloads in a free text field | 1157 | 6 |
+
+It leaves because of its cost. The `jsonschema` dependency makes the `envoy-coraza` WASM module grow from 3.6 MB to 8.8 MB, and the engine from 37 to 78 packages. No Envoy user loses it: `envoy-coraza` is already built without it, and the operator already refuses rules that use it.
+
+**We can add it again when a user requires it.** Speed and I/O are not a problem: it added about 3 µs for a small body, and the schema can come from memory. The new version must:
+
+- Read the schema from the rule data in memory, never from a file.
+- Avoid a large dependency. A small validator for the common keywords may be enough.
+- Refuse to load a schema that uses a keyword it does not support.
+
+Until then, a rule that uses it is a load error. [coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) tracks the request.
 
 ### Features that load but do nothing
 
@@ -204,7 +226,7 @@ These become load errors. CRS uses none of them. The last column says what a use
 
 | Feature | What it is for | Why it does nothing today | What a user loses |
 | :-- | :-- | :-- | :-- |
-| `@geoLookup` | Find the country of an IP | No database. It always matches, so a `deny` rule with it blocks everybody | Nothing. A proxy can add the country as a header |
+| `@geoLookup` | Find the country of an IP | No database. It always matches, so a `deny` rule with it blocks everybody | Nothing that works in coraza-rs today. In Go it works with the `coraza-geoip` plugin. Here the proxy adds the country as a header, and must remove any copy that the client sends |
 | `exec` | Run a script when a rule matches | Never written, in Go too | Nothing. It is also what this design forbids |
 | `expirevar` | Forget a stored value after some time | Only useful with storage across requests | Nothing |
 | `setenv`, `ENV` | Give a value to the web server, mainly Apache | The value stays inside the transaction, in Go too | A second name for `TX`. Use `setvar:tx.*` |
@@ -461,10 +483,6 @@ To decide:
 ### Body spilling
 
 Tracked in [coraza-rs #282](https://github.com/networking-incubator/coraza-rs/issues/282). When the engine can accept a body in pieces, check again if spilling to disk helps a native connector. This needs measurements.
-
-### `@validateSchema`
-
-[coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) decides if it comes back, and how: with a smaller dependency, or outside the engine.
 
 ### The `fips` feature
 
