@@ -47,6 +47,20 @@ func NewCASource(path string, logger logr.Logger) *CASource {
 	return &CASource{path: path, logger: logger}
 }
 
+// NewStaticCASource returns a source over a bundle already held in memory, for
+// the self-signed mode where nothing is ever read from disk. It reads no file,
+// so an empty or unparsable bundle stays empty instead of being retried.
+func NewStaticCASource(caPEM []byte, logger logr.Logger) *CASource {
+	if logger.GetSink() == nil {
+		logger = logr.Discard()
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		caPEM = nil
+	}
+	return &CASource{logger: logger, pem: caPEM}
+}
+
 // PEM returns the CA bundle, reading the file when it is not cached yet. It
 // returns nil while the file is missing or holds no certificate.
 func (c *CASource) PEM() []byte {

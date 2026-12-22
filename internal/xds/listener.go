@@ -117,6 +117,12 @@ type ListenerConfig struct {
 	CertName    string
 	KeyName     string
 	CAPath      string
+	// Certificate and CAPEM, when both set, are served straight from memory
+	// and CertDir, CertName, KeyName and CAPath are not read at all. This is
+	// the self-signed mode: nothing watches for a replacement, because nothing
+	// can replace an in-process key pair.
+	Certificate *tls.Certificate
+	CAPEM       []byte
 }
 
 // Listener binds one TLS listener. ALPN h2 connections carry gRPC and the
@@ -129,7 +135,7 @@ type Listener struct {
 	h2      *http2.Server
 	grpc    *grpc.Server
 	http    *http.Server
-	certs   *certWatcher
+	certs   certSource
 	ca      *CASource
 	expiry  *certificateExpiry
 	logger  logr.Logger
@@ -154,15 +160,29 @@ func NewListener(config ListenerConfig, server *Server, handler *AssetHandler, l
 	limits = limits.WithDefaults()
 
 	expiry := newCertificateExpiry(server.Metrics, logger)
-	certs := newCertWatcher(config.CertDir, config.CertName, config.KeyName, expiry.observeServingCert, logger)
 
-	// The CA is loaded on demand and cached by CASource. Ready retries a
-	// missing or unparsable bundle so a late-mounted Secret recovers, and the
-	// Engine reconciler shares the same source so new EnvoyFilters carry it.
-	ca := NewCASource(config.CAPath, logger)
-	ca.onLoad = expiry.observeCA
-	if ca.PEM() == nil {
-		logger.Error(errors.New("no certificate found"), "Failed to read the xDS CA bundle", "path", config.CAPath)
+	var certs certSource
+	var ca *CASource
+	if config.Certificate != nil && len(config.CAPEM) > 0 {
+		// Self-signed mode. Both halves were minted together in this process,
+		// so there is nothing to watch and nothing to retry: the expiry gauges
+		// are seeded once, here.
+		certs = staticCert{cert: config.Certificate}
+		ca = NewStaticCASource(config.CAPEM, logger)
+		expiry.observeServingCert(certs.GetCertificate)
+		expiry.observeCA(config.CAPEM)
+	} else {
+		certs = newCertWatcher(config.CertDir, config.CertName, config.KeyName, expiry.observeServingCert, logger)
+
+		// The CA is loaded on demand and cached by CASource. Ready retries a
+		// missing or unparsable bundle so a late-mounted Secret recovers, and
+		// the Engine reconciler shares the same source so new EnvoyFilters
+		// carry it.
+		ca = NewCASource(config.CAPath, logger)
+		ca.onLoad = expiry.observeCA
+		if ca.PEM() == nil {
+			logger.Error(errors.New("no certificate found"), "Failed to read the xDS CA bundle", "path", config.CAPath)
+		}
 	}
 
 	grpcServer := grpc.NewServer(
@@ -798,6 +818,40 @@ func (l *Listener) shutdown() {
 // -----------------------------------------------------------------------------
 // Certificate watcher
 // -----------------------------------------------------------------------------
+
+// certSource supplies the serving certificate to the TLS configuration and
+// to readiness. Two implementations exist: certWatcher over mounted files,
+// and staticCert over a key pair held in memory.
+type certSource interface {
+	GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	Ready() error
+	// Start runs any background work until ctx ends. It returns nil when
+	// there is none.
+	Start(ctx context.Context) error
+}
+
+// staticCert serves one key pair for the life of the process. It backs the
+// self-signed mode, where the certificate was minted in memory at startup and
+// nothing outside the process can replace it.
+type staticCert struct {
+	cert *tls.Certificate
+}
+
+// GetCertificate returns the one key pair this source was built with.
+func (s staticCert) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return s.cert, nil
+}
+
+// Ready reports whether a certificate is present.
+func (s staticCert) Ready() error {
+	if s.cert == nil {
+		return errors.New("xDS serving certificate is not loaded")
+	}
+	return nil
+}
+
+// Start has nothing to do: there is no file to watch.
+func (s staticCert) Start(context.Context) error { return nil }
 
 // certWatcher serves the xDS certificate via controller-runtime's
 // certwatcher (fsnotify with an interval fallback). certwatcher.New rejects

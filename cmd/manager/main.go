@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -39,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -133,20 +131,14 @@ func main() {
 		return
 	}
 
-	// The certificate has to exist before the xDS listener is constructed: it
-	// reads the serving key pair and caches the CA bundle it hands to the
-	// Engine reconciler. This runs on every replica and writes through one
-	// shared Secret, so they all serve a chain the published CA verifies.
-	certProvisioner, err := buildCertProvisioner(cfg, podNamespace, kubeClient)
+	// Minted before the xDS listener is constructed, because the listener
+	// takes both the serving key pair and the CA bundle it hands to the
+	// Engine reconciler. Zero value when the flag is off, and then the
+	// listener reads its files as usual.
+	selfSigned, err := buildSelfSignedCert(cfg, podNamespace)
 	if err != nil {
-		setupLog.Error(err, "unable to configure the self-signed xDS certificate")
+		setupLog.Error(err, "unable to mint the self-signed xDS certificate")
 		os.Exit(1)
-	}
-	if certProvisioner != nil {
-		if err := certProvisioner.Ensure(ctx); err != nil {
-			setupLog.Error(err, "unable to provision the self-signed xDS certificate")
-			os.Exit(1)
-		}
 	}
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
@@ -173,6 +165,8 @@ func main() {
 		CertName:      cfg.xdsCertName,
 		KeyName:       cfg.xdsKeyName,
 		CAPath:        cfg.xdsCAPath,
+		Certificate:   selfSigned.TLSCertificate(),
+		CAPEM:         selfSigned.CAPEM,
 		Limits:        cfg.xdsLimits,
 		Registry:      metrics.Registry,
 		Logger:        ctrl.Log.WithName("xds"),
@@ -201,12 +195,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if certProvisioner != nil {
-		if err := mgr.Add(certProvisioner); err != nil {
-			setupLog.Error(err, "unable to add the self-signed certificate runnable")
-			os.Exit(1)
-		}
-	}
 	if err := mgr.Add(xdsDeps.Listener); err != nil {
 		setupLog.Error(err, "unable to add xDS listener runnable")
 		os.Exit(1)
@@ -271,7 +259,6 @@ type config struct {
 	// cert-manager, the OpenShift service CA or a Helm-minted Secret must
 	// keep using it.
 	xdsSelfSignedCert     bool
-	xdsSelfSignedSecret   string
 	xdsSelfSignedDNSNames string
 
 	// Cluster rule policy, applied to RuleSet content not accepted yet.
@@ -344,11 +331,10 @@ func parseFlags() config {
 // and turning this on there would mint a second, conflicting CA.
 func addSelfSignedFlags(fs *flag.FlagSet, cfg *config) {
 	fs.BoolVar(&cfg.xdsSelfSignedCert, "xds-self-signed-cert", false,
-		"Generate and renew a self-signed xDS CA and serving certificate, storing them in a Secret the operator owns "+
-			"and writing them to --xds-cert-path and --xds-ca-path, which must then be on a writable volume. "+
-			"Leave off when cert-manager, the OpenShift service CA or Helm supplies the certificate")
-	fs.StringVar(&cfg.xdsSelfSignedSecret, "xds-self-signed-secret", "",
-		"The Secret the self-signed xDS material is stored in; defaults to <operator-service-name>-xds-cert")
+		"Mint a self-signed xDS CA and serving certificate in memory at startup, instead of reading "+
+			"--xds-cert-path and --xds-ca-path. Nothing is stored and nothing is renewed: a restart mints a new CA "+
+			"and every EnvoyFilter is re-rendered with it. Intended for trying the operator out where neither "+
+			"cert-manager nor the OpenShift service CA is available; not for production")
 	fs.StringVar(&cfg.xdsSelfSignedDNSNames, "xds-self-signed-dns-names", "",
 		"Comma-separated extra DNS names added to the self-signed serving certificate, "+
 			"on top of the operator Service names and the xDS advertise address")
@@ -370,7 +356,7 @@ func (cfg config) validateStartup(podNamespace string) error {
 		return err
 	}
 	if cfg.xdsSelfSignedCert {
-		if _, err := cfg.selfSignedConfig(podNamespace); err != nil {
+		if _, _, err := cfg.selfSignedNames(podNamespace); err != nil {
 			return err
 		}
 	}
@@ -409,31 +395,17 @@ func (cfg config) serviceName() string {
 	return cfg.operatorName
 }
 
-// selfSignedConfig builds the provisioner configuration from the flags. It
-// leaves Client and Logger unset so validateStartup can reject a bad
-// configuration before the operator connects to anything.
-func (cfg config) selfSignedConfig(podNamespace string) (certs.ProvisionerConfig, error) {
+// selfSignedNames resolves the subject alternative names a minted certificate
+// has to carry. It is separate from the minting so validateStartup can reject
+// an unusable configuration before anything else runs.
+func (cfg config) selfSignedNames(podNamespace string) ([]string, []net.IP, error) {
 	advertise, _, err := resolveAdvertiseEndpoints(cfg, podNamespace)
 	if err != nil {
-		return certs.ProvisionerConfig{}, err
+		return nil, nil, err
 	}
 	advertiseHost, _, err := net.SplitHostPort(advertise)
 	if err != nil {
-		return certs.ProvisionerConfig{}, fmt.Errorf("split the xDS advertise address %q: %w", advertise, err)
-	}
-
-	serviceName := cfg.serviceName()
-	secretName := cfg.xdsSelfSignedSecret
-	if secretName == "" {
-		if serviceName == "" {
-			return certs.ProvisionerConfig{}, errors.New(
-				"xds-self-signed-cert needs a Secret name: set --xds-self-signed-secret, --operator-service-name, or --operator-name")
-		}
-		secretName = serviceName + "-xds-cert"
-	}
-	if problems := utilvalidation.IsDNS1123Subdomain(secretName); len(problems) > 0 {
-		return certs.ProvisionerConfig{}, fmt.Errorf("xds-self-signed-secret %q is not a valid Secret name: %s",
-			secretName, strings.Join(problems, "; "))
+		return nil, nil, fmt.Errorf("split the xDS advertise address %q: %w", advertise, err)
 	}
 
 	var extra []string
@@ -442,33 +414,30 @@ func (cfg config) selfSignedConfig(podNamespace string) (certs.ProvisionerConfig
 			extra = append(extra, trimmed)
 		}
 	}
-	dnsNames, ips := certs.ServingNames(serviceName, podNamespace, advertiseHost, extra)
-
-	return certs.ProvisionerConfig{
-		Namespace:    podNamespace,
-		SecretName:   secretName,
-		DNSNames:     dnsNames,
-		IPs:          ips,
-		CertPath:     filepath.Join(cfg.xdsCertDir, cfg.xdsCertName),
-		KeyPath:      filepath.Join(cfg.xdsCertDir, cfg.xdsKeyName),
-		CAPath:       cfg.xdsCAPath,
-		OperatorName: serviceName,
-	}, nil
+	dnsNames, ips := certs.ServingNames(cfg.serviceName(), podNamespace, advertiseHost, extra)
+	return dnsNames, ips, nil
 }
 
-// buildCertProvisioner returns the self-signed certificate provisioner, or a
-// nil provisioner when --xds-self-signed-cert is off.
-func buildCertProvisioner(cfg config, podNamespace string, kubeClient kubernetes.Interface) (*certs.Provisioner, error) {
+// buildSelfSignedCert mints the in-memory xDS certificate, or returns the zero
+// Material when --xds-self-signed-cert is off. It is a single shot: the
+// material is never stored, renewed or rotated, so a restart produces a new CA
+// and the Engine reconciler re-renders every EnvoyFilter with it.
+func buildSelfSignedCert(cfg config, podNamespace string) (certs.Material, error) {
 	if !cfg.xdsSelfSignedCert {
-		return nil, nil
+		return certs.Material{}, nil
 	}
-	provisionerConfig, err := cfg.selfSignedConfig(podNamespace)
+	dnsNames, ips, err := cfg.selfSignedNames(podNamespace)
 	if err != nil {
-		return nil, err
+		return certs.Material{}, err
 	}
-	provisionerConfig.Client = kubeClient
-	provisionerConfig.Logger = ctrl.Log.WithName("xds-certs")
-	return certs.NewProvisioner(provisionerConfig)
+	material, err := certs.Generate(dnsNames, ips, time.Now())
+	if err != nil {
+		return certs.Material{}, err
+	}
+	setupLog.Info("Minted a self-signed xDS certificate in memory; it is not production grade, "+
+		"use cert-manager or the OpenShift service CA instead where either is available",
+		"dnsNames", dnsNames, "ipAddresses", ips)
+	return material, nil
 }
 
 func resolveAdvertiseEndpoints(cfg config, podNamespace string) (string, string, error) {

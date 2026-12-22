@@ -17,13 +17,13 @@ limitations under the License.
 package main
 
 import (
+	"crypto/x509"
 	"flag"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/xds"
 )
@@ -51,12 +51,12 @@ func TestSelfSignedCertDefaultsOff(t *testing.T) {
 
 	assert.False(t, cfg.xdsSelfSignedCert)
 	assert.Equal(t, "false", fs.Lookup("xds-self-signed-cert").DefValue)
-	assert.Empty(t, cfg.xdsSelfSignedSecret)
 	assert.Empty(t, cfg.xdsSelfSignedDNSNames)
 
-	provisioner, err := buildCertProvisioner(selfSignedBaseConfig(), "coraza-system", k8sfake.NewSimpleClientset())
+	material, err := buildSelfSignedCert(selfSignedBaseConfig(), "coraza-system")
 	require.NoError(t, err)
-	assert.Nil(t, provisioner, "no provisioner may be built while the flag is off")
+	assert.Nil(t, material.TLSCertificate(), "no certificate may be minted while the flag is off")
+	assert.Empty(t, material.CAPEM)
 }
 
 func TestSelfSignedCertFlagsParse(t *testing.T) {
@@ -65,96 +65,120 @@ func TestSelfSignedCertFlagsParse(t *testing.T) {
 	addSelfSignedFlags(fs, &cfg)
 	require.NoError(t, fs.Parse([]string{
 		"--xds-self-signed-cert=true",
-		"--xds-self-signed-secret=coraza-xds-cert",
 		"--xds-self-signed-dns-names=a.example.com,b.example.com",
 	}))
 
 	assert.True(t, cfg.xdsSelfSignedCert)
-	assert.Equal(t, "coraza-xds-cert", cfg.xdsSelfSignedSecret)
 	assert.Equal(t, "a.example.com,b.example.com", cfg.xdsSelfSignedDNSNames)
 }
 
-func TestSelfSignedConfigDerivesSecretAndNames(t *testing.T) {
+// No Secret is involved any more, so there is no Secret-name flag to register.
+// Re-adding one would mean the operator needs Secret access again, which the
+// maintainers have ruled out for this feature.
+func TestSelfSignedCertHasNoSecretFlag(t *testing.T) {
+	cfg := config{}
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	addSelfSignedFlags(fs, &cfg)
+
+	assert.Nil(t, fs.Lookup("xds-self-signed-secret"))
+}
+
+func TestSelfSignedNamesCoverTheServiceForms(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
 	cfg.operatorServiceName = "coraza-operator"
 
-	provisionerConfig, err := cfg.selfSignedConfig("coraza-system")
+	dnsNames, _, err := cfg.selfSignedNames("coraza-system")
 	require.NoError(t, err)
 
-	assert.Equal(t, "coraza-operator-xds-cert", provisionerConfig.SecretName)
-	assert.Equal(t, "coraza-system", provisionerConfig.Namespace)
-	assert.Equal(t, "/etc/coraza-tls/tls.crt", provisionerConfig.CertPath)
-	assert.Equal(t, "/etc/coraza-tls/tls.key", provisionerConfig.KeyPath)
-	assert.Equal(t, "/etc/coraza-tls/ca.crt", provisionerConfig.CAPath)
-	assert.Contains(t, provisionerConfig.DNSNames, "coraza-operator.coraza-system.svc.cluster.local")
-	assert.Contains(t, provisionerConfig.DNSNames, "coraza-operator.coraza-system.svc")
+	assert.Contains(t, dnsNames, "coraza-operator.coraza-system.svc.cluster.local")
+	assert.Contains(t, dnsNames, "coraza-operator.coraza-system.svc")
+	assert.Contains(t, dnsNames, "coraza-operator.coraza-system")
+	assert.Contains(t, dnsNames, "coraza-operator")
 }
 
 // The certificate has to cover the address the EnvoyFilter actually dials,
 // which is not derived from the Service name when it is set explicitly.
-func TestSelfSignedConfigCoversAnExplicitAdvertiseAddress(t *testing.T) {
+func TestSelfSignedNamesCoverAnExplicitAdvertiseAddress(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
 	cfg.xdsAdvertiseAddress = "waf.example.com:9443"
 
-	provisionerConfig, err := cfg.selfSignedConfig("coraza-system")
+	dnsNames, _, err := cfg.selfSignedNames("coraza-system")
 	require.NoError(t, err)
-	assert.Contains(t, provisionerConfig.DNSNames, "waf.example.com")
+	assert.Contains(t, dnsNames, "waf.example.com")
 }
 
-func TestSelfSignedConfigAddsExtraDNSNames(t *testing.T) {
+// An advertise address given as an IP literal has to become an IP SAN: a
+// verifier matches anything that parses as an address against IP SANs only.
+func TestSelfSignedNamesTurnAnAdvertiseIPIntoAnIPSAN(t *testing.T) {
+	cfg := selfSignedBaseConfig()
+	cfg.xdsSelfSignedCert = true
+	cfg.xdsAdvertiseAddress = "10.0.0.7:18080"
+
+	dnsNames, ips, err := cfg.selfSignedNames("coraza-system")
+	require.NoError(t, err)
+	assert.NotContains(t, dnsNames, "10.0.0.7")
+	require.Condition(t, func() bool {
+		for _, ip := range ips {
+			if ip.String() == "10.0.0.7" {
+				return true
+			}
+		}
+		return false
+	}, "10.0.0.7 is missing from the IP SANs: %v", ips)
+}
+
+func TestSelfSignedNamesAddExtraDNSNames(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
 	cfg.xdsSelfSignedDNSNames = "alias.example.com, , second.example.com"
 
-	provisionerConfig, err := cfg.selfSignedConfig("coraza-system")
+	dnsNames, _, err := cfg.selfSignedNames("coraza-system")
 	require.NoError(t, err)
-	assert.Contains(t, provisionerConfig.DNSNames, "alias.example.com")
-	assert.Contains(t, provisionerConfig.DNSNames, "second.example.com")
-	assert.NotContains(t, provisionerConfig.DNSNames, "")
+	assert.Contains(t, dnsNames, "alias.example.com")
+	assert.Contains(t, dnsNames, "second.example.com")
+	assert.NotContains(t, dnsNames, "")
 }
 
-func TestSelfSignedConfigHonoursAnExplicitSecretName(t *testing.T) {
-	cfg := selfSignedBaseConfig()
-	cfg.xdsSelfSignedCert = true
-	cfg.xdsSelfSignedSecret = "my-own-secret"
-
-	provisionerConfig, err := cfg.selfSignedConfig("coraza-system")
-	require.NoError(t, err)
-	assert.Equal(t, "my-own-secret", provisionerConfig.SecretName)
-}
-
-// A bad name must stop the operator at startup, not when it first tries to
-// write and finds the API server rejecting it.
+// A configuration that cannot yield an advertise address must stop the
+// operator at startup, not at the first handshake.
 func TestSelfSignedStartupValidation(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
 	require.NoError(t, cfg.validateStartup("coraza-system"))
 
-	badName := cfg
-	badName.xdsSelfSignedSecret = "Not_A_Valid_Name"
-	assert.ErrorContains(t, badName.validateStartup("coraza-system"), "is not a valid Secret name")
-
 	noService := cfg
 	noService.operatorName = ""
-	noService.xdsAdvertiseAddress = "waf.example.com:18080"
-	assert.ErrorContains(t, noService.validateStartup("coraza-system"), "needs a Secret name")
+	assert.Error(t, noService.validateStartup("coraza-system"))
 
-	// The same configuration is fine once the Secret is named outright.
+	// The same configuration is fine once the address is given outright.
 	named := noService
-	named.xdsSelfSignedSecret = "coraza-xds-cert"
+	named.xdsAdvertiseAddress = "waf.example.com:18080"
 	assert.NoError(t, named.validateStartup("coraza-system"))
 }
 
-func TestBuildCertProvisionerWiresTheClient(t *testing.T) {
+// The minted material has to be usable by the listener as-is: a chain the
+// published CA verifies, covering the advertise address.
+func TestBuildSelfSignedCertMintsAUsableChain(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
+	cfg.xdsAdvertiseAddress = "waf.example.com:18080"
 
-	provisioner, err := buildCertProvisioner(cfg, "coraza-system", k8sfake.NewSimpleClientset())
+	material, err := buildSelfSignedCert(cfg, "coraza-system")
 	require.NoError(t, err)
-	require.NotNil(t, provisioner)
-	// Every replica writes the material to its own disk, so this must not be
-	// gated on leader election.
-	assert.False(t, provisioner.NeedLeaderElection())
+	require.NotNil(t, material.TLSCertificate())
+	require.NotEmpty(t, material.CAPEM)
+
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(material.CAPEM))
+	leaf := material.Certificate.Leaf
+	require.NotNil(t, leaf)
+	_, err = leaf.Verify(x509.VerifyOptions{
+		Roots:     pool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	require.NoError(t, err)
+	require.NoError(t, leaf.VerifyHostname("waf.example.com"))
+	require.NoError(t, leaf.VerifyHostname("coraza-operator.coraza-system.svc"))
 }

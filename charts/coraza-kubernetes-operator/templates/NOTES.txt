@@ -23,18 +23,19 @@ provide tls.existingSecret (or manage the certificate with cert-manager).
 
 {{- if include "coraza-operator.tlsSelfSigned" . }}
 
-NOTE: the operator mints its own xDS CA and serving certificate at startup and
-keeps them in the Secret {{ include "coraza-operator.selfSignedSecretName" . }},
-which it alone owns. The CA lasts ten years; the serving certificate lasts a
-year and is renewed under the same CA, so Gateways never see the bundle change.
-Nothing is stored in the release, so `helm template`, Argo CD and other
-render-only flows are safe.
+WARNING: tls.selfSigned.enabled is on. The operator mints an xDS CA and
+serving certificate in memory at startup. Nothing is written to disk or to a
+Secret and nothing is renewed, so `helm template`, Argo CD and other
+render-only flows are safe, but this is NOT a production configuration:
 
-Do not delete that Secret. A running operator will not mint a replacement CA,
-because it would then serve a chain the bundle already published to Gateways
-cannot verify. Recovery is to restart every operator replica, so one mints a
-new CA and the rest adopt it, and then let the Engines reconcile to publish
-it; Gateways fail ECDS TLS until they receive the new bundle.
+  * Every restart mints a new CA. The operator re-renders every EnvoyFilter
+    with it, and Gateways fail ECDS TLS until they pick the new bundle up.
+  * Each replica mints its own CA and only one of them is published, so this
+    mode works at replicas: 1 only.
+
+Use cert-manager or the OpenShift service CA instead wherever either is
+available. This mode exists for trying the operator out and for catalogs,
+such as OperatorHub on vanilla Kubernetes, where neither is.
 {{- end }}
 
 {{- if .Values.istio.revision }}

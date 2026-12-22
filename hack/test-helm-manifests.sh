@@ -364,11 +364,10 @@ expect_render_fail 'tls.selfSigned.enabled must be true or false, got "true"' --
 
 # ── Test 21h: the operator mints its own certificate ─────────────────────────
 # The only mode that needs neither Helm nor a cluster issuer, so it is what an
-# OLM bundle on vanilla Kubernetes uses. Mounting a Secret the operator has to
-# create would deadlock the kubelet, so the volume must be a writable emptyDir
-# and Helm must mint nothing.
+# OLM bundle on vanilla Kubernetes uses. The material stays in the operator
+# process: Helm mints nothing, no Secret is mounted, and the operator is
+# never granted Secret access for it.
 section "tls.selfSigned.enabled"
-SS_SECRET="${RELEASE}-coraza-kubernetes-operator-xds-cert"
 out=$(render --set tls.selfSigned.enabled=true)
 if echo "$out" | grep -q "^kind: Secret"; then
   fail "chart should mint no Secret when the operator mints its own"
@@ -379,19 +378,18 @@ echo "$out" | grep -q "service.beta.openshift.io" \
   && fail "service CA rendered alongside tls.selfSigned.enabled" || pass "self-signed mode turns the service CA off"
 grep -qxE -- " *- --xds-self-signed-cert=true" <<<"$out" \
   && pass "manager told to mint its own certificate" || fail "--xds-self-signed-cert not passed"
-grep -qxE -- " *- --xds-self-signed-secret=${SS_SECRET}" <<<"$out" \
-  && pass "manager given the Secret it owns" || fail "--xds-self-signed-secret not passed"
-grep -qxE -- " *- --xds-ca-path=/etc/coraza-tls/ca.crt" <<<"$out" \
-  && pass "CA read from the directory the operator writes" || fail "--xds-ca-path does not point at the written CA"
-echo "$out" | grep -A3 -x "        - name: xds-serving-cert" | grep -qx "          emptyDir:" \
-  && pass "serving certificate volume is an emptyDir" || fail "serving certificate volume is not an emptyDir"
-echo "$out" | grep -A2 -x "            - name: xds-serving-cert" | grep -qx "              readOnly: false" \
-  && pass "serving certificate volume is writable" || fail "serving certificate volume is read-only"
-echo "$out" | grep -A6 -x "  - secrets" | grep -qx "  - create" \
-  && pass "Role grants the Secret writes the operator needs" || fail "Role does not grant Secret writes"
+# The certificate is never stored, so no Secret is named and none is mounted.
+grep -q -- "--xds-self-signed-secret" <<<"$out" \
+  && fail "a Secret name is still passed for the self-signed certificate" || pass "no Secret named for the minted certificate"
+grep -q -x "        - name: xds-serving-cert" <<<"$out" \
+  && fail "a serving certificate volume is mounted in self-signed mode" || pass "no serving certificate volume"
+grep -q "emptyDir" <<<"$out" \
+  && fail "self-signed mode still writes the certificate to a volume" || pass "nothing is written to a volume"
+# The maintainers ruled out giving the operator Secret access for this.
+echo "$out" | awk '/^kind: (Cluster)?Role$/,/^---/' | grep -q -x "  - secrets" \
+  && fail "self-signed mode grants the operator access to Secrets" || pass "no Secret access granted"
 
-# The self-signed material is operator-owned, so another owner must not be
-# named at the same time.
+# A Secret supplied on purpose would be silently ignored, so refuse the combination.
 expect_render_fail "mutually exclusive" --set tls.selfSigned.enabled=true --set tls.existingSecret=my-serving-cert
 
 # It wins over both of the other issuers rather than rendering a mix of them.
@@ -428,6 +426,13 @@ grep -q "WARNING: a self-signed" <<<"$(notes)" \
   && pass "NOTES warn about the generated self-signed certificate" || fail "NOTES do not warn about the generated certificate"
 grep -q "WARNING: a self-signed" <<<"$(notes --set openshift.enabled=true)" \
   && fail "NOTES warn about a self-signed certificate with the service CA" || pass "no self-signed warning with the service CA"
+# The in-memory mode is not production grade, so an operator turning it on has
+# to be told what it costs before anything depends on it.
+ss_notes=$(notes --set tls.selfSigned.enabled=true)
+grep -q "tls.selfSigned.enabled is on" <<<"$ss_notes" \
+  && pass "NOTES warn about the in-memory certificate" || fail "NOTES do not warn about the in-memory certificate"
+grep -q "replicas: 1" <<<"$ss_notes" \
+  && pass "NOTES state the single-replica limit" || fail "NOTES omit the single-replica limit"
 
 # ── Test 22: operator egress restriction is off by default ───────────────────
 section "NetworkPolicy egress disabled by default"

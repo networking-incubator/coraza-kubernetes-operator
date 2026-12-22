@@ -43,11 +43,10 @@ The operator serves Envoy Configuration Discovery Service (ECDS) streams and the
 | `--xds-cert-name` | `tls.crt` | Filename of the xDS serving certificate. |
 | `--xds-key-name` | `tls.key` | Filename of the xDS serving key. |
 | `--xds-token-audience` | (none) | Expected TokenReview audience; empty uses the API server default audience. |
-| `--xds-self-signed-cert` | `false` | Mint and renew the xDS CA and serving certificate in the operator, storing them in a Secret it owns and writing them to `--xds-cert-path` and `--xds-ca-path`, which must then be on a writable volume. Leave off wherever cert-manager, the OpenShift service CA or Helm supplies the certificate. Needs `get`, `create` and `update` on Secrets in the operator's namespace. |
-| `--xds-self-signed-secret` | (derived) | Secret the self-signed material is stored in. Defaults to `<operator-service-name>-xds-cert`. |
+| `--xds-self-signed-cert` | `false` | Mint the xDS CA and serving certificate in memory at startup instead of reading `--xds-cert-path` and `--xds-ca-path`. Nothing is stored and nothing is renewed. Leave off wherever cert-manager, the OpenShift service CA or Helm supplies the certificate. |
 | `--xds-self-signed-dns-names` | (none) | Comma-separated extra DNS names added to the self-signed serving certificate, on top of the operator Service names and the advertise address. |
 
-The self-signed CA lasts ten years and the serving certificate one year, renewed under the same CA 30 days ahead of expiry and checked every 12 hours. See [Operator-minted certificate]({{< relref "helm-values#operator-minted-certificate" >}}).
+The in-memory certificate is not a production configuration: a restart mints a new CA, and because each replica mints its own while only one is published, it works at one replica only. See [Operator-minted certificate]({{< relref "helm-values#operator-minted-certificate" >}}).
 
 ### xDS Limits
 

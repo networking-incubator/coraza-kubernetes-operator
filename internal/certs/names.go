@@ -55,8 +55,7 @@ func ServingNames(serviceName, namespace, advertiseHost string, extra []string) 
 		// net.ParseIP rejects a trailing dot, so this test has to see the
 		// trimmed form. Recorded as a DNS SAN an address could never be
 		// verified, because a verifier matches anything that parses as an
-		// address against IP SANs only, and the provisioner would renew the
-		// certificate on every pass and never succeed.
+		// address against IP SANs only.
 		if ip := net.ParseIP(bare); ip != nil {
 			addrs[ip.String()] = ip
 			return
@@ -90,9 +89,8 @@ func ServingNames(serviceName, namespace, advertiseHost string, extra []string) 
 	for text := range addrs {
 		ipTexts = append(ipTexts, text)
 	}
-	// Sorted so the SAN list is stable across restarts: an unstable list would
-	// make every replica think the stored certificate no longer matches and
-	// rewrite it in a loop.
+	// Sorted so the SAN list does not depend on map iteration order: the same
+	// inputs always produce the same certificate contents.
 	sort.Strings(dnsNames)
 	sort.Strings(ipTexts)
 	ips = make([]net.IP, 0, len(ipTexts))

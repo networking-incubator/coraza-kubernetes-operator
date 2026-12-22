@@ -58,30 +58,21 @@ switch the feature on. Call with (list "<value name>" <value>).
 {{- end }}
 
 {{/*
-Renders "true" when the operator mints and renews its own xDS serving
-certificate. This is the only mode that needs nothing from the cluster and
-nothing from Helm, so it is what an OLM bundle or a static manifest uses. It
-wins over serviceCA and generate, and is incompatible with existingSecret:
-the operator would overwrite a Secret somebody else owns.
+Renders "true" when the operator mints its own xDS serving certificate in
+memory at startup. This is the only mode that needs nothing from the cluster
+and nothing from Helm, so it is what an OLM bundle uses. It wins over
+serviceCA and generate, and is incompatible with existingSecret: a Secret
+supplied on purpose would then simply be ignored.
 */}}
 {{- define "coraza-operator.tlsSelfSigned" -}}
 {{- $enabled := (.Values.tls.selfSigned | default dict).enabled -}}
 {{- if kindIs "invalid" $enabled -}}
 {{- else if include "coraza-operator.bool" (list "tls.selfSigned.enabled" $enabled) -}}
 {{- if .Values.tls.existingSecret -}}
-{{- fail "tls.selfSigned.enabled and tls.existingSecret are mutually exclusive: the operator would overwrite the Secret you supplied" -}}
+{{- fail "tls.selfSigned.enabled and tls.existingSecret are mutually exclusive: the operator would ignore the Secret you supplied" -}}
 {{- end -}}
 true
 {{- end -}}
-{{- end }}
-
-{{/*
-Name of the Secret the operator stores its self-signed material in. It must
-differ from the tls.generate and service CA names: those are written by
-another party, and the operator does a compare-and-swap on the one it owns.
-*/}}
-{{- define "coraza-operator.selfSignedSecretName" -}}
-{{- (.Values.tls.selfSigned | default dict).secretName | default (printf "%s-xds-cert" (include "coraza-operator.fullname" .)) }}
 {{- end }}
 
 {{/*

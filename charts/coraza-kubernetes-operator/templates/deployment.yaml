@@ -90,7 +90,6 @@ spec:
             {{- end }}
             {{- if include "coraza-operator.tlsSelfSigned" . }}
             - --xds-self-signed-cert=true
-            - --xds-self-signed-secret={{ include "coraza-operator.selfSignedSecretName" . }}
             {{- with .Values.tls.sans }}
             - --xds-self-signed-dns-names={{ join "," . }}
             {{- end }}
@@ -198,12 +197,19 @@ spec:
             periodSeconds: 10
             successThreshold: 1
             failureThreshold: 3
+          {{- /* Self-signed mode keeps the key pair in the process and never
+                 touches /etc/coraza-tls, so there is nothing to mount. Every
+                 other mode reads it from a Secret. With no other volume
+                 either, the keys are omitted rather than left empty. */}}
+          {{- $servingCertVolume := not (include "coraza-operator.tlsSelfSigned" .) }}
+          {{- $anyVolume := or $servingCertVolume (include "coraza-operator.serviceCA" .) .Values.metrics.certSecret }}
+          {{- if $anyVolume }}
           volumeMounts:
+            {{- if $servingCertVolume }}
             - name: xds-serving-cert
               mountPath: /etc/coraza-tls
-              {{- /* Self-signed mode writes the material here; every other
-                     mode has it mounted from a Secret the operator only reads. */}}
-              readOnly: {{ if include "coraza-operator.tlsSelfSigned" . }}false{{ else }}true{{ end }}
+              readOnly: true
+            {{- end }}
             {{- if include "coraza-operator.serviceCA" . }}
             - name: xds-ca
               mountPath: /etc/coraza-ca
@@ -214,22 +220,16 @@ spec:
               mountPath: /etc/metrics-certs
               readOnly: true
             {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- with .Values.resizePolicy }}
           resizePolicy:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if $anyVolume }}
       volumes:
-        {{- if include "coraza-operator.tlsSelfSigned" . }}
-        # Writable and empty at start: the operator mints the material into it
-        # from the Secret it owns. Mounting that Secret instead would block the
-        # kubelet from starting the pod that has to create it.
-        - name: xds-serving-cert
-          emptyDir:
-            medium: Memory
-            sizeLimit: 1Mi
-        {{- else }}
+        {{- if $servingCertVolume }}
         - name: xds-serving-cert
           secret:
             secretName: {{ include "coraza-operator.servingCertSecretName" . }}
@@ -250,6 +250,7 @@ spec:
           secret:
             secretName: {{ .Values.metrics.certSecret }}
         {{- end }}
+      {{- end }}
       serviceAccountName: {{ include "coraza-operator.serviceAccountName" . }}
       terminationGracePeriodSeconds: 10
       {{- with .Values.nodeSelector }}
