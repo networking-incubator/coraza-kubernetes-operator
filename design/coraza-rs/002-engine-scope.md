@@ -9,7 +9,7 @@ Code facts were read at coraza-rs `83ed3d8` (2026-12-21), Go Coraza `4cc95a33` a
 ## What
 
 - coraza-rs is a filtering engine. It gets a request, a response and rules, and returns a decision and a log entry.
-- The engine does not open files, use the network, start programs or read the process environment. It only reads the clock.
+- The engine does not open files, use the network, start programs or read the process environment. It asks the system for only two things: the current time, for the audit entry and the `TIME*` variables, and a random seed, which protects its hash tables from crafted input. Neither waits on a disk or the network.
 - The connector supplies the rule files, gets the log of a request as data, and decides where the log goes.
 - The audit entry has named fields and one JSON format. They replace the ModSecurity audit log parts (`SecAuditLogParts ABIJ...`).
 - A rule that uses something the engine cannot do fails to load. It is never accepted and then ignored. `initcol` is the one exception.
