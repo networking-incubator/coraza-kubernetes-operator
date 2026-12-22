@@ -60,7 +60,7 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | Uploaded files saved to disk, `FILES_TMPNAMES` | Yes | No | Rules still see file names and sizes |
 | `@inspectFile` | Yes | No | The engine starts no programs |
 | `@rbl` | Yes | No | No network calls while rules run |
-| Large bodies written to disk | Yes | No | Bodies stay in memory, up to the limit |
+| Large bodies written to disk | Yes | No | Bodies stay in memory, up to the limit. Inspection is the same. The body limit decides how much is inspected |
 | `SecRemoteRules` | No | No | A control plane delivers the rules |
 | `setenv`, `ENV` | Yes, inside the request, and for the program that `@inspectFile` starts | No | Use `setvar:tx.*` |
 | Time zone of `TIME*` variables | Local | UTC | Same result on every host |
