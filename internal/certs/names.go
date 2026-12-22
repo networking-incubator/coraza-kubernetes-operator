@@ -43,22 +43,32 @@ func ServingNames(serviceName, namespace, advertiseHost string, extra []string) 
 
 	add := func(value string) {
 		value = strings.TrimSpace(value)
-		value = strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
-		// Drop the root label before testing for an address. "10.0.0.7." is an
-		// address written as a fully qualified name, and net.ParseIP rejects
-		// it; recording it as a DNS SAN would leave the certificate
-		// permanently unverifiable, because a verifier matches anything that
-		// parses as an address against IP SANs only. The provisioner would
-		// then renew on every pass and never succeed.
-		value = strings.TrimSuffix(value, ".")
-		if value == "" {
+		// Drop the root label before unwrapping a bracketed literal:
+		// "[2001:db8::1]." ends in the dot, so the closing bracket would
+		// survive the suffix trim and the address would be recorded as the
+		// DNS name "2001:db8::1]".
+		bare := strings.TrimSuffix(value, ".")
+		bare = strings.TrimSuffix(strings.TrimPrefix(bare, "["), "]")
+		if bare == "" {
 			return
 		}
-		if ip := net.ParseIP(value); ip != nil {
+		// net.ParseIP rejects a trailing dot, so this test has to see the
+		// trimmed form. Recorded as a DNS SAN an address could never be
+		// verified, because a verifier matches anything that parses as an
+		// address against IP SANs only, and the provisioner would renew the
+		// certificate on every pass and never succeed.
+		if ip := net.ParseIP(bare); ip != nil {
 			addrs[ip.String()] = ip
 			return
 		}
-		names[value] = struct{}{}
+		names[bare] = struct{}{}
+		if value == bare+"." {
+			// The asset cluster verifies this host with an anchored exact
+			// match built from the advertise address exactly as written, so a
+			// name given with its root label needs that spelling in the
+			// certificate as well as the trimmed one.
+			names[value] = struct{}{}
+		}
 	}
 
 	if serviceName != "" && namespace != "" {

@@ -86,12 +86,26 @@ func TestServingNames(t *testing.T) {
 			wantIPs:       []string{"127.0.0.1", "2001:db8::1", "::1"},
 		},
 		{
-			name:          "a trailing dot is dropped so the name matches",
+			// The root label has to come off before the brackets, or the
+			// closing bracket survives and the address lands as the DNS name
+			// "2001:db8::1]" with no IP SAN to match it.
+			name:          "a bracketed IPv6 address keeps its brackets off with a root label",
+			serviceName:   "",
+			namespace:     "",
+			advertiseHost: "[2001:db8::1].",
+			wantNames:     []string{"localhost"},
+			wantIPs:       []string{"127.0.0.1", "2001:db8::1", "::1"},
+		},
+		{
+			// The asset cluster's SAN matcher is an anchored exact match on
+			// the advertise address as written, so both spellings are needed.
+			name:          "a name with a root label is covered both ways",
 			serviceName:   "coraza",
 			namespace:     "ns",
 			advertiseHost: "coraza.ns.svc.cluster.local.",
 			wantNames: []string{
-				"coraza", "coraza.ns", "coraza.ns.svc", "coraza.ns.svc.cluster.local", "localhost",
+				"coraza", "coraza.ns", "coraza.ns.svc", "coraza.ns.svc.cluster.local",
+				"coraza.ns.svc.cluster.local.", "localhost",
 			},
 			wantIPs: []string{"127.0.0.1", "::1"},
 		},

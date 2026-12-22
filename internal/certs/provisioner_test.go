@@ -419,6 +419,66 @@ func TestRunningOperatorWillNotRecreateADeletedSecret(t *testing.T) {
 	require.NoError(t, materialFrom(f.secret(t)).Check(testNames, testIPs, *f.clock))
 }
 
+// A peer that restarts near CA expiry replaces the shared material. Adopting
+// it here would serve a leaf the bundle already in this replica's
+// EnvoyFilters cannot verify, and CASource holds that bundle for the life of
+// the process.
+func TestRunningOperatorRefusesAPeersReplacementCA(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	ours := f.onDisk(t)
+
+	peer, err := Generate(testNames, testIPs, *f.clock)
+	require.NoError(t, err)
+	require.NoError(t, f.client.Tracker().Update(
+		schema.GroupVersionResource{Version: "v1", Resource: "secrets"},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: testSecretName, Namespace: testNamespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				SecretCACertKey:  peer.CACert,
+				SecretCAKeyKey:   peer.CAKey,
+				SecretTLSCertKey: peer.TLSCert,
+				SecretTLSKeyKey:  peer.TLSKey,
+			},
+		}, testNamespace))
+
+	// The peer's material is perfectly valid on its own, so only the CA
+	// comparison can catch this.
+	require.NoError(t, peer.Check(testNames, testIPs, *f.clock))
+
+	err = f.provisioner.ensure(context.Background(), false)
+	require.ErrorContains(t, err, "another replica replaced the xDS CA")
+	require.ErrorContains(t, err, "Restart the operator replicas")
+	require.Equal(t, ours.TLSCert, f.onDisk(t).TLSCert, "the old leaf must keep being served")
+
+	// A restart adopts it: the listener reloads the CA at the same time.
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	require.Equal(t, peer.TLSCert, f.onDisk(t).TLSCert)
+}
+
+// In the last year of the CA's life the leaf must still renew under it.
+// Refusing would strand the replica with an expiring leaf, and the next
+// routine restart would silently replace the CA Gateways already trust.
+func TestStartRenewsInTheLastYearOfTheCA(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	before := f.secret(t)
+
+	*f.clock = f.clock.Add(caValidity - 180*24*time.Hour)
+	require.NoError(t, f.provisioner.ensure(context.Background(), false))
+
+	after := f.secret(t)
+	require.Equal(t, before.Data[SecretCACertKey], after.Data[SecretCACertKey], "the CA must be kept")
+	require.NotEqual(t, before.Data[SecretTLSCertKey], after.Data[SecretTLSCertKey])
+	require.NoError(t, materialFrom(after).Check(testNames, testIPs, *f.clock))
+
+	// The leaf is clamped to the CA, never outliving it.
+	caCert, _, err := materialFrom(after).parseCA()
+	require.NoError(t, err)
+	require.True(t, leafOf(t, materialFrom(after)).NotAfter.Equal(caCert.NotAfter))
+}
+
 // A leaf renewal is still allowed while running: it keeps the CA, so nothing
 // Gateways hold changes.
 func TestStartRenewsTheLeafUnderTheStoredCA(t *testing.T) {

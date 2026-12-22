@@ -126,15 +126,22 @@ The certificate covers every form of the operator Service name (`<fullname>`, `.
 
 **Adding** a name takes effect on its own, unlike the Helm-generated mode: the operator sees that the stored certificate no longer covers every configured name and renews it under the same CA. **Removing** one does not. The operator only checks that the configured names are covered, and tolerates extra ones, so a removed name stays on the certificate until the next renewal — up to a year. To retire a name sooner, force a renewal as below.
 
-To force a leaf renewal, blank the stored certificate and let the operator sign a new one under the same CA:
+To force a leaf renewal, blank the stored certificate and let the operator sign a new one under the same CA. Use the Secret named by `tls.selfSigned.secretName`, or its fullname-based default if that value is empty:
 
 ```bash
-kubectl patch secret <chart-fullname>-xds-cert -n <namespace> --type merge -p '{"data":{"tls.crt":""}}'
+kubectl patch secret <secret-name> -n <namespace> --type merge -p '{"data":{"tls.crt":""}}'
 ```
 
-Set the value empty rather than removing the key: Kubernetes rejects a `kubernetes.io/tls` Secret that has no `tls.crt`. The operator picks it up on its next 12-hour pass, or immediately on restart. If the CA has under a year left it is replaced too, which is a CA rotation — see below.
+Set the value empty rather than removing the key: Kubernetes rejects a `kubernetes.io/tls` Secret that has no `tls.crt`. The operator picks it up on its next 12-hour pass, or immediately on restart. The CA is untouched, so Gateways notice nothing.
 
-**Replacing the CA needs a restart.** A running operator will not mint one, and reports an error on each pass instead. That is deliberate: the listener caches the CA bundle it read at startup and the Engine reconciler publishes that copy into every EnvoyFilter, so a replica that quietly switched CAs would serve a chain its own Gateways could not verify, with nothing to retract it. The same applies if the Secret is deleted outright. To rotate the CA, or to recover from a deleted Secret: restart every operator replica so one mints the new CA and the rest adopt it, then let the Engines reconcile to publish the new bundle. Gateways fail ECDS TLS until they receive it.
+**Replacing the CA needs a restart, and a restart alone will not do it.** A running operator never mints a CA; it reports an error on each pass instead. That is deliberate: the listener caches the CA bundle it read at startup and the Engine reconciler publishes that copy into every EnvoyFilter, so a replica that quietly switched CAs would serve a chain its own Gateways could not verify, with nothing to retract it. For the same reason a running replica refuses material whose CA another replica replaced.
+
+A restart only mints a CA when the stored one is missing or unusable — otherwise startup finds the stored material valid and keeps it. So the two cases differ:
+
+- **Intentional rotation.** Delete the Secret (or blank its `ca.crt` and `ca.key`), then restart every replica. One mints the new CA and the rest adopt it.
+- **Recovery after the Secret was lost.** Restart every replica. Nothing else is needed; the first one to start mints a new CA.
+
+Either way, let the Engines reconcile afterwards to publish the new bundle. Gateways fail ECDS TLS until they receive it.
 
 This mode needs `get`, `create` and `update` on Secrets in the release namespace. The chart's Role grants them.
 

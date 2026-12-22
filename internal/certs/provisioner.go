@@ -17,12 +17,14 @@ limitations under the License.
 package certs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -93,6 +95,13 @@ type Provisioner struct {
 	config ProvisionerConfig
 	logger logr.Logger
 	now    func() time.Time
+
+	mu sync.Mutex
+	// startupCA is the CA this replica published. The listener caches it and
+	// the Engine reconciler copies it into every EnvoyFilter, so once it is
+	// set, material signed by a different CA must not be served until a
+	// restart reloads both.
+	startupCA []byte
 }
 
 // NewProvisioner validates the configuration and returns a provisioner.
@@ -163,7 +172,37 @@ func (p *Provisioner) ensure(ctx context.Context, allowNewCA bool) error {
 	if err != nil {
 		return err
 	}
-	return p.writeFiles(material)
+	if err := p.writeFiles(material); err != nil {
+		return err
+	}
+	if allowNewCA {
+		// This is the CA the listener is about to read and the Engine
+		// reconciler will publish. Later passes must not move off it.
+		p.mu.Lock()
+		p.startupCA = material.CACert
+		p.mu.Unlock()
+	}
+	return nil
+}
+
+// checkPublishedCA refuses material signed by a CA other than the one this
+// replica published. A peer that restarts near CA expiry replaces the shared
+// material; adopting it here would serve a leaf that the bundle already in
+// this replica's EnvoyFilters cannot verify, and CASource caches that bundle
+// for the life of the process.
+func (p *Provisioner) checkPublishedCA(stored Material, allowNewCA bool) error {
+	if allowNewCA {
+		return nil
+	}
+	p.mu.Lock()
+	published := p.startupCA
+	p.mu.Unlock()
+	if len(published) == 0 || bytes.Equal(stored.CACert, published) {
+		return nil
+	}
+	return fmt.Errorf("another replica replaced the xDS CA in Secret %s/%s; serving a certificate signed by "+
+		"it would break Gateways still holding the CA this replica published. Restart the operator replicas "+
+		"to load the new CA and republish it", p.config.Namespace, p.config.SecretName)
 }
 
 // NeedLeaderElection reports false: every replica needs the material on its
@@ -206,6 +245,11 @@ func (p *Provisioner) ensureSecret(ctx context.Context, allowNewCA bool) (Materi
 		}
 
 		stored := materialFrom(existing)
+		// Before anything else: a CA swapped out from under this replica is
+		// not something a renewal can repair.
+		if err := p.checkPublishedCA(stored, allowNewCA); err != nil {
+			return Material{}, err
+		}
 		checkErr := stored.Check(p.config.DNSNames, p.config.IPs, p.now().Add(RenewBefore))
 		if checkErr == nil {
 			return stored, nil
@@ -261,9 +305,14 @@ func (p *Provisioner) create(ctx context.Context, secrets typedcorev1.SecretInte
 // the stored CA cannot sign one and the caller allows it.
 func (p *Provisioner) replace(stored Material, allowNewCA bool) (Material, error) {
 	now := p.now()
-	// The CA must outlive the leaf it is about to sign, or the leaf would be
-	// truncated to the CA's remaining life and need renewing again at once.
-	reason := stored.CheckCA(now.Add(leafValidity))
+	// The CA only has to outlive the renewal deadline, not a full leaf
+	// lifetime: sign truncates the leaf to the CA's own NotAfter, and Check
+	// asks for no more headroom than this, so a truncated leaf settles
+	// instead of looping. Demanding a full lifetime would strand a replica
+	// in the last year of the CA's life, refusing to renew the leaf it is
+	// still serving while a routine restart silently replaced the CA that
+	// Gateways already trust.
+	reason := stored.CheckCA(now.Add(RenewBefore))
 	if reason == nil {
 		renewed, renewErr := stored.Renew(p.config.DNSNames, p.config.IPs, now)
 		if renewErr == nil {
