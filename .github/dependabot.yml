@@ -5,7 +5,6 @@ updates:
     directories:
       - "/"
       - "/test/conformance"
-      - "/tools/github_project_manager"
       - "/docs"
     schedule:
       interval: "weekly"

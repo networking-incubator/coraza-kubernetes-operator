@@ -171,7 +171,7 @@ Environment variables:
 
 ### Tools Tests
 
-Run tests for auxiliary tools (e.g., github_project_manager):
+Run tests for auxiliary tools (e.g., grafana-dashboards):
 
 ```bash
 make test.tools

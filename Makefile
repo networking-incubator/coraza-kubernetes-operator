@@ -483,7 +483,6 @@ test.e2e: container-engine-detect
 
 .PHONY: test.tools
 test.tools:
-	cd tools/github_project_manager && go test -v ./...
 	cd tools/grafana-dashboards && go test -v ./...
 	cd hack && python3 -m unittest discover -s . -p 'test_*.py' -v
 
