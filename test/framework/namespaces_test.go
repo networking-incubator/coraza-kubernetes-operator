@@ -110,7 +110,7 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 		root                string
 		revision            string
 		objects             []runtime.Object
-		forbidReads         bool
+		forbidAPI           bool
 		forbidPodList       bool
 		forbidConfigMapList bool
 		want                string
@@ -124,8 +124,8 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 				meshConfigMap("openshift-ingress", "istio-openshift-gateway", "ignored"),
 				istiodPod("openshift-ingress", "openshift-gateway"),
 			},
-			forbidReads: true,
-			want:        "custom-root",
+			forbidAPI: true,
+			want:      "custom-root",
 		},
 		{
 			name:    "whitespace override does not bypass discovery",
@@ -177,10 +177,10 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 			wantErr:  true,
 		},
 		{
-			name:        "unreadable control plane fails instead of guessing",
-			revision:    "coraza",
-			forbidReads: true,
-			wantErr:     true,
+			name:      "unreadable control plane fails instead of guessing",
+			revision:  "coraza",
+			forbidAPI: true,
+			wantErr:   true,
 		},
 		{
 			name:     "non-default revision never falls back to istio ConfigMap",
@@ -310,7 +310,7 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 			t.Setenv("ISTIO_ROOT_NAMESPACE", tt.root)
 			t.Setenv("ISTIO_GATEWAY_REVISION", tt.revision)
 			client := fake.NewSimpleClientset(tt.objects...)
-			if tt.forbidReads {
+			if tt.forbidAPI {
 				client.PrependReactor("*", "*", func(_ clienttesting.Action) (bool, runtime.Object, error) {
 					return true, nil, apierrors.NewForbidden(
 						schema.GroupResource{Resource: "*"}, "*", errors.New("rbac"),

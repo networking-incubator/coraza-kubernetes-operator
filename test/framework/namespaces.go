@@ -73,7 +73,7 @@ func resolveIstioRootNamespace(ctx context.Context, client kubernetes.Interface)
 	}
 
 	revision := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION"))
-	if ns, ok := istioRootNamespaceFromMeshConfig(ctx, client); ok {
+	if ns, ok := istioRootNamespaceFromMeshConfig(ctx, client, revision); ok {
 		return ns, nil
 	}
 	return "", fmt.Errorf(
@@ -86,8 +86,7 @@ func resolveIstioRootNamespace(ctx context.Context, client kubernetes.Interface)
 // requested revision and reads its mesh ConfigMap. It returns false for any
 // missing, ambiguous, inaccessible, or invalid configuration; callers must not
 // substitute a namespace guess.
-func istioRootNamespaceFromMeshConfig(ctx context.Context, client kubernetes.Interface) (string, bool) {
-	revision := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION"))
+func istioRootNamespaceFromMeshConfig(ctx context.Context, client kubernetes.Interface, revision string) (string, bool) {
 	configMapName := meshConfigMapName(revision)
 
 	namespaces, podErr := istiodNamespaces(ctx, client, revision)
