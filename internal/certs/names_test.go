@@ -96,6 +96,16 @@ func TestServingNames(t *testing.T) {
 			wantIPs: []string{"127.0.0.1", "::1"},
 		},
 		{
+			// net.ParseIP rejects the trailing dot, so the root label has to
+			// come off first. Recorded as a DNS SAN this name could never be
+			// verified: a verifier matches anything that parses as an address
+			// against IP SANs only, and the provisioner would renew forever.
+			name:          "a fully qualified address becomes an IP SAN",
+			advertiseHost: "10.0.0.7.",
+			wantNames:     []string{"localhost"},
+			wantIPs:       []string{"10.0.0.7", "127.0.0.1", "::1"},
+		},
+		{
 			name:          "empty inputs still yield a usable certificate",
 			advertiseHost: "",
 			wantNames:     []string{"localhost"},

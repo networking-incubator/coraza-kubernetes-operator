@@ -44,6 +44,13 @@ func ServingNames(serviceName, namespace, advertiseHost string, extra []string) 
 	add := func(value string) {
 		value = strings.TrimSpace(value)
 		value = strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
+		// Drop the root label before testing for an address. "10.0.0.7." is an
+		// address written as a fully qualified name, and net.ParseIP rejects
+		// it; recording it as a DNS SAN would leave the certificate
+		// permanently unverifiable, because a verifier matches anything that
+		// parses as an address against IP SANs only. The provisioner would
+		// then renew on every pass and never succeed.
+		value = strings.TrimSuffix(value, ".")
 		if value == "" {
 			return
 		}
@@ -51,7 +58,7 @@ func ServingNames(serviceName, namespace, advertiseHost string, extra []string) 
 			addrs[ip.String()] = ip
 			return
 		}
-		names[strings.TrimSuffix(value, ".")] = struct{}{}
+		names[value] = struct{}{}
 	}
 
 	if serviceName != "" && namespace != "" {

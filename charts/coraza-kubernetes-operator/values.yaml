@@ -224,8 +224,13 @@ tls:
   # startup, keeping them in a Secret it owns and writing them to an emptyDir
   # the Deployment mounts at /etc/coraza-tls. This is the only mode that needs
   # neither Helm nor a cluster certificate issuer, so it is what the OLM bundle
-  # and static manifests use; on a plain Kubernetes cluster the service CA
-  # issues nothing and the operator would wait forever for a Secret.
+  # enables: on a plain Kubernetes cluster the service CA issues nothing and
+  # the operator would wait forever for a Secret.
+  #
+  # The static manifests from `make build.installer` and `make
+  # release.manifests` do NOT enable it; they set tls.generate=false and still
+  # need the serving Secret created beforehand. Add
+  # --set tls.selfSigned.enabled=true to those renders to opt in.
   #
   # The CA lasts ten years and the serving certificate one, renewed under the
   # same CA 30 days ahead of expiry, so Gateways never see the bundle change.

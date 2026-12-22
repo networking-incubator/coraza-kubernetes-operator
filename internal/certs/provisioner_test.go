@@ -327,6 +327,127 @@ func TestEnsureAdoptsAPeersSecretOnAnUpdateConflict(t *testing.T) {
 	require.Equal(t, peer.TLSCert, f.onDisk(t).TLSCert)
 }
 
+// A peer can win the update with material that does not cover this replica's
+// names, for example mid-rollout when the SAN list is growing. Installing it
+// unchecked would leave this replica serving a certificate nothing it is
+// reachable by can verify, until the next tick 12 hours later.
+func TestEnsureRevalidatesAConflictWinner(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+
+	grown := append([]string{"added.example.com"}, testNames...)
+	f.provisioner.config.DNSNames = grown
+
+	// The peer renews without the new name, then stops interfering.
+	peerWon := false
+	peer, err := materialFrom(f.secret(t)).Renew(testNames, testIPs, *f.clock)
+	require.NoError(t, err)
+	f.client.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if peerWon {
+			return false, nil, nil
+		}
+		peerWon = true
+		require.NoError(t, f.client.Tracker().Update(
+			schema.GroupVersionResource{Version: "v1", Resource: "secrets"},
+			&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: testSecretName, Namespace: testNamespace},
+				Type:       corev1.SecretTypeTLS,
+				Data: map[string][]byte{
+					SecretCACertKey:  peer.CACert,
+					SecretCAKeyKey:   peer.CAKey,
+					SecretTLSCertKey: peer.TLSCert,
+					SecretTLSKeyKey:  peer.TLSKey,
+				},
+			}, testNamespace))
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, testSecretName, nil)
+	})
+
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	require.True(t, peerWon)
+	// The retry must have noticed the winner lacked the new name and renewed
+	// again, rather than installing it.
+	final := f.secret(t)
+	require.NoError(t, materialFrom(final).Check(grown, testIPs, *f.clock))
+	require.NotEqual(t, peer.TLSCert, final.Data[SecretTLSCertKey], "the winner's narrower certificate must not stand")
+	require.Equal(t, final.Data[SecretTLSCertKey], f.onDisk(t).TLSCert)
+}
+
+func TestEnsureGivesUpWhenTheSecretKeepsChanging(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+
+	f.provisioner.config.DNSNames = append([]string{"added.example.com"}, testNames...)
+	f.client.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, testSecretName, nil)
+	})
+
+	require.ErrorContains(t, f.provisioner.Ensure(context.Background()), "changed under us")
+}
+
+// Minting a CA on a running operator would serve a chain that the CA already
+// handed to Gateways cannot verify, and nothing retracts it: the listener
+// caches the bundle it read at startup and the EnvoyFilters carry a copy.
+// Only a restart may mint one.
+func TestStartNeverMintsANewCA(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	before := f.secret(t)
+
+	// Past the point where the stored CA could sign a full-length leaf.
+	*f.clock = f.clock.Add(caValidity - time.Hour)
+	err := f.provisioner.ensure(context.Background(), false)
+
+	require.ErrorContains(t, err, "restart the operator replicas")
+	require.Equal(t, before.Data[SecretCACertKey], f.secret(t).Data[SecretCACertKey], "the CA must be untouched")
+	// Startup is allowed to do what the running operator refused.
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	require.NotEqual(t, before.Data[SecretCACertKey], f.secret(t).Data[SecretCACertKey])
+}
+
+func TestRunningOperatorWillNotRecreateADeletedSecret(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	require.NoError(t, f.client.CoreV1().Secrets(testNamespace).Delete(
+		context.Background(), testSecretName, metav1.DeleteOptions{}))
+
+	err := f.provisioner.ensure(context.Background(), false)
+	require.ErrorContains(t, err, "no longer exists")
+	require.ErrorContains(t, err, "Restart the operator replicas")
+
+	// A restart recreates it.
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	require.NoError(t, materialFrom(f.secret(t)).Check(testNames, testIPs, *f.clock))
+}
+
+// A leaf renewal is still allowed while running: it keeps the CA, so nothing
+// Gateways hold changes.
+func TestStartRenewsTheLeafUnderTheStoredCA(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	before := f.secret(t)
+
+	*f.clock = f.clock.Add(leafValidity - RenewBefore + time.Hour)
+	require.NoError(t, f.provisioner.ensure(context.Background(), false))
+
+	after := f.secret(t)
+	require.Equal(t, before.Data[SecretCACertKey], after.Data[SecretCACertKey])
+	require.NotEqual(t, before.Data[SecretTLSCertKey], after.Data[SecretTLSCertKey])
+}
+
+// An address written as a fully qualified name must land as an IP SAN. As a
+// DNS SAN it could never verify, and the provisioner would renew on every
+// pass forever.
+func TestEnsureSettlesForAFullyQualifiedAddress(t *testing.T) {
+	f := newFixture(t)
+	f.provisioner.config.DNSNames, f.provisioner.config.IPs =
+		ServingNames("coraza", testNamespace, "10.0.0.7.", nil)
+
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	writesAfterCreate := f.writes()
+	require.NoError(t, f.provisioner.Ensure(context.Background()))
+	require.Equal(t, writesAfterCreate, f.writes(), "the certificate must satisfy its own name list")
+}
+
 func TestEnsureReportsAReadFailure(t *testing.T) {
 	f := newFixture(t)
 	f.client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {

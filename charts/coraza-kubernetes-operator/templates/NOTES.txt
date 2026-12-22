@@ -28,8 +28,13 @@ keeps them in the Secret {{ include "coraza-operator.selfSignedSecretName" . }},
 which it alone owns. The CA lasts ten years; the serving certificate lasts a
 year and is renewed under the same CA, so Gateways never see the bundle change.
 Nothing is stored in the release, so `helm template`, Argo CD and other
-render-only flows are safe. Deleting that Secret makes the operator mint a new
-CA, and every Engine must then re-render its EnvoyFilter to publish it.
+render-only flows are safe.
+
+Do not delete that Secret. A running operator will not mint a replacement CA,
+because it would then serve a chain the bundle already published to Gateways
+cannot verify. Recovery is to restart every operator replica, so one mints a
+new CA and the rest adopt it, and then let the Engines reconcile to publish
+it; Gateways fail ECDS TLS until they receive the new bundle.
 {{- end }}
 
 {{- if .Values.istio.revision }}

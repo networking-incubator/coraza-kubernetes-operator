@@ -30,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
 // Secret data keys. tls.crt and tls.key match the names a kubernetes.io/tls
@@ -125,18 +126,23 @@ func NewProvisioner(config ProvisionerConfig) (*Provisioner, error) {
 // Ensure makes the Secret hold usable material and writes it to disk. It is
 // idempotent: when the stored certificate is still good it only reconciles
 // the files.
+//
+// Call it before the xDS listener is built. It is the only path allowed to
+// mint a new CA, because the listener caches the CA bundle it reads at
+// startup and hands that copy to the Engine reconciler.
 func (p *Provisioner) Ensure(ctx context.Context) error {
-	material, err := p.ensureSecret(ctx)
-	if err != nil {
-		return err
-	}
-	return p.writeFiles(material)
+	return p.ensure(ctx, true)
 }
 
-// Start runs Ensure on an interval until ctx ends, so a long-lived operator
-// renews its serving certificate without a restart. A failure is logged and
-// retried on the next tick rather than taking the manager down: the existing
-// certificate is still being served and is good for RenewBefore yet.
+// Start renews the serving certificate on an interval until ctx ends, so a
+// long-lived operator does not need a restart to stay valid. A failure is
+// logged and retried on the next tick rather than taking the manager down:
+// the certificate being served is still good for RenewBefore.
+//
+// It never mints a new CA. Doing so while running would leave this replica
+// serving a chain that the CA already published to Gateways cannot verify,
+// with no way to retract it: CASource caches the bundle it read at startup,
+// and the EnvoyFilters carry a copy of it.
 func (p *Provisioner) Start(ctx context.Context) error {
 	ticker := time.NewTicker(p.config.interval)
 	defer ticker.Stop()
@@ -145,11 +151,19 @@ func (p *Provisioner) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := p.Ensure(ctx); err != nil {
+			if err := p.ensure(ctx, false); err != nil {
 				p.logger.Error(err, "Failed to refresh the self-signed xDS certificate")
 			}
 		}
 	}
+}
+
+func (p *Provisioner) ensure(ctx context.Context, allowNewCA bool) error {
+	material, err := p.ensureSecret(ctx, allowNewCA)
+	if err != nil {
+		return err
+	}
+	return p.writeFiles(material)
 }
 
 // NeedLeaderElection reports false: every replica needs the material on its
@@ -158,83 +172,111 @@ func (p *Provisioner) NeedLeaderElection() bool {
 	return false
 }
 
+// ensureAttempts bounds the read-modify-write loop. Each extra pass means
+// another replica wrote first; a handful is plenty, and looping forever would
+// hide a Secret something else keeps rewriting.
+const ensureAttempts = 3
+
 // ensureSecret returns material good until the renewal deadline, creating or
 // updating the Secret when what is stored falls short.
-func (p *Provisioner) ensureSecret(ctx context.Context) (Material, error) {
+//
+// Losing a race is not an error: whatever the winner stored is the material
+// the CA bundle is published from, so this re-reads and validates it rather
+// than overwriting it. Two replicas serving chains from different CAs would
+// break every Gateway that received the other one's bundle.
+func (p *Provisioner) ensureSecret(ctx context.Context, allowNewCA bool) (Material, error) {
 	secrets := p.config.Client.CoreV1().Secrets(p.config.Namespace)
-	deadline := p.now().Add(RenewBefore)
 
-	existing, err := secrets.Get(ctx, p.config.SecretName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		material, genErr := Generate(p.config.DNSNames, p.config.IPs, p.now())
-		if genErr != nil {
-			return Material{}, genErr
-		}
-		created, createErr := secrets.Create(ctx, p.secret(material, ""), metav1.CreateOptions{})
-		if createErr == nil {
-			p.logger.Info("Generated a self-signed xDS certificate",
-				"secret", p.config.SecretName, "namespace", p.config.Namespace, "dnsNames", p.config.DNSNames)
-			return materialFrom(created), nil
-		}
-		if !apierrors.IsAlreadyExists(createErr) {
-			return Material{}, fmt.Errorf("create Secret %s/%s: %w", p.config.Namespace, p.config.SecretName, createErr)
-		}
-		// Another replica created it first. Its material is as good as ours
-		// and is the one the CA bundle will be published from.
-		existing, err = secrets.Get(ctx, p.config.SecretName, metav1.GetOptions{})
-	}
-	if err != nil {
-		return Material{}, fmt.Errorf("read Secret %s/%s: %w", p.config.Namespace, p.config.SecretName, err)
-	}
+	for attempt := 1; attempt <= ensureAttempts; attempt++ {
+		existing, err := secrets.Get(ctx, p.config.SecretName, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			created, createErr := p.create(ctx, secrets, allowNewCA)
+			if createErr == nil {
+				return created, nil
+			}
+			if !apierrors.IsAlreadyExists(createErr) {
+				return Material{}, createErr
+			}
+			// A peer created it first; the next pass reads and validates it.
+			continue
 
-	stored := materialFrom(existing)
-	checkErr := stored.Check(p.config.DNSNames, p.config.IPs, deadline)
-	if checkErr == nil {
-		return stored, nil
-	}
-	p.logger.Info("Replacing the self-signed xDS certificate", "reason", checkErr.Error(),
-		"secret", p.config.SecretName, "namespace", p.config.Namespace)
+		case err != nil:
+			return Material{}, fmt.Errorf("read Secret %s/%s: %w", p.config.Namespace, p.config.SecretName, err)
+		}
 
-	replacement, err := p.replace(stored)
+		stored := materialFrom(existing)
+		checkErr := stored.Check(p.config.DNSNames, p.config.IPs, p.now().Add(RenewBefore))
+		if checkErr == nil {
+			return stored, nil
+		}
+		p.logger.Info("Replacing the self-signed xDS certificate", "reason", checkErr.Error(),
+			"secret", p.config.SecretName, "namespace", p.config.Namespace, "attempt", attempt)
+
+		replacement, replaceErr := p.replace(stored, allowNewCA)
+		if replaceErr != nil {
+			return Material{}, replaceErr
+		}
+		updated, updateErr := secrets.Update(ctx, p.secret(replacement, existing.ResourceVersion), metav1.UpdateOptions{})
+		if updateErr == nil {
+			return materialFrom(updated), nil
+		}
+		if !apierrors.IsConflict(updateErr) {
+			return Material{}, fmt.Errorf("update Secret %s/%s: %w", p.config.Namespace, p.config.SecretName, updateErr)
+		}
+		// A peer renewed first. Loop: the next pass validates what it wrote,
+		// so a winner whose material does not cover this replica's names is
+		// not silently installed.
+	}
+	return Material{}, fmt.Errorf("the Secret %s/%s changed under us on %d attempts running",
+		p.config.Namespace, p.config.SecretName, ensureAttempts)
+}
+
+// create mints and stores the first material. A missing Secret on a running
+// operator is not something this can fix: see Start.
+func (p *Provisioner) create(ctx context.Context, secrets typedcorev1.SecretInterface, allowNewCA bool) (Material, error) {
+	if !allowNewCA {
+		return Material{}, fmt.Errorf("the Secret %s/%s no longer exists; minting a new CA now would serve a chain "+
+			"Gateways cannot verify. Restart the operator replicas to mint one and republish it",
+			p.config.Namespace, p.config.SecretName)
+	}
+	material, err := Generate(p.config.DNSNames, p.config.IPs, p.now())
 	if err != nil {
 		return Material{}, err
 	}
-	updated, err := secrets.Update(ctx, p.secret(replacement, existing.ResourceVersion), metav1.UpdateOptions{})
+	created, err := secrets.Create(ctx, p.secret(material, ""), metav1.CreateOptions{})
 	if err != nil {
-		if !apierrors.IsConflict(err) {
-			return Material{}, fmt.Errorf("update Secret %s/%s: %w", p.config.Namespace, p.config.SecretName, err)
+		if apierrors.IsAlreadyExists(err) {
+			return Material{}, err
 		}
-		// Another replica renewed first. Re-read and use what it wrote: two
-		// replicas serving certificates from different CAs would break every
-		// Gateway that got the other one's bundle.
-		current, getErr := secrets.Get(ctx, p.config.SecretName, metav1.GetOptions{})
-		if getErr != nil {
-			return Material{}, fmt.Errorf("re-read Secret %s/%s after a conflict: %w",
-				p.config.Namespace, p.config.SecretName, getErr)
-		}
-		return materialFrom(current), nil
+		return Material{}, fmt.Errorf("create Secret %s/%s: %w", p.config.Namespace, p.config.SecretName, err)
 	}
-	return materialFrom(updated), nil
+	p.logger.Info("Generated a self-signed xDS certificate",
+		"secret", p.config.SecretName, "namespace", p.config.Namespace, "dnsNames", p.config.DNSNames)
+	return materialFrom(created), nil
 }
 
-// replace renews the serving certificate under the stored CA when that CA is
-// still sound, and mints a whole new pair when it is not. Keeping the CA is
-// what makes renewal invisible to Gateways.
-func (p *Provisioner) replace(stored Material) (Material, error) {
+// replace renews the serving certificate under the stored CA, which is what
+// makes renewal invisible to Gateways. A whole new pair is minted only when
+// the stored CA cannot sign one and the caller allows it.
+func (p *Provisioner) replace(stored Material, allowNewCA bool) (Material, error) {
 	now := p.now()
 	// The CA must outlive the leaf it is about to sign, or the leaf would be
 	// truncated to the CA's remaining life and need renewing again at once.
-	caErr := stored.CheckCA(now.Add(leafValidity))
-	if caErr != nil {
-		p.logger.Info("Generating a new xDS CA", "reason", caErr.Error())
-		return Generate(p.config.DNSNames, p.config.IPs, now)
+	reason := stored.CheckCA(now.Add(leafValidity))
+	if reason == nil {
+		renewed, renewErr := stored.Renew(p.config.DNSNames, p.config.IPs, now)
+		if renewErr == nil {
+			return renewed, nil
+		}
+		reason = renewErr
 	}
-	renewed, renewErr := stored.Renew(p.config.DNSNames, p.config.IPs, now)
-	if renewErr != nil {
-		p.logger.Error(renewErr, "Failed to renew under the stored CA; generating a new CA")
-		return Generate(p.config.DNSNames, p.config.IPs, now)
+	if !allowNewCA {
+		return Material{}, fmt.Errorf("the stored xDS CA can no longer sign a serving certificate (%w); "+
+			"restart the operator replicas to mint a new CA and republish it to Gateways", reason)
 	}
-	return renewed, nil
+	p.logger.Info("Generating a new xDS CA", "reason", reason.Error())
+	return Generate(p.config.DNSNames, p.config.IPs, now)
 }
 
 // secret renders the Secret object. A non-empty resourceVersion makes the
