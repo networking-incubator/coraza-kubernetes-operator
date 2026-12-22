@@ -51,7 +51,7 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | `t:sha1` | Yes | Yes, but not in a `fips` build | CRS uses it. See [The `fips` feature](#the-fips-feature) |
 | `t:md5` | Yes | No | Not used by CRS |
 | `@validateSchema` | Yes | No | Large dependency, opens files. To reconsider |
-| `@restpath`, `ARGS_PATH` | Yes | No | Not used by CRS. Use `@rx` on `REQUEST_FILENAME` |
+| `@restpath`, `ARGS_PATH` | Yes | Yes | See [Why `@restpath` stays](#why-restpath-stays) |
 | `@validateNid` | Yes | No | Covers only two countries. Use `@rx`, without the check digit |
 | **I/O** | | | |
 | Audit log to a file, syslog or HTTPS | Yes | No | The connector delivers the log |
@@ -147,6 +147,25 @@ CRS causes the third case if we only delete the parser, because rule 901340 forc
 
 If the users of coraza-rs never send multipart forms, refusing all of them becomes a good option. We have no numbers on that.
 
+### Why `@restpath` stays
+
+CRS does not use `@restpath`, but it makes CRS stronger. CRS looks for most attacks in `ARGS`, and a value in the path, such as `/users/{id}`, is not there. `@restpath` takes it from the path and puts it in `ARGS_PATH` and `ARGS`:
+
+```seclang
+SecRule REQUEST_FILENAME "@restpath /users/{id}" "id:1,phase:1,pass,nolog"
+```
+
+We took 764 attack payloads that CRS blocks in the query string, and sent them in the path. This is a native build, without multiphase:
+
+| Setup | All attacks blocked | SQL injection blocked |
+| :-- | :-- | :-- |
+| CRS alone | 573 of 764 | 72 of 198 |
+| CRS and the rule above | 764 of 764 | 198 of 198 |
+
+- It behaves as in Go Coraza 3.9.0, which fixed several problems in it. For example, the template must match from the start of the path.
+- **With multiphase it adds nothing today**, because a rule on `ARGS` does not read `ARGS_PATH` there. This must be fixed first, see [One way to run rules](#one-way-to-run-rules).
+- It is not automatic. The engine does not know the routes of an application, so the user writes one rule for each route that has values in the path. The user page must explain this.
+
 ### Rule files come from memory
 
 The engine stops opening rule files. The connector reads them and passes them with `RuleData`, as both Envoy connectors do today.
@@ -174,7 +193,7 @@ Request times showed no steady difference. The cost is memory while loading: the
 | `@validateSchema`, the `validate-schema` feature and the `jsonschema` dependency | [coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) decides if it comes back |
 | Time zone code | `TIME*` variables use UTC. A rule about office hours must be written in UTC |
 | `register_operator`, `register_transformation`, `register_action`, `register_body_processor` | Only tests use them |
-| `@restPath`, `ARGS_PATH` and `add_path_argument` | |
+| The public function `add_path_argument` | No connector calls it. `ARGS_PATH` stays, and `@restpath` fills it from inside the engine |
 | `@validateNid`, `t:md5` | |
 | `case_sensitive_args_keys` | |
 | `WafConfig` fields `web_app_id`, `sensor_id`, `server_signature`, `collection_timeout`, `data_dir`, `request_body_no_files_limit`, `upload_file_mode` | They have no effect on filtering. 001 must not list them |
@@ -360,6 +379,7 @@ Median time inside the engine for CRS in a native build. The body has 200 form f
 - **CRS accepts multiphase, with known differences.** Of 5328 CRS tests, 16 fail in both ways, all known differences from Apache. Multiphase adds 8, the same 8 that Go Coraza ignores.
 - **Two of the differences must be fixed before the other way is removed.** In `950020-2` a rule that should match is skipped, because a `skipAfter` runs in an earlier phase. In `920540-5` a valid request matches, because a rule runs before the one that turns it off.
 - `950020-1` is the same `skipAfter` problem in another phase: response body rules run when they should be skipped. It is fixed with `950020-2`. The other 5 only report another variable name, such as `ARGS_GET` in place of `ARGS`.
+- **A rule on `ARGS` must also read `ARGS_PATH`.** Today multiphase leaves it out, so [`@restpath`](#why-restpath-stays) has no effect on CRS. This must be fixed before the other way is removed. CRS tests do not cover it.
 - **One more fix, not covered by CRS tests.** A rule with a target such as `REQUEST_URI|TX:flag` reads `TX` in two phases, so its `setvar` can count twice. Go 3.9.0 reads `TX` only in the phase of the rule. We do the same.
 
 ### Argument names ignore case
@@ -394,7 +414,7 @@ A lint rejects calls to files, network, processes and the environment in the eng
 - The capability manifest drops the removed features. Today it wrongly says that `DURATION` and `FULL_REQUEST_LENGTH` are implemented, and that Go never fills `AUTH_TYPE`, `PATH_INFO`, `REMOTE_HOST` and `FULL_REQUEST`.
 - The difference ledger lists each removal as intentional.
 - Tests of removed features are deleted. Tests that use an audit callback to look at a result use `finish()`.
-- New tests cover multipart bodies that applications read in different ways, a request with more than 100 files, an attack in a field next to an allowed upload, each variable that the engine starts to fill, each new load error, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
+- New tests cover an attack in the path with `@restpath` and multiphase, multipart bodies that applications read in different ways, a request with more than 100 files, an attack in a field next to an allowed upload, each variable that the engine starts to fill, each new load error, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
 - The FTW and e2e tests must pass, as design 004 requires.
 - The CRS tests run with multiphase. This needs a fix first: the runner refuses the CRS file `920539.yaml`, because all its tests are commented out.
 - `coraza/README.md`, `docs/ci.md`, `ftw-runner/README.md` and the CI jobs for the removed features are updated.
