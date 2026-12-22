@@ -108,6 +108,7 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 	tests := []struct {
 		name                string
 		root                string
+		gatewayClass        string
 		revision            string
 		objects             []runtime.Object
 		forbidAPI           bool
@@ -155,6 +156,27 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 			revision: "coraza",
 			objects:  []runtime.Object{meshConfigMap("coraza-system", "istio-coraza", "  coraza-system  ")},
 			want:     "coraza-system",
+		},
+		{
+			name:         "OpenShift GatewayClass infers openshift-gateway revision when ISTIO_GATEWAY_REVISION is unset",
+			gatewayClass: "  openshift-default  ",
+			objects: []runtime.Object{
+				istiodPod("openshift-ingress", "openshift-gateway"),
+				meshConfigMap("openshift-ingress", "istio-openshift-gateway", "openshift-ingress"),
+			},
+			want: "openshift-ingress",
+		},
+		{
+			name:         "explicit default revision wins over OpenShift GatewayClass",
+			gatewayClass: "openshift-default",
+			revision:     "default",
+			objects: []runtime.Object{
+				istiodPod("istio-system", ""),
+				istiodPod("openshift-ingress", "openshift-gateway"),
+				meshConfigMap("istio-system", "istio", "default-root"),
+				meshConfigMap("openshift-ingress", "istio-openshift-gateway", "openshift-ingress"),
+			},
+			want: "default-root",
 		},
 		{
 			name:    "default revision reads istio ConfigMap in istio-system",
@@ -308,6 +330,7 @@ func TestResolveIstioRootNamespace(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("ISTIO_ROOT_NAMESPACE", tt.root)
+			t.Setenv("GATEWAY_CLASS", tt.gatewayClass)
 			t.Setenv("ISTIO_GATEWAY_REVISION", tt.revision)
 			client := fake.NewSimpleClientset(tt.objects...)
 			if tt.forbidAPI {

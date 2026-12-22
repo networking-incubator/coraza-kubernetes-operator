@@ -34,12 +34,14 @@ const (
 	defaultOperatorNamespace = "coraza-system"
 	istioSystemNamespace     = "istio-system"
 
-	defaultIstioRevision   = "default"
-	defaultIstioConfigMap  = "istio"
-	istiodAppLabel         = "app"
-	istiodAppName          = "istiod"
-	istioRevisionLabel     = "istio.io/rev"
-	istioMeshConfigDataKey = "mesh"
+	defaultIstioRevision     = "default"
+	defaultIstioConfigMap    = "istio"
+	openshiftGatewayClass    = "openshift-default"
+	openshiftGatewayRevision = "openshift-gateway"
+	istiodAppLabel           = "app"
+	istiodAppName            = "istiod"
+	istioRevisionLabel       = "istio.io/rev"
+	istioMeshConfigDataKey   = "mesh"
 )
 
 // OperatorNamespace returns OPERATOR_NAMESPACE, or coraza-system when unset.
@@ -72,7 +74,7 @@ func resolveIstioRootNamespace(ctx context.Context, client kubernetes.Interface)
 		return ns, nil
 	}
 
-	revision := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION"))
+	revision := effectiveIstioRevision()
 	if ns, ok := istioRootNamespaceFromMeshConfig(ctx, client, revision); ok {
 		return ns, nil
 	}
@@ -80,6 +82,17 @@ func resolveIstioRootNamespace(ctx context.Context, client kubernetes.Interface)
 		"no valid, unambiguous mesh ConfigMap %q for Istio revision %q; set ISTIO_ROOT_NAMESPACE",
 		meshConfigMapName(revision), revisionDisplayName(revision),
 	)
+}
+
+func effectiveIstioRevision() string {
+	if rev := strings.TrimSpace(os.Getenv("ISTIO_GATEWAY_REVISION")); rev != "" {
+		return rev
+	}
+	// GatewayClass/openshift-default is reconciled by istiod-openshift-gateway.
+	if strings.TrimSpace(os.Getenv("GATEWAY_CLASS")) == openshiftGatewayClass {
+		return openshiftGatewayRevision
+	}
+	return ""
 }
 
 // istioRootNamespaceFromMeshConfig discovers the control plane for the
