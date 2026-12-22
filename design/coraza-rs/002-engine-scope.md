@@ -42,7 +42,9 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | Pattern, text, number and IP operators | Yes | Yes | |
 | `@detectSQLi`, `@detectXSS` | Yes | Yes | |
 | `@pmFromFile`, `@ipMatchFromFile`, `Include` | Yes, from disk or a file system that the host supplies | Yes, from memory | The connector supplies the files |
-| Bodies: form, multipart, JSON, XML | Yes | Yes | |
+| Bodies: form, multipart, JSON, XML | Yes | Yes | See [Why multipart stays](#why-multipart-stays) |
+| Multipart bodies that applications can read in different ways | Flagged, a rule must refuse them | Refused by the engine, with the "broken requests" setting | See [Why multipart stays](#why-multipart-stays) |
+| Limit on the number of files in a request | Setting | Fixed at 100 | |
 | Anomaly scoring with `setvar:tx.*` | Yes | Yes | |
 | `ctl` to remove or change rules | Yes | Yes | The settings that `ctl` accepts are in 001 |
 | `ctl:forceResponseBodyVariable`, `ctl:responseBodyProcessor` | Yes | No | The content types to inspect are a setting |
@@ -109,6 +111,42 @@ There is no optional crate for the removed features. The settings that only serv
 - A rule that uses `FILES_TMPNAMES` is a load error. Without files on disk the variable is always empty, so the rule would never match and nobody would notice.
 - `FILES`, `FILES_NAMES`, `FILES_SIZES` and `FILES_COMBINED_SIZE` keep working.
 
+### Why multipart stays
+
+Multipart is not only for file uploads. It is a second way to send the fields of a form, and many applications accept both. If the engine cannot read it, an attacker changes the format and the same attack passes. Few CRS rules name multipart, but the parser fills `ARGS`, which most CRS attack rules check.
+
+We took the attack payloads from the CRS tests. CRS with its default settings blocks 1158 of them in a normal form. We sent those again as a multipart field:
+
+| How the engine handles multipart | Attacks blocked | Harmless requests |
+| :-- | :-- | :-- |
+| Parse it, as today | 1158 of 1158 | 4 short fields and 136 real files pass |
+| Raw text in `REQUEST_BODY` | 58 | All pass |
+| Read it as a normal form | 1158 | All blocked, even a field with "John" |
+| The whole raw body as one argument | 1128 | The fields pass, all 136 files are blocked |
+| Attack in the content of a file, parsed as today | 0 | |
+
+CRS causes the third case if we only delete the parser, because rule 901340 forces a body that has no parser to be read as a normal form.
+
+**The case against it.** It is about 2200 lines that read hostile input, and applications do not all read multipart in the same way. It costs CPU too: 3 to 5 ms for a body of 1 MB, in a native build on a busy machine. We looked at these options:
+
+| Option | Why not |
+| :-- | :-- |
+| Let multipart pass without inspection | An open bypass |
+| Refuse all multipart | Breaks every application that uses these forms. It fits only a gateway for APIs |
+| Each connector parses it | The same hard code several times, with different results |
+| A separate crate | The same code and the same risk |
+
+**What the engine does:**
+
+- It reads fields, part headers, file names and file sizes, in memory. It stores no files.
+- It does not inspect the content of a file. The user page must say this.
+- **It refuses a body that applications can read in different ways**, instead of guessing what each one does. This is part of the "broken requests" setting of 001, so it needs no rule. The cost is that a few unusual but valid clients get a 400.
+- It accepts at most 100 files in a request. This is fixed, not a setting. More files count as a broken request.
+
+**File uploads in Envoy** stay refused by default, in both connectors. A setting allows them. Then the fields, the file names and the sizes are still inspected, and the content of the files is not. Today the only way to accept an upload is to turn off body inspection for that path, which also stops the inspection of the fields.
+
+If the users of coraza-rs never send multipart forms, refusing all of them becomes a good option. We have no numbers on that.
+
 ### Rule files come from memory
 
 The engine stops opening rule files. The connector reads them and passes them with `RuleData`, as both Envoy connectors do today.
@@ -166,7 +204,7 @@ We fill the ones that the engine has the data for, with the same values as Go Co
 | `AUTH_TYPE` | The scheme of the `Authorization` header, such as `Basic`. Empty when the request has more than one |
 | `PATH_INFO` | The decoded path of the request, the same as `REQUEST_FILENAME` |
 | `FULL_REQUEST_LENGTH` | The size of the request line, the headers and the body together |
-| `MULTIPART_FILE_LIMIT_EXCEEDED` | `1` when an upload has more files than allowed |
+| `MULTIPART_FILE_LIMIT_EXCEEDED` | `1` when a request has more than 100 files |
 | `REQUEST_BODY_LENGTH` | The size of the body, for every body. Today it is `0` for JSON, XML and multipart bodies, and for a body with no parser |
 
 The rest are load errors. The user learns at once that the rule does not protect them:
@@ -178,7 +216,7 @@ The rest are load errors. The user learns at once that the rule does not protect
 | `IP`, `SESSIONID`, `USERID` | Need storage across requests, or actions that the engine does not have. See [`initcol`](#initcol-still-loads) |
 | `STATUS_LINE` | Go never fills it, and HTTP/2 has no status line. Use `RESPONSE_STATUS` and `RESPONSE_PROTOCOL` |
 | `JSON` | Go never fills it. The values of a JSON body are in `ARGS` |
-| `FILES_TMP_CONTENT` | Go never fills it. See [File uploads in Envoy](#file-uploads-in-envoy) |
+| `FILES_TMP_CONTENT` | Go never fills it. The engine does not inspect the content of files, see [Why multipart stays](#why-multipart-stays) |
 | `UNKNOWN` | A placeholder, not a real variable |
 | `MULTIPART_BOUNDARY_QUOTED`, `MULTIPART_BOUNDARY_WHITESPACE`, `MULTIPART_CRLF_LF_LINES`, `MULTIPART_DATA_BEFORE`, `MULTIPART_HEADER_FOLDING`, `MULTIPART_INVALID_HEADER_FOLDING`, `MULTIPART_INVALID_PART`, `MULTIPART_LF_LINE`, `MULTIPART_MISSING_SEMICOLON`, `MULTIPART_UNMATCHED_BOUNDARY` | Go never fills them. `MULTIPART_STRICT_ERROR` is the one flag for a malformed multipart body. It does not say which problem it was. We did not check that it covers all 10 cases |
 
@@ -336,7 +374,7 @@ A rule on `ARGS:id` also inspects `ID`. An exclusion such as `!ARGS:password` al
 
 | Connector | Change |
 | :-- | :-- |
-| `envoy-coraza` | Use the return value of `finish()`. Read matched rules instead of the callback. Remove the checks for settings that no longer exist |
+| `envoy-coraza` | Use the return value of `finish()`. Add the setting that allows file uploads. Read matched rules instead of the callback. Remove the checks for settings that no longer exist |
 | Envoy dynamic module (#145) | The same. Its `StreamState::finish` already covers streams that end early, but must keep the result. It must also stop adding ` [truncated]` after the JSON, which makes a cut entry invalid JSON |
 | FTW server and `run-crs.sh` | Write the log lines from `matched_rules()` and `engine_events()`. Read the rule files into memory. Stop using the features and settings that go away here and in 001 |
 | Praxis | Nothing today, it has no Coraza integration. Its access log already has its own destinations |
@@ -356,7 +394,7 @@ A lint rejects calls to files, network, processes and the environment in the eng
 - The capability manifest drops the removed features. Today it wrongly says that `DURATION` and `FULL_REQUEST_LENGTH` are implemented, and that Go never fills `AUTH_TYPE`, `PATH_INFO`, `REMOTE_HOST` and `FULL_REQUEST`.
 - The difference ledger lists each removal as intentional.
 - Tests of removed features are deleted. Tests that use an audit callback to look at a result use `finish()`.
-- New tests cover each variable that the engine starts to fill, each new load error, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
+- New tests cover multipart bodies that applications read in different ways, a request with more than 100 files, an attack in a field next to an allowed upload, each variable that the engine starts to fill, each new load error, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
 - The FTW and e2e tests must pass, as design 004 requires.
 - The CRS tests run with multiphase. This needs a fix first: the runner refuses the CRS file `920539.yaml`, because all its tests are commented out.
 - `coraza/README.md`, `docs/ci.md`, `ftw-runner/README.md` and the CI jobs for the removed features are updated.
@@ -381,7 +419,8 @@ The page must not say "Yes" for something that Coraza accepts but does not do. F
 - 001, "Connectors that are not WASM": the section goes away. No connector can set upload storage, the in-memory limit, the debug log file, or the audit log file, type, format and parts.
 - 001: remove the fields listed [above](#other-features-that-go-away) from `WafConfig`, and add `initcol` as an exception to "what the engine cannot honor is an error".
 - 001, `ctl:` table: add `forceResponseBodyVariable` and `responseBodyProcessor` as "always a load error".
-- 001, `WafConfig`: add the maximum size of the audit entry.
+- 001, `WafConfig`: add the maximum size of the audit entry, and the setting that allows file uploads.
+- 001, "Broken requests": "bad multipart" includes a body that applications can read in different ways, and a body with more than 100 files.
 
 ## Open questions
 
@@ -398,10 +437,6 @@ To decide:
 - Whether some names are always masked.
 - Whether the same setting covers the message and the log data of a rule, and the query of the URI. Masking only the header fields leaves the same value visible there.
 - Who sets it: the connector, or a field in the `Engine`.
-
-### File uploads in Envoy
-
-`envoy-coraza` refuses file uploads because it has no file system. When the engine stops writing files, that reason is gone. But rules see only the name and size of a file, not its content, so allowing uploads would let content through without inspection. The refusal stays until we decide this.
 
 ### Body spilling
 
