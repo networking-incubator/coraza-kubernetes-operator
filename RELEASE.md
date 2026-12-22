@@ -116,7 +116,7 @@ for any major or minor releases.
 > **Note**: Patch releases may be cut at any time out of `main` or another
 > branch depending on the criticality of the patches included.
 
-[milestones]:https://github.com/networking-incubator/coraza-kubernetes-operator/milestones
+[milestones]:https://github.com/networking-incubator/waf-planning/milestones
 
 ### Step 2 - Tag
 

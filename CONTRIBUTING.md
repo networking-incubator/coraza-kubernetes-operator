@@ -2,6 +2,10 @@
 
 Contributions are welcome!
 
+Issues are planned in [waf-planning], together with the other WAF repositories.
+Open new issues in this repository: maintainers transfer them to [waf-planning]
+once accepted, and the old links redirect there.
+
 Note that all issues and requests undergo a triage process, labels will be
 applied to issues accordingly:
 
@@ -9,6 +13,8 @@ applied to issues accordingly:
 * `triage/needs-information` - more context, information or discussion needed
 * `triage/accepted` - accepted and assigned to an upcoming milestone
 * `triage/declined` - not accepted, the reasoning will be posted
+
+[waf-planning]:https://github.com/networking-incubator/waf-planning/issues
 
 ## Bug reporting
 
@@ -38,7 +44,8 @@ See: [DEVELOPMENT.md](DEVELOPMENT.md)
 3. Make your changes
 4. Commit with a clear message
 5. Push to your fork
-6. Open a pull request
+6. Open a pull request. To close an issue in [waf-planning], use its full
+   reference, e.g. `Resolves networking-incubator/waf-planning#123`
 
 > **Note**: For early feedback, or if your PR is incomplete, feel free to open
 > it as a `draft` to indicate the need for early review and feedback.
