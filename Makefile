@@ -6,11 +6,9 @@
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
-ifeq (,$(shell go env GOBIN))
-GOBIN=$(shell go env GOPATH)/bin
-else
-GOBIN=$(shell go env GOBIN)
-endif
+# Resolve the Go binary directory only for targets that actually need it. This
+# keeps shell-only targets usable without eagerly requiring a Go toolchain.
+GOBIN = $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
 
 # Auto-detect the container runtime (docker or podman) unless explicitly set.
 # Deliberately lazy: the detection only runs the first time CONTAINER_TOOL is
@@ -453,8 +451,10 @@ clean.cluster.kind: container-engine-detect ## Delete the KIND test cluster
 test: generate
 	ISTIO_VERSION=${ISTIO_VERSION} go test -v ./...
 
-.PHONY: test.coverage
+.PHONY: test.coverage test.coverage.ci
 test.coverage: generate
+	$(MAKE) test.coverage.ci
+test.coverage.ci:
 	@echo "Running tests with coverage..."
 	@ISTIO_VERSION=${ISTIO_VERSION} go test -v ./... -coverprofile=coverage.out -covermode=atomic
 	@echo "Coverage by package:"
@@ -466,7 +466,7 @@ test.coverage: generate
 .PHONY: test.integration
 test.integration: container-engine-detect
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration ./test/integration/... -v
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -parallel 1 ./test/integration/... -v
 
 .PHONY: test.e2e
 test.e2e: container-engine-detect
@@ -541,7 +541,7 @@ test.conformance: coreruleset.verify-parity
 		KIND_CLUSTER_NAME=${KIND_CLUSTER_NAME} \
 		ISTIO_VERSION=${ISTIO_VERSION} \
 		ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} \
-		go test -tags=conformance ./... -v
+		go test -tags=conformance -parallel 1 ./... -v
 
 # -------------------------------------------------------------------------------
 # OLM Bundle
@@ -561,8 +561,10 @@ OLM_CHANNEL ?= alpha
 # Bare semver (no v). Keep in sync with DEFAULT_MIN_KUBE_VERSION in hack/generate_bundle.py.
 KUBE_VERSION ?= 1.32.0
 
-.PHONY: bundle
+.PHONY: bundle bundle.from-committed
 bundle: helm.sync ## Generate OLM bundle from Helm chart
+	$(MAKE) bundle.from-committed
+bundle.from-committed: ## Generate OLM bundle from committed Helm and generated files
 	python3 hack/generate_bundle.py \
 		--chart-dir $(HELM_CHART_DIR) \
 		--bundle-dir $(BUNDLE_DIR) \
@@ -724,7 +726,7 @@ helm.validate: ## Validate Helm templates render correctly for key flag combinat
 .PHONY: test.metrics
 test.metrics: ## Run metrics integration tests (requires KIND cluster)
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -run TestCorazaControllerMetrics ./test/integration/... -v
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -parallel 1 -run TestCorazaControllerMetrics ./test/integration/... -v
 
 # -------------------------------------------------------------------------------
 # Observability demo (KIND + kube-prometheus-stack + Grafana dashboards)
@@ -738,9 +740,16 @@ observability.dashboard.generate: ## Regenerate Grafana dashboard JSON via Go Fo
 observability.dashboard.test: ## Run grafana-dashboards unit and golden tests
 	cd tools/grafana-dashboards && go test ./...
 
-.PHONY: observability.dashboard.validate
-observability.dashboard.validate: observability.dashboard.test ## Go tests + lint committed chart dashboard JSON
+.PHONY: observability.dashboard.test-update
+observability.dashboard.test-update: ## Rewrite the grafana-dashboards golden files from the generator
+	cd tools/grafana-dashboards && go test ./internal/dashboards/ -update
+
+.PHONY: observability.dashboard.lint
+observability.dashboard.lint: ## Lint committed chart dashboard JSON
 	hack/observability/validate-dashboards.sh
+
+.PHONY: observability.dashboard.validate
+observability.dashboard.validate: observability.dashboard.test observability.dashboard.lint ## Go tests + lint committed chart dashboard JSON
 
 .PHONY: observability.promtool.install
 observability.promtool.install: ## Install promtool (PROM_VERSION) to INSTALL_DIR (default: GOBIN)
@@ -976,7 +985,18 @@ operator-sdk: $(OPERATOR_SDK)
 $(OPERATOR_SDK): $(LOCALBIN)
 	@[ -f "$(OPERATOR_SDK)-$(OPERATOR_SDK_VERSION)" ] || { \
 	set -e; \
-	os=$$(go env GOOS); arch=$$(go env GOARCH); \
+	case "$$(uname -s)" in \
+		Linux) os=linux ;; \
+		Darwin) os=darwin ;; \
+		*) echo "Unsupported operator-sdk OS: $$(uname -s)" >&2; exit 1 ;; \
+	esac; \
+	case "$$(uname -m)" in \
+		x86_64|amd64) arch=amd64 ;; \
+		aarch64|arm64) arch=arm64 ;; \
+		ppc64le) arch=ppc64le ;; \
+		s390x) arch=s390x ;; \
+		*) echo "Unsupported operator-sdk architecture: $$(uname -m)" >&2; exit 1 ;; \
+	esac; \
 	url=https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION); \
 	echo "Downloading operator-sdk $(OPERATOR_SDK_VERSION)"; \
 	curl -fsSLo "$(OPERATOR_SDK)-$(OPERATOR_SDK_VERSION)" "$${url}/operator-sdk_$${os}_$${arch}"; \
@@ -994,7 +1014,7 @@ $(KUBE_API_LINTER): $(LOCALBIN)
 	$(call go-install-tool,$(KUBE_API_LINTER),sigs.k8s.io/kube-api-linter/cmd/golangci-lint-kube-api-linter,$(KUBE_API_LINTER_VERSION))
 
 define go-install-tool
-@[ -f "$(1)-$(3)" ] && [ "$$(readlink -- "$(1)" 2>/dev/null)" = "$(1)-$(3)" ] || { \
+@[ -f "$(1)-$(3)" ] || { \
 set -e; \
 package=$(2)@$(3) ;\
 echo "Downloading $${package}" ;\
