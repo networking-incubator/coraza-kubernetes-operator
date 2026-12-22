@@ -4,7 +4,7 @@
 
 This is the separate plan that [Host configuration and rules](https://github.com/networking-incubator/coraza-kubernetes-operator/pull/710) announces. That design is still in review in pull request 710. Here, "004" is its main document and "001" is its coraza-rs side.
 
-Code facts were read at coraza-rs `83ed3d8` (2026-12-21), Go Coraza `4cc95a33`, and `0e5945b` for the Envoy dynamic module ([coraza-rs #145](https://github.com/networking-incubator/coraza-rs/pull/145)). CRS means version 4.31.0. "Not used by CRS" covers its rule files, not third-party plugins or the rules of a user.
+Code facts were read at coraza-rs `83ed3d8` (2026-12-21), Go Coraza `4cc95a33` and 3.9.0, and `0e5945b` for the Envoy dynamic module ([coraza-rs #145](https://github.com/networking-incubator/coraza-rs/pull/145)). CRS means version 4.31.0. "Not used by CRS" covers its rule files, not third-party plugins or the rules of a user.
 
 ## What
 
@@ -41,11 +41,12 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | **Filtering** | | | |
 | Pattern, text, number and IP operators | Yes | Yes | |
 | `@detectSQLi`, `@detectXSS` | Yes | Yes | |
-| `@pmFromFile`, `@ipMatchFromFile`, `Include` | Yes, read from disk | Yes, read from memory | The connector supplies the files |
+| `@pmFromFile`, `@ipMatchFromFile`, `Include` | Yes, from disk or a file system that the host supplies | Yes, from memory | The connector supplies the files |
 | Bodies: form, multipart, JSON, XML | Yes | Yes | |
 | Anomaly scoring with `setvar:tx.*` | Yes | Yes | |
 | `ctl` to remove or change rules | Yes | Yes | The settings that `ctl` accepts are in 001 |
-| `t:sha1` | Yes | Yes | CRS uses it |
+| `ctl:forceResponseBodyVariable`, `ctl:responseBodyProcessor` | Yes | No | The content types to inspect are a setting |
+| `t:sha1` | Yes | Yes, but not in a `fips` build | CRS uses it. See [The `fips` feature](#the-fips-feature) |
 | `t:md5` | Yes | No | Not used by CRS |
 | `@validateSchema` | Yes | No | Large dependency, opens files. To reconsider |
 | `@restpath`, `ARGS_PATH` | Yes | No | Not used by CRS. Use `@rx` on `REQUEST_FILENAME` |
@@ -58,16 +59,19 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | `@rbl` | Yes | No | No network calls while rules run |
 | Large bodies written to disk | Yes | No | Bodies stay in memory, up to the limit |
 | `SecRemoteRules` | No | No | A control plane delivers the rules |
-| `setenv`, `ENV` | Yes, changes the process environment | No | Use `setvar:tx.*` |
+| `setenv`, `ENV` | Yes, inside the request, and for the program that `@inspectFile` starts | No | Use `setvar:tx.*` |
 | Time zone of `TIME*` variables | Local | UTC | Same result on every host |
 | **Accepted by Coraza without doing the job** | | | |
-| `exec` | Accepted, no effect | No | The engine starts no programs |
+| `exec` | Accepted without a script, no effect. With a script, a load error | No | The engine starts no programs |
 | `@geoLookup` | Accepted, always matches | No | The proxy adds the country as a header |
 | `initcol` | Accepted, no effect | Accepted, no effect, with a warning | CRS has a rule with it |
 | `expirevar` | Accepted, no effect | No | Needs storage across requests |
-| `DURATION`, `FULL_REQUEST_LENGTH`, `RESPONSE_XML` | Accepted, no effect | No | Never have a real value |
+| `DURATION`, `RESPONSE_XML` | Accepted, no effect | No | Never have a real value |
+| `AUTH_TYPE`, `PATH_INFO`, `REMOTE_HOST`, `FULL_REQUEST_LENGTH`, `MULTIPART_FILE_LIMIT_EXCEEDED` | Yes | Yes | See [Variables that are always empty](#variables-that-are-always-empty) |
+| `FULL_REQUEST` | Yes | No | A second copy of the whole request. Use the variables for its parts |
+| `GEO`, `IP`, `SESSIONID`, `USERID` and other variables that never get a value | Accepted, no effect | No | See [Variables that are always empty](#variables-that-are-always-empty) |
 | **Extending the engine** | | | |
-| Custom operators, actions, transformations, body parsers | Yes | No | Host code must not run inside rule evaluation |
+| Custom operators, actions, transformations, body parsers | Yes | No | Host code must not decide the result of a rule. The debug logger is the only host code that runs during evaluation |
 | Custom audit writers and formatters | Yes | No | The connector has the log entry |
 | HTTP server middleware | Yes | No | That is the job of a connector |
 | Choice of when a rule runs (multiphase) | Build option | Always on | See [One way to run rules](#one-way-to-run-rules) |
@@ -83,7 +87,7 @@ This table is the base for the [user documentation page](#user-documentation-pag
 | Custom audit writers and formatters | Removed | The connector has the entry, so it can format and send it |
 | Debug log file, stdout and stderr | Removed | The connector passes its own debug logger |
 | Uploaded files saved to disk | Removed | None. Names and sizes stay available to rules |
-| `@inspectFile` | Removed, with the `inspect-file` feature | None. Virus scanning is not a goal |
+| `@inspectFile` | Removed, with the `inspect-file` and `host-operators` features | None. Virus scanning is not a goal |
 | `@rbl` | Removed, with the `rbl` feature | The connector can do the lookup before it calls the engine |
 | Large bodies written to a temp file | Removed | Bodies stay in memory, up to the body limit |
 | `SecRemoteRules` | Not supported, as today | A control plane delivers the rules |
@@ -111,6 +115,8 @@ The engine stops opening rule files. The connector reads them and passes them wi
 
 - `FileSystem` and `RuleData::as_file_system` are removed. `Memory` and `RuleData` stay.
 - `Include`, `@pmFromFile` and `@ipMatchFromFile` keep working. They look up names in `Memory`.
+- `PmFromFile::new`, `IpMatchFromFile::new` and the default operator context read from disk today. They change too.
+- `SecUploadDir` writes a test file when rules load. That check goes away with uploads.
 - A native connector reads its files before it creates the parser. The FTW server and the tests do the same with a small helper outside the engine.
 
 **It is safer.** `FileSystem` opens any path that a rule names, including `/etc/...` and `..`. `Memory` refuses both. It also limits an include to 1024 files, and `FileSystem` has no limit.
@@ -127,7 +133,7 @@ Request times showed no steady difference. The cost is memory while loading: the
 
 | Removed | Notes |
 | :-- | :-- |
-| `@validateSchema` and the `jsonschema` dependency | [coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) decides if it comes back |
+| `@validateSchema`, the `validate-schema` feature and the `jsonschema` dependency | [coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) decides if it comes back |
 | Time zone code | `TIME*` variables use UTC. A rule about office hours must be written in UTC |
 | `register_operator`, `register_transformation`, `register_action`, `register_body_processor` | Only tests use them |
 | `@restPath`, `ARGS_PATH` and `add_path_argument` | |
@@ -144,10 +150,44 @@ These become load errors. CRS uses none of them. The last column says what a use
 | `@geoLookup` | Find the country of an IP | No database. It always matches, so a `deny` rule with it blocks everybody | Nothing. A proxy can add the country as a header |
 | `exec` | Run a script when a rule matches | Never written, in Go too | Nothing. It is also what this design forbids |
 | `expirevar` | Forget a stored value after some time | Only useful with storage across requests | Nothing |
-| `setenv`, `ENV` | Give a value to the web server, mainly Apache | coraza-rs keeps the value only inside the transaction | A second name for `TX`. Use `setvar:tx.*` |
+| `setenv`, `ENV` | Give a value to the web server, mainly Apache | The value stays inside the transaction, in Go too | A second name for `TX`. Use `setvar:tx.*` |
 | `RESPONSE_XML` | Look inside an XML response | Never filled, in Go too | Nothing. `RESPONSE_BODY` still works |
 | `DURATION` | Time since the request started | Always `0` | Nothing. A proxy measures this |
-| `FULL_REQUEST_LENGTH` | Size of the whole request | Always `0` | Nothing. `REQUEST_BODY_LENGTH` still works |
+
+### Variables that are always empty
+
+About 20 more variables load today but never get a value. Their names came from ModSecurity through Go Coraza, so that old rules load, but no code sets them. A rule on them does not do its job, and nobody notices.
+
+We fill the ones that the engine has the data for, with the same values as Go Coraza 3.9.0:
+
+| Variable | Value |
+| :-- | :-- |
+| `REMOTE_HOST` | The IP address of the client, the same as `REMOTE_ADDR`. Not a host name, because that needs a DNS lookup |
+| `AUTH_TYPE` | The scheme of the `Authorization` header, such as `Basic`. Empty when the request has more than one |
+| `PATH_INFO` | The decoded path of the request, the same as `REQUEST_FILENAME` |
+| `FULL_REQUEST_LENGTH` | The size of the request line, the headers and the body together |
+| `MULTIPART_FILE_LIMIT_EXCEEDED` | `1` when an upload has more files than allowed |
+| `REQUEST_BODY_LENGTH` | The size of the body, for every body. Today it is `0` for JSON, XML and multipart bodies, and for a body with no parser |
+
+The rest are load errors. The user learns at once that the rule does not protect them:
+
+| Variable | Why we do not fill it |
+| :-- | :-- |
+| `FULL_REQUEST` | Go fills it, but it is a second copy of the whole request in memory. Rules can check the URI, the headers and the body |
+| `GEO` | Needs a country database. The proxy can add the country as a header |
+| `IP`, `SESSIONID`, `USERID` | Need storage across requests, or actions that the engine does not have. See [`initcol`](#initcol-still-loads) |
+| `STATUS_LINE` | Go never fills it, and HTTP/2 has no status line. Use `RESPONSE_STATUS` and `RESPONSE_PROTOCOL` |
+| `JSON` | Go never fills it. The values of a JSON body are in `ARGS` |
+| `FILES_TMP_CONTENT` | Go never fills it. See [File uploads in Envoy](#file-uploads-in-envoy) |
+| `UNKNOWN` | A placeholder, not a real variable |
+| `MULTIPART_BOUNDARY_QUOTED`, `MULTIPART_BOUNDARY_WHITESPACE`, `MULTIPART_CRLF_LF_LINES`, `MULTIPART_DATA_BEFORE`, `MULTIPART_HEADER_FOLDING`, `MULTIPART_INVALID_HEADER_FOLDING`, `MULTIPART_INVALID_PART`, `MULTIPART_LF_LINE`, `MULTIPART_MISSING_SEMICOLON`, `MULTIPART_UNMATCHED_BOUNDARY` | Go never fills them. `MULTIPART_STRICT_ERROR` is the one flag for a malformed multipart body. It does not say which problem it was. We did not check that it covers all 10 cases |
+
+- The error applies wherever a rule can name a variable: a target, a macro such as `%{GEO.country_code}`, a `ctl` action, and a rule update.
+- CRS uses none of the variables that become errors.
+
+### `ctl` actions for response bodies
+
+`ctl:forceResponseBodyVariable` and `ctl:responseBodyProcessor` are load errors. The first one lets a rule inspect a response whose content type is not on the list, and that list is a setting. CRS uses neither.
 
 ### `initcol` still loads
 
@@ -166,7 +206,7 @@ pub fn finish(&mut self) -> Option<AuditLog>
 ```
 
 - It returns the entry when the request must be logged, and nothing otherwise.
-- It works from any phase: a request blocked early, a client that went away, or a stop by the engine itself. It runs the logging phase first, so rules of phase 5 still count.
+- It works from any phase: a request blocked early, a client that went away, or a stop by the engine itself. It runs the logging phase first, so rules of phase 5 still count. The exception is a request that used up the memory for rule evaluation: no rule runs after that stop, and the entry has what was recorded before it.
 - It does not return an error, because no step in it does I/O.
 - A second call returns nothing.
 
@@ -179,9 +219,10 @@ These go away: `on_audit_log`, `finalization_error()`, `process_logging()`, `Waf
 ### What a connector must do
 
 - Call `finish()` once for every transaction, also when the client goes away or the connector itself fails the request.
-- Deliver the entry that it returns.
+- Deliver the entry that it returns, and read the matched rules, before it drops the transaction.
+- Do this also when the stream or the request task is dropped. Today the dynamic module calls `finish()` in its `Drop` and throws the result away, and the callback delivers the entry. Without the callback that entry would be lost.
 
-A transaction that is dropped without `finish()` loses its log entry. Today the callback still delivers it, so each connector needs a test for this.
+A transaction that is dropped without `finish()` loses its log entry. Today the callback still delivers it, so each connector needs a test that drops a real stream and counts the entries.
 
 ### Matching-rule log
 
@@ -191,15 +232,19 @@ A transaction that is dropped without `finish()` loses its log entry. Today the 
 - `engine_events()` returns the stops made by the engine itself, such as a body over the limit.
 - `MatchedRule::error_log()` stays, to build the text line.
 
+Each connector limits how many lines one request can write. It always writes the rule that decided, and says how many lines it left out. The connector picks the number. Today nothing limits it.
+
 The lines appear when the connector reads them, not at the moment of the match. A crash in the middle of a request loses them.
 
 ### Which requests are logged
 
 The audit log mode has three values: all requests, only the relevant ones (the default), or none.
 
-A request is relevant when a rule with the `auditlog` action matched, or when the engine stopped it. There is no status pattern any more.
+`ctl:auditEngine=Off` always wins. The request has no audit entry, even when it was blocked. CRS uses this for two localhost exceptions. Both Envoy connectors ignore it today (`audit_engine_locked`), and that lock goes away. A rule that uses it can hide a block from the audit log, but `matched_rules()` and `engine_events()` still report it.
 
-The pattern in 001 looked only at the response status. It logged every plain 404 from the upstream, and missed a rule that matched on a 200 response. The cost of this change is more entries for matches with a low score that do not block.
+A request is relevant when a rule that has audit logging on matched, or when the engine stopped it. `log` and `auditlog` turn audit logging on, `nolog` and `noauditlog` turn it off, as today. A matched rule that has it off never appears in the entry, even when another rule makes the request relevant. CRS needs this: rule 901450 asks for a log line without an audit entry. There is no status pattern any more.
+
+The pattern in 001 looked only at the response status. It logged a plain 403 or 500 from the upstream, and missed a rule that matched on a 200 response. The cost of this change is more entries for matches with a low score that do not block.
 
 ### Audit entry fields
 
@@ -208,12 +253,18 @@ The names are a proposal.
 | Group | Fields |
 | :-- | :-- |
 | Request, always | `id`, `time`, `client` and `server` (address and port), `method`, `uri`, `protocol` |
-| Response, always | `status` |
+| Response | `status`, absent when there was no response |
 | Decision, always | `engine_mode`, `outcome`, and when a rule or the engine decided: `rule_id`, `action`, `status`, `phase` |
+| Connector, optional | `connector_outcome`, set by the connector before it writes the entry |
 | Inspection, always | `request_body_truncated`, `response_body_truncated` |
-| Each matched rule, always | `id`, `message`, `log_data`, `severity`, `tags`, `phase`, `file`, `line` |
+| Rule sets, always | Names from `SecComponentSignature`, such as the CRS version |
+| Each match of a rule with audit logging on | `id`, `severity`, `tags`, `phase`, `file`, `line`, and a list with the `message` and `log_data` of each matched value |
 | Only when the connector asks | Request headers, response headers, names and sizes of uploaded files |
-| Never | Request body, response body, the list of all arguments, the text of the rule |
+| Never, as a field of its own | Request body, response body, the list of all arguments, the text of the rule |
+
+There is one record per match of a rule. Today there is one per matched value, so a single rule can fill the entry.
+
+`outcome` is the decision of the engine only. When the connector refuses a request itself, it says so in `connector_outcome`. For example, when the memory for rules runs out in "only detect" mode, Envoy returns 503 while `outcome` is `would_block`.
 
 `outcome` has one of these values:
 
@@ -223,12 +274,15 @@ The names are a proposal.
 | `would_block` | "Only detect" mode, and the request would have been stopped |
 | `passed` | Neither |
 
+- `phase` is the phase in which the rule ran. With multiphase it can be earlier than the phase written in the rule, so the engine must record it at the match.
+- A `deny` in phase 5 comes after the response was sent, so it is not `blocked`.
+
 ### Headers: no masking yet
 
-> **Warning.** There is no way to mask values in this version. A connector that asks for headers gets them as they were sent, including `Authorization`, `Cookie` and `Set-Cookie`. The user documentation must say this next to the option.
+> **Warning.** There is no way to mask values in this version. A connector that asks for headers gets their values in clear, including `Authorization`, `Cookie` and `Set-Cookie`. The user documentation must say this next to the option.
 
 - Headers are off unless the connector asks for them.
-- Leaving headers out does not remove every secret. The URI can hold one in its query, and the log data of a rule can hold the text that matched, including text from a header.
+- Leaving headers out does not remove every secret. The URI can hold one in its query, and the message and the log data of a rule can hold the text that matched, from a header or from the body.
 
 How to mask is an [open question](#masking-headers-log-data-and-the-uri).
 
@@ -236,7 +290,9 @@ How to mask is an [open question](#masking-headers-log-data-and-the-uri).
 
 - The engine can write the entry as JSON. It is a new format with snake case names and a version number. It is not the JSON of Go Coraza, so tools that read that format will not read this one.
 - `Native`, `JSON`, `JSONLegacy` and `OCSF` are removed. A connector that needs another format builds it from the entry.
-- The connector gives a maximum size. The result is always one valid JSON document on one line. When something was cut, it has `"truncated": true`.
+- There is a maximum size, set when the rules load. It applies while `finish()` or `audit_log()` builds the entry, not only when the entry becomes JSON. Otherwise a request with many matches could use a lot of memory first.
+- The result is always one valid JSON document on one line. When something was cut, it has `"truncated": true`.
+- A cut entry always keeps the version, the request ID (cut to a fixed length), `outcome` and the rule that decided. A maximum too small for that is a configuration error.
 - When it does not fit, the matched rules are kept longer than the request data, and the rule that blocked is kept longest. This is how the size limit works today.
 
 ### Debug log
@@ -265,7 +321,8 @@ Median time inside the engine for CRS in a native build. The body has 200 form f
 - **Early blocking is off in CRS by default.** Then multiphase blocks nothing earlier and small requests cost a little more. The user page must explain the setting.
 - **CRS accepts multiphase, with known differences.** Of 5328 CRS tests, 16 fail in both ways, all known differences from Apache. Multiphase adds 8, the same 8 that Go Coraza ignores.
 - **Two of the differences must be fixed before the other way is removed.** In `950020-2` a rule that should match is skipped, because a `skipAfter` runs in an earlier phase. In `920540-5` a valid request matches, because a rule runs before the one that turns it off.
-- The other tests are `950020-1`, the same `skipAfter` problem, and 5 that report another variable name, such as `ARGS_GET` in place of `ARGS`.
+- `950020-1` is the same `skipAfter` problem in another phase: response body rules run when they should be skipped. It is fixed with `950020-2`. The other 5 only report another variable name, such as `ARGS_GET` in place of `ARGS`.
+- **One more fix, not covered by CRS tests.** A rule with a target such as `REQUEST_URI|TX:flag` reads `TX` in two phases, so its `setvar` can count twice. Go 3.9.0 reads `TX` only in the phase of the rule. We do the same.
 
 ### Argument names ignore case
 
@@ -280,8 +337,8 @@ A rule on `ARGS:id` also inspects `ID`. An exclusion such as `!ARGS:password` al
 | Connector | Change |
 | :-- | :-- |
 | `envoy-coraza` | Use the return value of `finish()`. Read matched rules instead of the callback. Remove the checks for settings that no longer exist |
-| Envoy dynamic module (#145) | The same. Its `StreamState::finish` already covers streams that end early |
-| FTW example server | Write the log lines from `matched_rules()` and `engine_events()` |
+| Envoy dynamic module (#145) | The same. Its `StreamState::finish` already covers streams that end early, but must keep the result. It must also stop adding ` [truncated]` after the JSON, which makes a cut entry invalid JSON |
+| FTW server and `run-crs.sh` | Write the log lines from `matched_rules()` and `engine_events()`. Read the rule files into memory. Stop using the features and settings that go away here and in 001 |
 | Praxis | Nothing today, it has no Coraza integration. Its access log already has its own destinations |
 
 The benchmark, tests and examples that set `SecRequestBodyInMemoryLimit` drop that line.
@@ -296,10 +353,10 @@ A lint rejects calls to files, network, processes and the environment in the eng
 
 ### Conformance and tests
 
-- The capability manifest drops the removed features. Today it wrongly says that `DURATION` and `FULL_REQUEST_LENGTH` are implemented.
+- The capability manifest drops the removed features. Today it wrongly says that `DURATION` and `FULL_REQUEST_LENGTH` are implemented, and that Go never fills `AUTH_TYPE`, `PATH_INFO`, `REMOTE_HOST` and `FULL_REQUEST`.
 - The difference ledger lists each removal as intentional.
 - Tests of removed features are deleted. Tests that use an audit callback to look at a result use `finish()`.
-- New tests cover each new load error, and `finish()` after each phase, after an early stop, and with a client that goes away.
+- New tests cover each variable that the engine starts to fill, each new load error, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
 - The FTW and e2e tests must pass, as design 004 requires.
 - The CRS tests run with multiphase. This needs a fix first: the runner refuses the CRS file `920539.yaml`, because all its tests are commented out.
 - `coraza/README.md`, `docs/ci.md`, `ftw-runner/README.md` and the CI jobs for the removed features are updated.
@@ -323,6 +380,8 @@ The page must not say "Yes" for something that Coraza accepts but does not do. F
 - 001, "Settings in the library": the audit log default is "relevant requests only" as defined [above](#which-requests-are-logged), with no status pattern.
 - 001, "Connectors that are not WASM": the section goes away. No connector can set upload storage, the in-memory limit, the debug log file, or the audit log file, type, format and parts.
 - 001: remove the fields listed [above](#other-features-that-go-away) from `WafConfig`, and add `initcol` as an exception to "what the engine cannot honor is an error".
+- 001, `ctl:` table: add `forceResponseBodyVariable` and `responseBodyProcessor` as "always a load error".
+- 001, `WafConfig`: add the maximum size of the audit entry.
 
 ## Open questions
 
@@ -337,7 +396,7 @@ To decide:
 
 - A list of allowed headers, a list of masked headers, or both.
 - Whether some names are always masked.
-- Whether the same setting covers the log data of a rule and the query of the URI. Masking only the header fields leaves the same value visible in the log data.
+- Whether the same setting covers the message and the log data of a rule, and the query of the URI. Masking only the header fields leaves the same value visible there.
 - Who sets it: the connector, or a field in the `Engine`.
 
 ### File uploads in Envoy
@@ -354,4 +413,8 @@ Tracked in [coraza-rs #282](https://github.com/networking-incubator/coraza-rs/is
 
 ### The `fips` feature
 
-With `fips`, `t:md5` and `t:sha1` do not hash. Today they return the input unchanged, so a rule checks the wrong value. A rule with `t:sha1` becomes a load error in a `fips` build. CRS uses `t:sha1` in 2 rules, so CRS does not load there as shipped. Decide how a `fips` build gets a CRS that loads.
+With `fips`, or without the `hash-transformations` feature, `t:md5` and `t:sha1` do not hash. Today they return the input unchanged, so a rule checks the wrong value. A rule with `t:sha1` becomes a load error in both builds.
+
+**CRS as shipped is not supported in these builds.** CRS uses `t:sha1` in 2 rules, one for `initcol` and one for sampling, so it does not load. The user page must say this.
+
+To decide later: whether to maintain a version of CRS for `fips`. It would leave out the `initcol` rule and turn sampling off, and it would need its own tests.
