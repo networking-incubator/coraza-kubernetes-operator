@@ -165,6 +165,7 @@ We took 764 attack payloads that CRS blocks in the query string, and sent them i
 - It behaves as in Go Coraza 3.9.0, which fixed several problems in it. For example, the template must match from the start of the path.
 - **With multiphase it adds nothing today**, because a rule on `ARGS` does not read `ARGS_PATH` there. This must be fixed first, see [One way to run rules](#one-way-to-run-rules).
 - It is not automatic. The engine does not know the routes of an application, so the user writes one rule for each route that has values in the path. The user page must explain this.
+- **`add_path_argument` stays public.** A connector inside a web framework knows the routes, so it can pass the values itself and the user needs no rule. Our connectors do not call it, and neither do the official Coraza ones that we checked. Two community projects call it in Go: [`fox-toolkit/waf`](https://github.com/fox-toolkit/waf) passes route parameters, and [`barbacana`](https://github.com/barbacana-waf/barbacana) passes decoded parts of the path. It only supplies data of the request, like `add_get_argument` and `add_post_argument`.
 
 ### Rule files come from memory
 
@@ -193,7 +194,6 @@ Request times showed no steady difference. The cost is memory while loading: the
 | `@validateSchema`, the `validate-schema` feature and the `jsonschema` dependency | [coraza-rs #281](https://github.com/networking-incubator/coraza-rs/issues/281) decides if it comes back |
 | Time zone code | `TIME*` variables use UTC. A rule about office hours must be written in UTC |
 | `register_operator`, `register_transformation`, `register_action`, `register_body_processor` | Only tests use them |
-| The public function `add_path_argument` | No connector calls it. `ARGS_PATH` stays, and `@restpath` fills it from inside the engine |
 | `@validateNid`, `t:md5` | |
 | `case_sensitive_args_keys` | |
 | `WafConfig` fields `web_app_id`, `sensor_id`, `server_signature`, `collection_timeout`, `data_dir`, `request_body_no_files_limit`, `upload_file_mode` | They have no effect on filtering. 001 must not list them |
