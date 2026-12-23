@@ -22,9 +22,18 @@ The framework has three layers:
 | `KIND_CLUSTER_NAME` | Connects to a kind cluster via `kind get kubeconfig` |
 | `KUBECONFIG` | Fallback: connects via standard kubeconfig |
 | `ISTIO_GATEWAY_REVISION` | If set, `CreateGateway` / `BuildGateway` add `metadata.labels["istio.io/rev"]` with this value. Empty omits the label (default-revision Istio). Kind Makefile targets default to `coraza`; on OpenShift use e.g. `openshift-gateway` to match your operator Helm `istio.revision`, or leave unset/empty when not using a named revision. |
+| `GATEWAY_CLASS` | GatewayClass used by `CreateGateway`. Defaults to `istio`; the OpenShift Gateway API profile uses `openshift-default`. |
+| `OPERATOR_NAMESPACE` | Namespace the operator under test runs in, used for metrics RBAC, failure-time operator log dumps, and the metrics tests. Defaults to `coraza-system` (kind/Helm); OLM installs elsewhere (e.g. `openshift-waf` on OpenShift) must set it. |
+| `ISTIO_ROOT_NAMESPACE` | Istio config root namespace, where unscoped EnvoyFilters apply mesh-wide. When unset, `Scenario.IstioRootNamespace()` finds the active `istiod` pod for `ISTIO_GATEWAY_REVISION` (or `openshift-gateway` when unset with `GATEWAY_CLASS=openshift-default`) and reads the `istio` (default revision) or `istio-<revision>` ConfigMap from that pod's namespace. If pods cannot be listed or none match, a single cluster-wide ConfigMap with that exact name is used. The ConfigMap's `mesh.rootNamespace` wins; when omitted, Istio's default is `istio-system`, regardless of the ConfigMap's namespace. Discovery fails (and the test must set `ISTIO_ROOT_NAMESPACE`) if multiple `istiod` namespaces match, if no unique pod namespace is available and zero or multiple matching ConfigMaps are found, or if the selected ConfigMap cannot be read or is invalid. |
 | `ECHO_IMAGE` | Override the default echo backend image |
 | `HTTPBIN_IMAGE` | Override the default go-httpbin backend image |
 | `ARTIFACTS_DIR` | If set, write diagnostic dumps (YAML, logs, events) to this directory on test failure |
+
+For an OpenShift OLM install (operator in `openshift-waf`, Istio control plane in `openshift-ingress`, no `coraza-system` namespace), clear `KIND_CLUSTER_NAME` so `KUBECONFIG` targets the external cluster and pass the install's namespace and Gateway API profile:
+
+```bash
+KIND_CLUSTER_NAME= OPERATOR_NAMESPACE=openshift-waf GATEWAY_CLASS=openshift-default ISTIO_GATEWAY_REVISION=openshift-gateway make test.integration
+```
 
 Engines built by the framework always use the operator's bundled module; there
 is no framework-level module override.
