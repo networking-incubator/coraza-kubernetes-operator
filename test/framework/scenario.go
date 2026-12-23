@@ -288,10 +288,8 @@ func (s *Scenario) dumpOnFailure() {
 const diagnosticTimeout = 15 * time.Second
 
 func (s *Scenario) dumpOperatorLogs() {
-	const (
-		operatorNamespace = "coraza-system"
-		operatorSelector  = "control-plane=coraza-controller-manager"
-	)
+	const operatorSelector = "control-plane=coraza-controller-manager"
+	operatorNamespace := OperatorNamespace()
 	ctx, cancel := context.WithTimeout(context.Background(), diagnosticTimeout)
 	defer cancel()
 	pods, err := s.F.KubeClient.CoreV1().Pods(operatorNamespace).List(

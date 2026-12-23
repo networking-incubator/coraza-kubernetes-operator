@@ -41,6 +41,12 @@ KIND_CLUSTER_NAME ?= coraza-kubernetes-operator-integration
 # use openshift-gateway (match operator istio.revision) or empty for default-revision Istio.
 ISTIO_GATEWAY_REVISION ?= coraza
 ISTIO_VERSION ?= 1.31.1
+# Operator namespace (coraza-system on kind/Helm; openshift-waf on OpenShift OLM).
+OPERATOR_NAMESPACE ?= coraza-system
+# Override Istio's config root namespace when auto-detection does not apply.
+ISTIO_ROOT_NAMESPACE ?=
+# Override GatewayClass (empty uses framework default istio; OpenShift uses openshift-default).
+GATEWAY_CLASS ?=
 # Pin kube-prometheus-stack chart version (https://artifacthub.io/packages/helm/prometheus-community/kube-prometheus-stack).
 # Override at install time: make observability.prometheus.deploy KUBE_PROM_STACK_VERSION=x.y.z
 KUBE_PROM_STACK_VERSION ?= 86.2.3
@@ -464,14 +470,20 @@ test.coverage.ci:
 	echo "Total: $${total}%"
 
 .PHONY: test.integration
-test.integration: container-engine-detect
+test.integration: $(if $(KIND_CLUSTER_NAME),container-engine-detect)
 	go clean -testcache
-	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -parallel 1 ./test/integration/... -v
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
+		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \
+		ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) GATEWAY_CLASS=$(GATEWAY_CLASS) \
+		go test -tags=integration -parallel 1 ./test/integration/... -v
 
 .PHONY: test.e2e
-test.e2e: container-engine-detect
+test.e2e: $(if $(KIND_CLUSTER_NAME),container-engine-detect)
 	go clean -testcache
-	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=e2e ./test/e2e/... -v $(TEST_ARGS)
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
+		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \
+		ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) GATEWAY_CLASS=$(GATEWAY_CLASS) \
+		go test -tags=e2e ./test/e2e/... -v $(TEST_ARGS)
 
 .PHONY: test.tools
 test.tools:
@@ -538,9 +550,12 @@ test.conformance: coreruleset.verify-parity
 		FTW_OVERRIDES=$(FTW_OVERRIDES) \
 		TESTMANIFESTS_PATH=$(CORERULESET_DIR)/tests/tests \
 		RULESET_PATH=$(LOCALRULES)/rules.yaml \
-		KIND_CLUSTER_NAME=${KIND_CLUSTER_NAME} \
-		ISTIO_VERSION=${ISTIO_VERSION} \
-		ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} \
+		$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) \
+		ISTIO_VERSION=$(ISTIO_VERSION) \
+		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) \
+		OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \
+		ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) \
+		GATEWAY_CLASS=$(GATEWAY_CLASS) \
 		go test -tags=conformance -parallel 1 ./... -v
 
 # -------------------------------------------------------------------------------
@@ -726,7 +741,10 @@ helm.validate: ## Validate Helm templates render correctly for key flag combinat
 .PHONY: test.metrics
 test.metrics: ## Run metrics integration tests (requires KIND cluster)
 	go clean -testcache
-	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=${ISTIO_VERSION} ISTIO_GATEWAY_REVISION=${ISTIO_GATEWAY_REVISION} go test -tags=integration -parallel 1 -run TestCorazaControllerMetrics ./test/integration/... -v
+	$(KIND_ENV) KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
+		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \
+		ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) GATEWAY_CLASS=$(GATEWAY_CLASS) \
+		go test -tags=integration -parallel 1 -run TestCorazaControllerMetrics ./test/integration/... -v
 
 # -------------------------------------------------------------------------------
 # Observability demo (KIND + kube-prometheus-stack + Grafana dashboards)
