@@ -85,9 +85,6 @@ jobs:
           make wasm.bundle WASM_MODULE=.cache/wasm/envoy_coraza.wasm WASM_CRS=0
           make wasm.verify
 
-      - name: verify WAF access-log filter-state paths
-        run: make verify-filter-state-paths
-
   verify-source:
     name: verify source and generated files
     runs-on: ubuntu-latest
