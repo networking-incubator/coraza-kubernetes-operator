@@ -39,6 +39,7 @@ import (
 func TestCorazaControllerMetrics(t *testing.T) {
 	t.Parallel()
 	s := fw.NewScenario(t)
+	operatorNamespace := framework.OperatorNamespace()
 
 	// -------------------------------------------------------------------------
 	// Port-forward to the operator pod metrics port

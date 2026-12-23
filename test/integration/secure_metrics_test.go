@@ -34,9 +34,9 @@ import (
 )
 
 const (
-	operatorNamespace = "coraza-system"
-	operatorSelector  = "control-plane=coraza-controller-manager"
-	metricsPort       = 8443
+	operatorSelector = "control-plane=coraza-controller-manager"
+	metricsPort      = 8443
+	xdsPort          = 18080
 )
 
 // TestSecureMetrics verifies that the operator's metrics endpoint is served
@@ -45,6 +45,7 @@ const (
 func TestSecureMetrics(t *testing.T) {
 	t.Parallel()
 	s := fw.NewScenario(t)
+	operatorNamespace := framework.OperatorNamespace()
 
 	// -------------------------------------------------------------------------
 	// Port-forward to the operator pod metrics port

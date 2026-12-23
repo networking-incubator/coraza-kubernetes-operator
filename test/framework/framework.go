@@ -157,11 +157,11 @@ func New() (*Framework, error) {
 // /metrics non-resource URL.
 func (f *Framework) setupMetricsRBAC() error {
 	const (
-		operatorNamespace    = "coraza-system"
 		operatorSA           = "coraza-kubernetes-operator"
 		metricsReaderRole    = "coraza-metrics-reader-test"
 		metricsReaderBinding = "coraza-metrics-reader-test"
 	)
+	operatorNamespace := OperatorNamespace()
 
 	// ClusterRole for accessing /metrics endpoint
 	metricsRole := `apiVersion: rbac.authorization.k8s.io/v1

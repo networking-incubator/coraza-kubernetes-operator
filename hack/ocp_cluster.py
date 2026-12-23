@@ -319,7 +319,16 @@ def main():
         deploy_coraza_operator(args)
         print("\nCoraza Operator and Istio are ready on OCP!")
         print("\nTo run integration tests, use:")
-        print("  GATEWAY_CLASS=openshift-default go test -tags=integration ./test/integration/...")
+        ns_prefix = (
+            f"OPERATOR_NAMESPACE={args.coraza_ns} "
+            if args.coraza_ns != "coraza-system"
+            else ""
+        )
+        print(
+            f"  {ns_prefix}GATEWAY_CLASS=openshift-default "
+            "ISTIO_GATEWAY_REVISION=openshift-gateway "
+            "go test -tags=integration ./test/integration/..."
+        )
 
     elif args.action == "cleanup":
         cleanup(args)
