@@ -4,7 +4,7 @@
 
 # The builder runs on the build host and cross-compiles for TARGETARCH, so
 # multi-platform builds (docker buildx / podman --platform) need no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
