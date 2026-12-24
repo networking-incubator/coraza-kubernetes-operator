@@ -88,6 +88,12 @@ spec:
             {{- else }}
             - --xds-ca-path=/etc/coraza-tls/{{ .Values.tls.caName | default "ca.crt" }}
             {{- end }}
+            {{- if include "coraza-operator.tlsSelfSigned" . }}
+            - --xds-self-signed-cert=true
+            {{- with .Values.tls.sans }}
+            - --xds-self-signed-dns-names={{ join "," . }}
+            {{- end }}
+            {{- end }}
             - --xds-auth-failure-rate={{ .Values.xds.authFailureRate }}
             - --xds-auth-failure-burst={{ .Values.xds.authFailureBurst }}
             - --xds-max-request-bytes={{ int .Values.xds.maxRequestBytes }}
@@ -191,10 +197,19 @@ spec:
             periodSeconds: 10
             successThreshold: 1
             failureThreshold: 3
+          {{- /* Self-signed mode keeps the key pair in the process and never
+                 touches /etc/coraza-tls, so there is nothing to mount. Every
+                 other mode reads it from a Secret. With no other volume
+                 either, the keys are omitted rather than left empty. */}}
+          {{- $servingCertVolume := not (include "coraza-operator.tlsSelfSigned" .) }}
+          {{- $anyVolume := or $servingCertVolume (include "coraza-operator.serviceCA" .) .Values.metrics.certSecret }}
+          {{- if $anyVolume }}
           volumeMounts:
+            {{- if $servingCertVolume }}
             - name: xds-serving-cert
               mountPath: /etc/coraza-tls
               readOnly: true
+            {{- end }}
             {{- if include "coraza-operator.serviceCA" . }}
             - name: xds-ca
               mountPath: /etc/coraza-ca
@@ -205,16 +220,20 @@ spec:
               mountPath: /etc/metrics-certs
               readOnly: true
             {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- with .Values.resizePolicy }}
           resizePolicy:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if $anyVolume }}
       volumes:
+        {{- if $servingCertVolume }}
         - name: xds-serving-cert
           secret:
             secretName: {{ include "coraza-operator.servingCertSecretName" . }}
+        {{- end }}
         {{- if include "coraza-operator.serviceCA" . }}
         # Injected by the OpenShift service CA. Mapping only service-ca.crt
         # keeps the kubelet from starting the operator before the bundle is
@@ -231,6 +250,7 @@ spec:
           secret:
             secretName: {{ .Values.metrics.certSecret }}
         {{- end }}
+      {{- end }}
       serviceAccountName: {{ include "coraza-operator.serviceAccountName" . }}
       terminationGracePeriodSeconds: 10
       {{- with .Values.nodeSelector }}

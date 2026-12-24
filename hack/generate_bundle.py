@@ -40,10 +40,14 @@ yaml.add_representer(LiteralBlockStr, _represent_literal_block_str)
 # Resource kinds to include as extra bundle manifests (beyond CRDs and the CSV).
 BUNDLE_RESOURCE_KINDS = {"Service"}
 
-# The bundle is rendered for OpenShift, where the chart takes the xDS serving
-# certificate from the service CA: the Service annotation issues the key pair,
-# and the Deployment mounts this ConfigMap for the CA. It must ship with the
-# bundle or the operator pod never starts. Other ConfigMaps stay out.
+# The bundle renders with tls.selfSigned.enabled, so the operator mints its own
+# xDS certificate rather than taking one from the OpenShift service CA. The
+# same bundle installs on vanilla Kubernetes, where no service CA exists: the
+# Secret and ConfigMap it would issue are never created, and the kubelet would
+# block the operator pod forever on volumes nothing can populate.
+#
+# This annotation is still recognised so a render that does use the service CA
+# ships the ConfigMap holding its CA. Other ConfigMaps stay out.
 SERVICE_CA_BUNDLE_ANNOTATION = "service.beta.openshift.io/inject-cabundle"
 
 
@@ -82,7 +86,11 @@ def helm_template(chart_dir: str, release_name: str, namespace: str,
         f"--kube-version {kube_version} "
         f"--version {version} "
         f"--set openshift.enabled=true "
-        f"--set istio.revision=openshift-gateway"
+        f"--set istio.revision=openshift-gateway "
+        # One bundle serves both catalogs, so it cannot depend on the
+        # OpenShift service CA: on vanilla Kubernetes nothing issues the
+        # Secret and the operator pod never starts.
+        f"--set tls.selfSigned.enabled=true"
     )
     result = run(cmd, capture_output=True)
     docs = list(yaml.safe_load_all(result.stdout))

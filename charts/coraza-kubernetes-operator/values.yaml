@@ -220,6 +220,32 @@ tls:
     # null follows openshift.enabled (on for OpenShift unless existingSecret
     # is set); true or false forces it. Only works on OpenShift.
     enabled: null
+  # Let the operator mint a CA and serving certificate in memory at startup.
+  # This is the only mode that needs neither Helm nor a cluster certificate
+  # issuer, so it is what the OLM bundle enables: on a plain Kubernetes
+  # cluster the OpenShift service CA issues nothing and the operator would
+  # wait forever for a Secret that never appears.
+  #
+  # NOT FOR PRODUCTION. It is for trying the operator out and for OperatorHub.
+  # Nothing is written to disk or to a Secret, nothing is renewed, and there
+  # is no PKI: the key material lives and dies with the pod. In particular,
+  #
+  #   * every restart mints a new CA, so the operator re-renders every
+  #     EnvoyFilter and Gateways briefly fail to reach the xDS listener; and
+  #   * each replica mints its own CA while only one is published, so this
+  #     mode only works at replicas: 1.
+  #
+  # Use cert-manager or the OpenShift service CA wherever either is available.
+  #
+  # The static manifests from `make build.installer` and `make
+  # release.manifests` do NOT enable it; they set tls.generate=false and still
+  # need the serving Secret created beforehand. Add
+  # --set tls.selfSigned.enabled=true to those renders to opt in.
+  #
+  # Takes precedence over serviceCA and generate. Incompatible with
+  # existingSecret, which the operator would simply ignore.
+  selfSigned:
+    enabled: false
 
 networkPolicy:
   # The operator only opens outbound connections to the Kubernetes API server.

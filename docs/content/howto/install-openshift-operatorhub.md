@@ -67,6 +67,12 @@ spec:
 oc apply -f subscription.yaml
 ```
 
+### Serving certificate
+
+An OLM install mints its own xDS certificate: the operator creates a CA and a serving certificate at startup and keeps both in memory. Nothing has to be created by hand, and the same bundle works on clusters with no OpenShift service CA. The trade-off is that a restart mints a new CA, briefly interrupting ECDS until Gateways receive the new bundle, and that the mode works at one replica only — see [Operator-minted certificate]({{< relref "../reference/helm-values#operator-minted-certificate" >}}).
+
+A Helm install is different: there the OpenShift service CA issues the certificate, as described under [OpenShift Values](#openshift-values).
+
 ## Install with Helm
 
 If the operator is not yet available in OperatorHub, you can install it with Helm.

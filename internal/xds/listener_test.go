@@ -143,9 +143,13 @@ func newListenerFixtureWithConfig(t *testing.T, config ListenerConfig, limits Li
 		t.Fatal("listener did not bind")
 	}
 
-	caPEM, err := os.ReadFile(config.CAPath)
-	if err != nil {
-		t.Fatal(err)
+	// In-memory mode writes nothing to CAPath, so trust what was injected.
+	caPEM := config.CAPEM
+	if len(caPEM) == 0 {
+		var err error
+		if caPEM, err = os.ReadFile(config.CAPath); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {

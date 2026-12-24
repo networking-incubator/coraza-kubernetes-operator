@@ -52,6 +52,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	wafv1alpha1 "github.com/networking-incubator/coraza-kubernetes-operator/api/v1alpha1"
+	"github.com/networking-incubator/coraza-kubernetes-operator/internal/certs"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/controller"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/rulesets/validation"
 	"github.com/networking-incubator/coraza-kubernetes-operator/internal/xds"
@@ -130,6 +131,16 @@ func main() {
 		return
 	}
 
+	// Minted before the xDS listener is constructed, because the listener
+	// takes both the serving key pair and the CA bundle it hands to the
+	// Engine reconciler. Zero value when the flag is off, and then the
+	// listener reads its files as usual.
+	selfSigned, err := buildSelfSignedCert(cfg, podNamespace)
+	if err != nil {
+		setupLog.Error(err, "unable to mint the self-signed xDS certificate")
+		os.Exit(1)
+	}
+
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                buildMetricsServerOptions(cfg, tlsOpts),
@@ -154,6 +165,8 @@ func main() {
 		CertName:      cfg.xdsCertName,
 		KeyName:       cfg.xdsKeyName,
 		CAPath:        cfg.xdsCAPath,
+		Certificate:   selfSigned.TLSCertificate(),
+		CAPEM:         selfSigned.CAPEM,
 		Limits:        cfg.xdsLimits,
 		Registry:      metrics.Registry,
 		Logger:        ctrl.Log.WithName("xds"),
@@ -241,6 +254,13 @@ type config struct {
 	xdsKeyName       string
 	xdsLimits        xds.Limits
 
+	// Self-signed xDS serving certificate, for installs where no other
+	// component issues one. Off by default: a cluster that already has
+	// cert-manager, the OpenShift service CA or a Helm-minted Secret must
+	// keep using it.
+	xdsSelfSignedCert     bool
+	xdsSelfSignedDNSNames string
+
 	// Cluster rule policy, applied to RuleSet content not accepted yet.
 	ruleDeniedOperators     string
 	ruleDeniedDirectives    string
@@ -291,6 +311,7 @@ func parseFlags() config {
 		"The name of the xDS serving key file")
 	cfg.xdsLimits = xds.DefaultLimits()
 	cfg.xdsLimits.AddFlags(flag.CommandLine)
+	addSelfSignedFlags(flag.CommandLine, &cfg)
 	addStartupFlags(flag.CommandLine, &cfg)
 	addRulePolicyFlags(flag.CommandLine, &cfg)
 
@@ -302,6 +323,21 @@ func parseFlags() config {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
 	return cfg
+}
+
+// addSelfSignedFlags registers the self-signed xDS certificate flags. The
+// feature is off by default: a cluster where cert-manager, the OpenShift
+// service CA or Helm already issues the certificate must keep using it,
+// and turning this on there would mint a second, conflicting CA.
+func addSelfSignedFlags(fs *flag.FlagSet, cfg *config) {
+	fs.BoolVar(&cfg.xdsSelfSignedCert, "xds-self-signed-cert", false,
+		"Mint a self-signed xDS CA and serving certificate in memory at startup, instead of reading "+
+			"--xds-cert-path and --xds-ca-path. Nothing is stored and nothing is renewed: a restart mints a new CA "+
+			"and every EnvoyFilter is re-rendered with it. Intended for trying the operator out where neither "+
+			"cert-manager nor the OpenShift service CA is available; not for production")
+	fs.StringVar(&cfg.xdsSelfSignedDNSNames, "xds-self-signed-dns-names", "",
+		"Comma-separated extra DNS names added to the self-signed serving certificate, "+
+			"on top of the operator Service names and the xDS advertise address")
 }
 
 func addStartupFlags(fs *flag.FlagSet, cfg *config) {
@@ -318,6 +354,11 @@ func (cfg config) validateStartup(podNamespace string) error {
 	}
 	if _, _, err := resolveAdvertiseEndpoints(cfg, podNamespace); err != nil {
 		return err
+	}
+	if cfg.xdsSelfSignedCert {
+		if _, _, err := cfg.selfSignedNames(podNamespace); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -345,15 +386,64 @@ func (cfg config) rulePolicy() (validation.RulePolicy, error) {
 		cfg.ruleMaxRequestBodyLimit, cfg.ruleResponseBodyAccess)
 }
 
+// serviceName is the operator Service name. The chart passes the release
+// fullname as --operator-name, which is also the Service name.
+func (cfg config) serviceName() string {
+	if cfg.operatorServiceName != "" {
+		return cfg.operatorServiceName
+	}
+	return cfg.operatorName
+}
+
+// selfSignedNames resolves the subject alternative names a minted certificate
+// has to carry. It is separate from the minting so validateStartup can reject
+// an unusable configuration before anything else runs.
+func (cfg config) selfSignedNames(podNamespace string) ([]string, []net.IP, error) {
+	advertise, _, err := resolveAdvertiseEndpoints(cfg, podNamespace)
+	if err != nil {
+		return nil, nil, err
+	}
+	advertiseHost, _, err := net.SplitHostPort(advertise)
+	if err != nil {
+		return nil, nil, fmt.Errorf("split the xDS advertise address %q: %w", advertise, err)
+	}
+
+	var extra []string
+	for _, name := range strings.Split(cfg.xdsSelfSignedDNSNames, ",") {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			extra = append(extra, trimmed)
+		}
+	}
+	dnsNames, ips := certs.ServingNames(cfg.serviceName(), podNamespace, advertiseHost, extra)
+	return dnsNames, ips, nil
+}
+
+// buildSelfSignedCert mints the in-memory xDS certificate, or returns the zero
+// Material when --xds-self-signed-cert is off. It is a single shot: the
+// material is never stored, renewed or rotated, so a restart produces a new CA
+// and the Engine reconciler re-renders every EnvoyFilter with it.
+func buildSelfSignedCert(cfg config, podNamespace string) (certs.Material, error) {
+	if !cfg.xdsSelfSignedCert {
+		return certs.Material{}, nil
+	}
+	dnsNames, ips, err := cfg.selfSignedNames(podNamespace)
+	if err != nil {
+		return certs.Material{}, err
+	}
+	material, err := certs.Generate(dnsNames, ips, time.Now())
+	if err != nil {
+		return certs.Material{}, err
+	}
+	setupLog.Info("Minted a self-signed xDS certificate in memory; it is not production grade, "+
+		"use cert-manager or the OpenShift service CA instead where either is available",
+		"dnsNames", dnsNames, "ipAddresses", ips)
+	return material, nil
+}
+
 func resolveAdvertiseEndpoints(cfg config, podNamespace string) (string, string, error) {
 	advertise := cfg.xdsAdvertiseAddress
 	if advertise == "" {
-		serviceName := cfg.operatorServiceName
-		if serviceName == "" {
-			// The chart passes the release fullname as --operator-name, which is
-			// also the Service name.
-			serviceName = cfg.operatorName
-		}
+		serviceName := cfg.serviceName()
 		if serviceName != "" {
 			advertise = fmt.Sprintf("%s.%s.svc.cluster.local", serviceName, podNamespace)
 		}

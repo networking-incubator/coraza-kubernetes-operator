@@ -360,12 +360,79 @@ expect_render_fail 'tls.generate must be true or false, got "false"' --set-strin
 expect_render_fail 'tls.serviceCA.enabled must be true or false, got "false"' --set openshift.enabled=true --set-string tls.serviceCA.enabled=false
 expect_render_fail 'openshift.enabled must be true or false, got "false"' --set-string openshift.enabled=false
 expect_render_fail 'tls.generate must be true or false' --set-string tls.generate=false --set tls.existingSecret=my-serving-cert
+expect_render_fail 'tls.selfSigned.enabled must be true or false, got "true"' --set-string tls.selfSigned.enabled=true
+
+# ── Test 21h: the operator mints its own certificate ─────────────────────────
+# The only mode that needs neither Helm nor a cluster issuer, so it is what an
+# OLM bundle on vanilla Kubernetes uses. The material stays in the operator
+# process: Helm mints nothing, no Secret is mounted, and the operator is
+# never granted Secret access for it.
+section "tls.selfSigned.enabled"
+out=$(render --set tls.selfSigned.enabled=true)
+if echo "$out" | grep -q "^kind: Secret"; then
+  fail "chart should mint no Secret when the operator mints its own"
+else
+  pass "no Helm-generated serving Secret in self-signed mode"
+fi
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA rendered alongside tls.selfSigned.enabled" || pass "self-signed mode turns the service CA off"
+grep -qxE -- " *- --xds-self-signed-cert=true" <<<"$out" \
+  && pass "manager told to mint its own certificate" || fail "--xds-self-signed-cert not passed"
+# The certificate is never stored, so no Secret is named and none is mounted.
+grep -q -- "--xds-self-signed-secret" <<<"$out" \
+  && fail "a Secret name is still passed for the self-signed certificate" || pass "no Secret named for the minted certificate"
+grep -q -x "        - name: xds-serving-cert" <<<"$out" \
+  && fail "a serving certificate volume is mounted in self-signed mode" || pass "no serving certificate volume"
+grep -q "emptyDir" <<<"$out" \
+  && fail "self-signed mode still writes the certificate to a volume" || pass "nothing is written to a volume"
+# The maintainers ruled out giving the operator Secret access for this.
+echo "$out" | awk '/^kind: (Cluster)?Role$/,/^---/' | grep -q -x "  - secrets" \
+  && fail "self-signed mode grants the operator access to Secrets" || pass "no Secret access granted"
+
+# A Secret supplied on purpose would be silently ignored, so refuse the combination.
+expect_render_fail "mutually exclusive" --set tls.selfSigned.enabled=true --set tls.existingSecret=my-serving-cert
+
+# It wins over both of the other issuers rather than rendering a mix of them.
+section "tls.selfSigned.enabled takes precedence"
+out=$(render --set openshift.enabled=true --set tls.selfSigned.enabled=true)
+echo "$out" | grep -q "service.beta.openshift.io" \
+  && fail "service CA rendered on OpenShift despite tls.selfSigned.enabled" || pass "wins over the OpenShift service CA"
+grep -qxE -- " *- --xds-self-signed-cert=true" <<<"$out" \
+  && pass "manager still mints its own certificate on OpenShift" || fail "--xds-self-signed-cert dropped on OpenShift"
+out=$(render --set tls.generate=true --set tls.selfSigned.enabled=true)
+if echo "$out" | grep -q "^kind: Secret"; then
+  fail "tls.generate minted a Secret despite tls.selfSigned.enabled"
+else
+  pass "wins over tls.generate"
+fi
+
+# tls.sans reaches the operator so a certificate it mints can cover an
+# ingress name the Service does not resolve to.
+out=$(render --set tls.selfSigned.enabled=true --set 'tls.sans={waf.example.com,alt.example.com}')
+grep -qxE -- " *- --xds-self-signed-dns-names=waf.example.com,alt.example.com" <<<"$out" \
+  && pass "tls.sans passed to the operator" || fail "tls.sans not passed to the operator"
+
+# Off by default: a cluster that already issues the certificate must keep
+# using what it has.
+out=$(render)
+grep -q -- "--xds-self-signed-cert" <<<"$out" \
+  && fail "self-signed minting is on by default" || pass "self-signed minting is off by default"
+out=$(render --set openshift.enabled=true)
+grep -q -- "--xds-self-signed-cert" <<<"$out" \
+  && fail "self-signed minting is on by default on OpenShift" || pass "self-signed minting stays off on OpenShift"
 # helm template skips NOTES.txt; a client-side dry-run install renders it.
 notes() { helm install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --dry-run=client "$@" 2>&1; }
 grep -q "WARNING: a self-signed" <<<"$(notes)" \
   && pass "NOTES warn about the generated self-signed certificate" || fail "NOTES do not warn about the generated certificate"
 grep -q "WARNING: a self-signed" <<<"$(notes --set openshift.enabled=true)" \
   && fail "NOTES warn about a self-signed certificate with the service CA" || pass "no self-signed warning with the service CA"
+# The in-memory mode is not production grade, so an operator turning it on has
+# to be told what it costs before anything depends on it.
+ss_notes=$(notes --set tls.selfSigned.enabled=true)
+grep -q "tls.selfSigned.enabled is on" <<<"$ss_notes" \
+  && pass "NOTES warn about the in-memory certificate" || fail "NOTES do not warn about the in-memory certificate"
+grep -q "replicas: 1" <<<"$ss_notes" \
+  && pass "NOTES state the single-replica limit" || fail "NOTES omit the single-replica limit"
 
 # ── Test 22: operator egress restriction is off by default ───────────────────
 section "NetworkPolicy egress disabled by default"

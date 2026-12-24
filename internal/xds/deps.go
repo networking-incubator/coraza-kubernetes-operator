@@ -17,6 +17,7 @@ limitations under the License.
 package xds
 
 import (
+	"crypto/tls"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -43,9 +44,13 @@ type Config struct {
 	CertName      string
 	KeyName       string
 	CAPath        string
-	Limits        Limits
-	Registry      prometheus.Registerer
-	Logger        logr.Logger
+	// Certificate and CAPEM, when both set, replace the file-based cert and
+	// CA with material held in memory. See ListenerConfig.
+	Certificate *tls.Certificate
+	CAPEM       []byte
+	Limits      Limits
+	Registry    prometheus.Registerer
+	Logger      logr.Logger
 }
 
 // Dependencies is the serving plane constructed once in main and shared with
@@ -117,6 +122,8 @@ func NewDependencies(config Config) (*Dependencies, error) {
 		CertName:    config.CertName,
 		KeyName:     config.KeyName,
 		CAPath:      config.CAPath,
+		Certificate: config.Certificate,
+		CAPEM:       config.CAPEM,
 	}, server, NewAssetHandler(manifest, data, metrics, limits.WriteTimeout), limits, logger.WithName("xds-listener"))
 
 	readiness := NewPublicationReadiness()

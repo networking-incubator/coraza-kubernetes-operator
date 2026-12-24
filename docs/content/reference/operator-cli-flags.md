@@ -43,6 +43,10 @@ The operator serves Envoy Configuration Discovery Service (ECDS) streams and the
 | `--xds-cert-name` | `tls.crt` | Filename of the xDS serving certificate. |
 | `--xds-key-name` | `tls.key` | Filename of the xDS serving key. |
 | `--xds-token-audience` | (none) | Expected TokenReview audience; empty uses the API server default audience. |
+| `--xds-self-signed-cert` | `false` | Mint the xDS CA and serving certificate in memory at startup instead of reading `--xds-cert-path` and `--xds-ca-path`. Nothing is stored and nothing is renewed. Leave off wherever cert-manager, the OpenShift service CA or Helm supplies the certificate. |
+| `--xds-self-signed-dns-names` | (none) | Comma-separated extra DNS names added to the self-signed serving certificate, on top of the operator Service names and the advertise address. |
+
+The in-memory certificate is not a production configuration: a restart mints a new CA, and because each replica mints its own while only one is published, it works at one replica only. See [Operator-minted certificate]({{< relref "helm-values#operator-minted-certificate" >}}).
 
 ### xDS Limits
 
