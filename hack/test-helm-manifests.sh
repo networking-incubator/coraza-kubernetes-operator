@@ -93,6 +93,14 @@ echo "$out" | grep -q "kind: ServiceMonitor" && pass "ServiceMonitor rendered" |
 echo "$out" | grep -q "honorLabels: true" && pass "ServiceMonitor honorLabels enabled" || fail "ServiceMonitor honorLabels missing"
 echo "$out" | grep -q 'action: labeldrop' && echo "$out" | grep -qF '^(job|instance)$' && pass "ServiceMonitor drops reserved scrape labels" || fail "ServiceMonitor labeldrop guard missing"
 echo "$out" | grep -q "monitoring.coreos.com" && pass "monitoring.coreos.com API group" || fail "Wrong API group"
+# Scrape auth: dedicated ServiceAccount + least-privilege RBAC + token Secret.
+# bearerTokenFile must never come back: OpenShift's monitoring stack rejects
+# any ServiceMonitor that sets it (PrometheusOperatorRejectedResources).
+echo "$out" | grep -qE "^ +bearerTokenFile:" && fail "bearerTokenFile field present (OpenShift monitoring rejects it)" || pass "no bearerTokenFile field"
+grep -qxF "  name: coraza-test-coraza-kubernetes-operator-metrics-reader" <<<"$out" && pass "scrape ServiceAccount + RBAC created" || fail "scrape ServiceAccount/RBAC missing"
+grep -qxF "  name: coraza-test-coraza-kubernetes-operator-metrics-reader-token" <<<"$out" && pass "chart-managed scrape token Secret created" || fail "scrape token Secret missing"
+grep -q "nonResourceURLs:" <<<"$out" && grep -q -- "- /metrics" <<<"$out" && pass "scrape ClusterRole allows GET /metrics" || fail "scrape ClusterRole /metrics rule missing"
+echo "$out" | grep -A2 "authorization:" | grep -q "coraza-test-coraza-kubernetes-operator-metrics-reader-token" && pass "ServiceMonitor presents scrape token via authorization.credentials" || fail "ServiceMonitor authorization.credentials missing"
 
 # ── Test 3: PrometheusRule enabled ───────────────────────────────────────────
 section "PrometheusRule enabled"
@@ -452,6 +460,37 @@ expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set
 expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set crdCheckInterval=-5s
 expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set-string crdCheckInterval=10
 expect_render_fail "crdCheckInterval must be a Go duration of at least 1s" --set 'crdCheckInterval=10s: broken'
+
+# ── Test 31: metrics scrape token Secret override ────────────────────────────
+section "Metrics scrape token Secret override"
+out=$(render --set metrics.enabled=true --set metrics.serviceMonitor.enabled=true \
+  --set-string metrics.serviceMonitor.tokenSecretName=eso-synced-token)
+grep -qxF "  name: coraza-test-coraza-kubernetes-operator-metrics-reader-token" <<<"$out" &&
+  fail "chart-managed token Secret should not render when tokenSecretName is set" ||
+  pass "chart-managed token Secret skipped"
+grep -qxF "  name: coraza-test-coraza-kubernetes-operator-metrics-reader" <<<"$out" &&
+  pass "scrape ServiceAccount + RBAC still created" || fail "scrape ServiceAccount/RBAC missing with override"
+echo "$out" | grep -A2 "authorization:" | grep -q "eso-synced-token" &&
+  pass "ServiceMonitor references the externally managed Secret" || fail "ServiceMonitor does not reference tokenSecretName"
+# helm upgrade --reuse-values from a release predating tokenSecretName leaves
+# it nil; the render must treat that as unset instead of failing.
+out=$(render --set metrics.enabled=true --set metrics.serviceMonitor.enabled=true \
+  --set metrics.serviceMonitor.tokenSecretName=null)
+grep -qxF "  name: coraza-test-coraza-kubernetes-operator-metrics-reader-token" <<<"$out" &&
+  pass "nil tokenSecretName tolerated (reuse-values upgrade path)" || fail "nil tokenSecretName broke the render"
+# Secret names are rendered as quoted strings: a numeric-looking value must
+# not end up as a YAML number (invalid for the ServiceMonitor CRD).
+out=$(render --set metrics.enabled=true --set metrics.serviceMonitor.enabled=true \
+  --set-string metrics.serviceMonitor.tokenSecretName=123)
+echo "$out" | grep -A3 "authorization:" | grep -qF 'name: "123"' &&
+  pass "numeric tokenSecretName rendered as quoted string" || fail "numeric tokenSecretName not quoted"
+
+# ── Test 32: metrics scrape auth gated on ServiceMonitor ─────────────────────
+section "Metrics scrape auth gated on ServiceMonitor"
+out=$(render --set metrics.enabled=true)
+echo "$out" | grep -q "metrics-reader" &&
+  fail "scrape auth resources should not render when ServiceMonitor is disabled" ||
+  pass "scrape auth resources gated on ServiceMonitor"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo

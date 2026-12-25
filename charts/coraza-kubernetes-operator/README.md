@@ -64,6 +64,7 @@ When `openshift.enabled=true`, `runAsUser`, `fsGroup`, and `fsGroupChangePolicy`
 | `metrics.caName`                                      | string | `""`                                                      | Key name of a CA certificate inside `certSecret` for ServiceMonitor TLS verification                        |
 | `metrics.serviceMonitor.enabled`                      | bool   | `false`                                                   | Create a ServiceMonitor resource                                                                            |
 | `metrics.serviceMonitor.additionalLabels`             | object | `{}`                                                      | Extra labels on ServiceMonitor metadata (e.g. `release: kube-prometheus-stack`)                             |
+| `metrics.serviceMonitor.tokenSecretName`              | string | `""`                                                      | Existing Secret with a `token` key for scrape auth; empty: chart-created and token-controller-populated     |
 | `metrics.prometheusRule.enabled`                      | bool   | `false`                                                   | Create PrometheusRule alerting and recording rules                                                            |
 | `metrics.grafanaDashboard.enabled`                    | bool   | `false`                                                   | Create ConfigMap(s) with Grafana dashboard JSON for sidecar provisioning                                     |
 | `metrics.grafanaDashboard.folder`                     | string | `Coraza WAF`                                              | Grafana folder annotation on dashboard ConfigMaps                                                           |
@@ -172,7 +173,28 @@ metrics:
 
 ### Prometheus RBAC
 
-The metrics endpoint uses Kubernetes authentication. Prometheus must present a valid ServiceAccount token and the ServiceAccount must have permission to access the `/metrics` endpoint. Create a ClusterRole and ClusterRoleBinding:
+The metrics endpoint enforces Kubernetes authentication: every scrape must present
+a ServiceAccount token, and that ServiceAccount must be allowed to `GET /metrics`.
+
+When `metrics.serviceMonitor.enabled=true`, the chart provisions this end to end: a
+dedicated `<release>-<chart>-metrics-reader` ServiceAccount, a ClusterRole and
+ClusterRoleBinding allowing `GET /metrics` (`nonResourceURLs`), and an empty Secret
+that the cluster's token controller populates with a token. The ServiceMonitor
+presents that token via `spec.endpoints[].authorization.credentials` — never
+`bearerTokenFile`, which OpenShift's monitoring stack rejects outright
+(`PrometheusOperatorRejectedResources`) and which would otherwise hand the scrape
+target the Prometheus pod's own token.
+
+To supply the token Secret yourself (e.g. synced by External Secrets Operator), set
+`metrics.serviceMonitor.tokenSecretName` to an existing Secret containing a `token`
+key; the chart then creates only the ServiceAccount and RBAC. Note that the
+chart's ClusterRoleBinding grants access to the generated ServiceAccount only:
+the token in the Secret must be issued for that same ServiceAccount
+(`<release>-<chart>-metrics-reader`), or its identity must receive a separate
+`GET /metrics` grant.
+
+If you scrape the endpoint without the chart's ServiceMonitor (custom scrape
+config), create the RBAC for your Prometheus ServiceAccount yourself:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
