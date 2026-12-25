@@ -1,0 +1,66 @@
+{{- if and .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+{{- /*
+Scrape identity for the metrics endpoint. The endpoint enforces authn/authz
+(controller-runtime TokenReview + SubjectAccessReview), so every scrape must
+present a token for a ServiceAccount allowed to GET /metrics.
+
+Creates a dedicated ServiceAccount with least-privilege RBAC and, unless
+metrics.serviceMonitor.tokenSecretName is set, an empty Secret that the
+cluster's token controller populates automatically (OpenShift and vanilla
+Kubernetes).
+
+Never switch the ServiceMonitor back to bearerTokenFile: OpenShift rejects
+it, and it would leak the Prometheus pod's own token to the scrape target.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "coraza-operator.metricsScrapeSAName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "coraza-operator.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "coraza-operator.metricsScrapeSAName" . }}
+  labels:
+    {{- include "coraza-operator.labels" . | nindent 4 }}
+rules:
+  # The metrics endpoint is served on a non-resource URL; the delegated
+  # SubjectAccessReview checks this rule when a scraper presents its token.
+  - nonResourceURLs:
+      - /metrics
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "coraza-operator.metricsScrapeSAName" . }}
+  labels:
+    {{- include "coraza-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "coraza-operator.metricsScrapeSAName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "coraza-operator.metricsScrapeSAName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if not .Values.metrics.serviceMonitor.tokenSecretName }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "coraza-operator.metricsTokenSecretName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "coraza-operator.labels" . | nindent 4 }}
+  annotations:
+    # The cluster's token controller populates this Secret with a token for
+    # the named ServiceAccount. Deliberately empty in the chart.
+    kubernetes.io/service-account.name: {{ include "coraza-operator.metricsScrapeSAName" . }}
+type: kubernetes.io/service-account-token
+{{- end }}
+{{- end }}
