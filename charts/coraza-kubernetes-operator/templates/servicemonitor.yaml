@@ -23,7 +23,17 @@ spec:
       # Operator metrics must not emit `job` or `instance` labels; the guard below
       # drops them if they ever appear so scrape-target identity stays authoritative.
       honorLabels: true
-      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      # Scrape auth: the metrics endpoint enforces authn/authz, so present the
+      # scrape ServiceAccount's token from a Secret (chart-created and
+      # populated by the token controller; override via
+      # metrics.serviceMonitor.tokenSecretName). Never use bearerTokenFile
+      # here: OpenShift's monitoring stack rejects it, and it would leak the
+      # Prometheus pod's own token to the scrape target.
+      # See templates/metrics-scrape-auth.yaml.
+      authorization:
+        credentials:
+          name: {{ include "coraza-operator.metricsTokenSecretName" . | quote }}
+          key: token
       tlsConfig:
         {{- if and .Values.metrics.certSecret .Values.metrics.caName }}
         ca:
