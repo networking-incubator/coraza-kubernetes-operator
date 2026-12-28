@@ -745,6 +745,10 @@ helm.sync: helm.sync-crds helm.sync-rbac ## Sync all generated resources into th
 helm.validate: ## Validate Helm templates render correctly for key flag combinations
 	hack/test-helm-manifests.sh
 
+.PHONY: crdify.check
+crdify.check: ## Check CRDs for breaking changes against CRDIFY_BASE_SHA (requires that git ref)
+	hack/verify-crdify.sh
+
 .PHONY: test.metrics
 test.metrics: ## Run metrics integration tests (requires KIND cluster)
 	go clean -testcache
