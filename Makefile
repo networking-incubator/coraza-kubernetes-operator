@@ -887,6 +887,9 @@ observability.demo: observability.prometheus.deploy observability.operator.monit
 # OpenTelemetry Operator and the sample WAF collector, the operator's collector
 # address, access logs from the demo Engine, a ServiceMonitor for the collector,
 # and a demo-only PodMonitor for the Gateway pods' Istio and Envoy stats.
+# It seeds traffic twice: rate() reads 0 for a counter that Prometheus first
+# scrapes at its final value, so the second batch must follow a scrape. The query
+# waits for blocked requests because seed-traffic.sh sends them last.
 .PHONY: observability.demo.dataplane
 observability.demo.dataplane: ## Feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape); run after observability.demo
 	@set -e; \
@@ -926,6 +929,18 @@ observability.demo.dataplane: ## Feed the WAF dataplane dashboard (collector, En
 	kubectl --context "$$ctx" -n "$(DEMO_NAMESPACE)" wait engine/coraza --for=condition=ObservabilityReady --timeout=300s; \
 	echo "=== Giving the Gateway time to load the access logger ==="; \
 	sleep 10; \
+	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) DEMO_NAMESPACE=$(DEMO_NAMESPACE) hack/observability/seed-traffic.sh; \
+	echo "=== Waiting for Prometheus to scrape the first requests ==="; \
+	query='count(coraza_waf_requests_total{namespace="$(DEMO_NAMESPACE)",outcome="block"}) and count(istio_requests_total{source_workload_namespace="$(DEMO_NAMESPACE)",response_code="403"})'; \
+	scraped=""; \
+	deadline=$$(($$(date +%s) + 300)); \
+	while [ "$$(date +%s)" -lt "$$deadline" ]; do \
+		scraped=$$(kubectl --context "$$ctx" -n "$(MONITORING_NAMESPACE)" exec statefulset/prometheus-$(KUBE_PROM_STACK_RELEASE)-prometheus \
+			-c prometheus -- promtool query instant http://localhost:9090 "$$query" 2>/dev/null || true); \
+		if [ -n "$$scraped" ]; then break; fi; \
+		sleep 5; \
+	done; \
+	if [ -z "$$scraped" ]; then echo "ERROR: Prometheus has no WAF and Istio metrics for the demo traffic; see Troubleshooting in docs/content/howto/observability-demo.md" >&2; exit 1; fi; \
 	KIND_CLUSTER_NAME=$(KIND_CLUSTER_NAME) DEMO_NAMESPACE=$(DEMO_NAMESPACE) hack/observability/seed-traffic.sh; \
 	echo "WAF dataplane dashboard: /d/coraza-operator-dataplane (panels fill after a scrape or two)"
 
