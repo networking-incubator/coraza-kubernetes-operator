@@ -115,6 +115,14 @@ references before an Engine accepts the configuration:
   CRS-enabled build (`make wasm.crs`, or the published artifact `make demo` downloads). The release bundle does
   not embed CRS. In a CRS-enabled module, `Include crs/crs-setup.conf`,
   `Include crs/rules/*.conf`, and a literal `crs/rules/<file>.conf` are accepted.
+  For a literal file, including a `.data` file named by `@pmFromFile crs/...`,
+  validation checks only the form of the path, not that the bundled module
+  contains the file. With a wrong name the Engine can still report `Ready`, but
+  the proxy rejects the configuration (ECDS NACK) and keeps its previous one. A
+  proxy that never had one stays on its bootstrap policy: with `failurePolicy:
+  fail` it denies traffic, with `allow` it passes traffic without WAF. After
+  using a literal path, check the Gateway Envoy logs for `rejected plugin
+  configuration`.
   CKO rejects `@` aliases and every other glob before delivery. The pinned
   `envoy-coraza` module does bundle `@recommended-conf`, but CKO does not accept
   the alias. Use the [recommended `base-rules` manifest]({{< relref "/howto/creating-firewall-rules#start-with-the-recommended-configuration" >}})

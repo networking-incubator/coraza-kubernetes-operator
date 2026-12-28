@@ -50,7 +50,7 @@ spec:
     name: crs
 ```
 
-`crs/crs-setup.conf`, `crs/rules/*.conf`, a literal `crs/rules/<file>.conf`, and `@pmFromFile crs/...` resolve inside the module. They are not RuleData files: `crs/` paths cannot be supplied through `spec.data`.
+`crs/crs-setup.conf`, `crs/rules/*.conf`, a literal `crs/rules/<file>.conf`, and `@pmFromFile crs/...` resolve inside the module. They are not RuleData files: `crs/` paths cannot be supplied through `spec.data`. The operator does not check that a literal file name exists in the module: a wrong name makes the proxy reject the configuration while the Engine can still report `Ready`, and with `failurePolicy: allow` a new or restarted Gateway pod then passes traffic without WAF. See [Rule text references]({{< relref "/reference/ecds-plugin-contract#rule-text-references" >}}).
 
 Verify enforcement:
 
