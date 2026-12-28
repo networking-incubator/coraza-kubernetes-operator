@@ -15,7 +15,7 @@ up WAF traffic metrics on your own cluster, see [Monitoring WAF traffic]({{< rel
 
 - Docker (or Podman where supported by KIND)
 - `kubectl`, `helm`, `kind`, `curl`, `go`, `jq`
-- A completed [KIND cluster setup]({{< relref "install-kubernetes-helm" >}}) via `make cluster.kind`
+- A KIND cluster from `make cluster.kind`, created **after** `make wasm.release` (see [Quick start](#quick-start))
 
 The observability demo **does not** recreate the KIND cluster. It layers monitoring on
 top of an existing cluster.
@@ -23,16 +23,23 @@ top of an existing cluster.
 ## Quick start
 
 ```bash
-# 1. Create the KIND cluster (Istio, Gateway, operator) — unchanged from other guides
+# 1. Download the WASM module; a clean checkout only has an empty placeholder
+make wasm.release
+
+# 2. Create the KIND cluster (Istio, Gateway, operator) — unchanged from other guides
 make cluster.kind
 
-# 2. Deploy Prometheus, enable operator monitoring, seed demo workload,
+# 3. Deploy Prometheus, enable operator monitoring, seed demo workload,
 #    and feed the WAF dataplane dashboard (collector, Engine access logs, Gateway scrape)
 make observability.demo
 
-# 3. Open Grafana (port-forward)
+# 4. Open Grafana (port-forward)
 make observability.grafana.port-forward
 ```
+
+`make cluster.kind` builds the module into the operator image, so download it first. With the
+placeholder, the Gateway answers every request with `403`; see [Troubleshooting](#troubleshooting).
+`make wasm.release` changes files under `internal/assets`; restore them with `git checkout internal/assets`.
 
 Open [http://localhost:3000](http://localhost:3000):
 
@@ -82,9 +89,9 @@ Prometheus/Grafana config: `config/observability/`. Demo orchestration is `make 
 4. Sets `spec.observability.mode: Enabled` on the demo Engine `coraza`, so the operator adds the `coraza-als-coraza` access-log EnvoyFilter to `coraza-gateway`.
 5. Applies `config/observability/waf-collector-servicemonitor.yaml`, so Prometheus scrapes the collector. It sets `honorLabels: true`, which keeps the Engine's namespace in the `namespace` label the dashboard filters on.
 6. Applies `config/observability/istio-gateway-podmonitor.yaml`, a demo-only PodMonitor that scrapes the Gateway pods' Istio and Envoy stats (`:15020/stats/prometheus`) for the **Istio traffic** and **Envoy internals** rows and the **Wasm VMs per pod (min)** and **Gateway 5xx ratio** stats. It is not part of the chart: Gateway pods publish no `coraza_waf_*` metrics, and a production cluster scrapes its Gateways its own way.
-7. Waits for the Engine's `ObservabilityReady` condition, then seeds traffic with `hack/observability/seed-traffic.sh`. After the `helm upgrade`, the new operator pod waits for the leader-election lease, about 30 seconds, before the condition appears.
+7. Waits for the Engine's `ObservabilityReady` condition, then seeds traffic with `hack/observability/seed-traffic.sh`. It seeds traffic again once Prometheus has scraped the first requests, because a rate needs a counter to grow between two scrapes. After the `helm upgrade`, the new operator pod waits for the leader-election lease, about 30 seconds, before the condition appears.
 
-The panels fill within a scrape or two. The **Rule analysis** row stays empty: no collector in this pipeline produces a per-rule metric.
+The panels fill within a scrape or two. The rates drop back to 0 about 5 minutes after the traffic stops; run `make observability.demo.workload` to send more. The **Rule analysis** row stays empty: no collector in this pipeline produces a per-rule metric. **Wasm module loads** can also be empty: Envoy removes those counters when it replaces the listener that loaded the module, as this target causes when it adds the access log.
 
 ## Production deployment
 
@@ -231,6 +238,24 @@ helm uninstall opentelemetry-operator -n opentelemetry-operator-system
 | `observability.dashboard.validate` | Go tests + chart JSON lint (metric refs, size budget) |
 
 ## Troubleshooting
+
+**`make observability.demo` stops with `gateway HTTP not reachable`**
+
+If the Gateway answers `403` with `RBAC: access denied` and its logs show
+`Missing or unknown Proxy-Wasm ABI version`, the operator image contains the placeholder WASM module.
+The demo Engine sets `failurePolicy: fail`, so the Gateway refuses all traffic until the module loads.
+Download the module, rebuild the image, and restart the operator, because the chart uses
+`imagePullPolicy: IfNotPresent`:
+
+```bash
+make wasm.release
+make build.image cluster.load-images
+kubectl --context kind-coraza-kubernetes-operator-integration -n coraza-system \
+  rollout restart deployment/coraza-kubernetes-operator
+make observability.demo
+```
+
+If you set `KIND_CLUSTER_NAME`, change the context to `kind-<name>`.
 
 **Grafana shows empty panels**
 
