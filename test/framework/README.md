@@ -99,6 +99,7 @@ SecRule ARGS "@contains attack" "id:1,phase:2,deny,status:403"`)
 | `TryCreateRuleSet(ns, name, sourceNames, dataNames)` | Create RuleSet, return error (for validation tests) |
 | `TryCreateEngine(ns, name, opts)` | Create Engine, return error (for validation tests) |
 | `CreateHTTPRoute(ns, name, gw, backend)` | Create HTTPRoute with cleanup |
+| `CreateHTTPRouteForGateway(ns, name, gwNs, gw, backend)` | Create an HTTPRoute attached to a Gateway in another namespace |
 | `CreateEchoBackend(ns, name)` | Deploy echo server (Deployment + Service), wait for Ready |
 | `CreateHTTPBinBackend(ns, name)` | Deploy go-httpbin (Deployment + Service), wait for Ready |
 | `ApplyManifest(ns, path)` | Apply YAML file via kubectl with cleanup |
@@ -145,6 +146,7 @@ Exported builder functions for use outside scenarios:
 | `BuildRuleSet(ns, name, sources, data)` | Build unstructured RuleSet |
 | `BuildEngine(ns, name, opts)` | Build unstructured Engine |
 | `BuildHTTPRoute(ns, name, gw, backend)` | Build unstructured HTTPRoute |
+| `BuildHTTPRouteForGateway(ns, name, gwNs, gw, backend)` | Build an HTTPRoute attached to a Gateway in another namespace |
 | `SimpleBlockRule(id, target)` | Generate a SecLang deny rule |
 
 ## Example Scenarios
