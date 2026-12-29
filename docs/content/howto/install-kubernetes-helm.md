@@ -30,17 +30,6 @@ helm upgrade --install coraza-kubernetes-operator \
   --create-namespace
 ```
 
-## Install from the OCI Registry
-
-Install directly from GitHub Container Registry without adding a Helm repository:
-
-```bash
-helm upgrade --install coraza-kubernetes-operator \
-  oci://ghcr.io/networking-incubator/charts/coraza-kubernetes-operator \
-  --namespace coraza-system \
-  --create-namespace
-```
-
 ### Pin a Specific Version
 
 ```bash
@@ -56,6 +45,19 @@ Replace `<chart-version>` with the desired version (e.g. `0.1.0`). Available ver
 {{% alert title="Namespace conflict on versions 0.4.0 and earlier" color="warning" %}}
 Versions 0.4.0 and earlier have a bug where the first install fails with `namespaces "coraza-system" already exists`. If you hit this error, run the same command again. The first run creates the namespace and a failed release record; the second run succeeds because Helm treats it as an upgrade, which patches the existing namespace instead of trying to create it.
 {{% /alert %}}
+
+## Install from the OCI Registry
+
+Install directly from GitHub Container Registry without adding a Helm repository:
+
+```bash
+helm upgrade --install coraza-kubernetes-operator \
+  oci://ghcr.io/networking-incubator/charts/coraza-kubernetes-operator \
+  --namespace coraza-system \
+  --create-namespace
+```
+
+To pin a version, add `--version <chart-version>`.
 
 ## Customize the Installation
 
