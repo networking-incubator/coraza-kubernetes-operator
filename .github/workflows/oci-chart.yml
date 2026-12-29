@@ -1,0 +1,55 @@
+name: oci-chart
+
+permissions:
+  contents: read
+
+on:
+  release:
+    types: [published]
+  # For releases whose tag has no copy of this workflow (release-0.6), or to
+  # retry a failed push.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to push, e.g. v0.6.0"
+        required: true
+        type: string
+
+jobs:
+  push-chart:
+    name: push Helm chart to OCI registry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io
+      CHART_REGISTRY: oci://ghcr.io/networking-incubator/charts
+    steps:
+      - name: set up helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: "v4.2.0"
+
+      # Push the exact .tgz the maintainer validated on the release (built by
+      # release.yml) so OCI consumers can only reach approved versions. The
+      # matching image is already public: build-push-image ran on the tag push.
+      - name: download approved chart from release assets
+        run: |
+          if [ "$(gh release view "${TAG}" --json isDraft --jq .isDraft)" != "false" ]; then
+            echo "::error::Release ${TAG} is missing or still a draft"
+            exit 1
+          fi
+          gh release download "${TAG}" --pattern 'coraza-kubernetes-operator-*.tgz' --dir dist/
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+      - name: log in to ghcr
+        run: helm registry login "${REGISTRY}" --username "${GITHUB_ACTOR}" --password-stdin <<< "${GITHUB_TOKEN}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: push Helm chart
+        run: helm push dist/coraza-kubernetes-operator-*.tgz "${CHART_REGISTRY}"
