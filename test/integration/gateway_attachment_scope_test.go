@@ -19,13 +19,9 @@ limitations under the License.
 package integration
 
 import (
-	"context"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/framework"
@@ -35,37 +31,11 @@ import (
 // root namespace to its Gateway, despite a same-named Gateway in another
 // namespace.
 func TestRootNamespaceEnvoyFilterTargetRefs(t *testing.T) {
+	t.Parallel()
 	s := fw.NewScenario(t)
 	foreignNS := s.GenerateNamespace("gateway-scope")
 	rootNamespace := s.IstioRootNamespace()
 	gatewayName := foreignNS
-	gatewayClass := os.Getenv("GATEWAY_CLASS")
-	if gatewayClass == "" {
-		gatewayClass = "istio"
-	}
-
-	// Scenario.CreateGateway creates this ServiceAccount but only cleans up the
-	// Gateway. The root namespace is shared, so register cleanup only when this
-	// test is creating the uniquely named account.
-	rootServiceAccount := gatewayName + "-" + gatewayClass
-	_, err := s.F.KubeClient.CoreV1().ServiceAccounts(rootNamespace).Get(
-		t.Context(), rootServiceAccount, metav1.GetOptions{},
-	)
-	switch {
-	case apierrors.IsNotFound(err):
-		s.OnCleanup(func() {
-			err := s.F.KubeClient.CoreV1().ServiceAccounts(rootNamespace).Delete(
-				context.Background(), rootServiceAccount, metav1.DeleteOptions{},
-			)
-			if err != nil && !apierrors.IsNotFound(err) {
-				t.Logf("cleanup: failed to delete ServiceAccount %s/%s: %v", rootNamespace, rootServiceAccount, err)
-			}
-		})
-	case err != nil:
-		require.NoError(t, err)
-	default:
-		t.Fatalf("ServiceAccount %s/%s already exists", rootNamespace, rootServiceAccount)
-	}
 
 	s.Step("create same-named Gateways in the root and foreign namespaces")
 	s.CreateGateway(rootNamespace, gatewayName)
@@ -97,12 +67,15 @@ func TestRootNamespaceEnvoyFilterTargetRefs(t *testing.T) {
 		},
 	}, targetRefs)
 
-	s.Step("deploy independent backends and routes")
+	s.Step("deploy independent backends and routes in the scenario namespace")
 	rootBackend := "root-" + gatewayName
 	foreignBackend := "foreign-" + gatewayName
-	s.CreateEchoBackend(rootNamespace, rootBackend)
+	s.CreateEchoBackend(foreignNS, rootBackend)
 	s.CreateEchoBackend(foreignNS, foreignBackend)
-	s.CreateHTTPRoute(rootNamespace, "root-route-"+gatewayName, gatewayName, rootBackend)
+	// The root Gateway allows routes from all namespaces, so the route and
+	// backend can stay out of the shared root namespace. Only the Gateway and
+	// its WAF configuration need to live there for this test.
+	s.CreateHTTPRouteForGateway(foreignNS, "root-route-"+gatewayName, rootNamespace, gatewayName, rootBackend)
 	s.CreateHTTPRoute(foreignNS, "foreign-route-"+gatewayName, gatewayName, foreignBackend)
 
 	rootGateway := s.ProxyToGateway(rootNamespace, gatewayName)

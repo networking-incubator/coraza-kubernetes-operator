@@ -315,6 +315,16 @@ func BuildHTTPRoute(namespace, name, gatewayName, backendName string) *gatewayv1
 	}
 }
 
+// BuildHTTPRouteForGateway builds an HTTPRoute in routeNamespace that attaches
+// to a Gateway in gatewayNamespace and routes to a backend Service in the
+// route's own namespace.
+func BuildHTTPRouteForGateway(routeNamespace, name, gatewayNamespace, gatewayName, backendName string) *gatewayv1.HTTPRoute {
+	route := BuildHTTPRoute(routeNamespace, name, gatewayName, backendName)
+	parentNamespace := gatewayv1.Namespace(gatewayNamespace)
+	route.Spec.ParentRefs[0].Namespace = &parentNamespace
+	return route
+}
+
 // -----------------------------------------------------------------------------
 // Scenario - Resource Creation Methods
 // -----------------------------------------------------------------------------
@@ -425,26 +435,33 @@ func (s *Scenario) CreateGatewayWithClass(namespace, name, gatewayClassName stri
 
 	ctx := s.T.Context()
 
-	// Create ServiceAccount before Gateway to prevent auth race condition.
-	// Istio gateway pods use a ServiceAccount named "{gateway-name}-{class}".
-	saName := fmt.Sprintf("%s-%s", name, gatewayClassName)
-	sa := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      saName,
-			Namespace: namespace,
-		},
-	}
-	_, err := s.F.KubeClient.CoreV1().ServiceAccounts(namespace).Create(ctx, sa, metav1.CreateOptions{})
-	if err != nil {
-		if !apierrors.IsAlreadyExists(err) {
-			require.NoError(s.T, err, "create ServiceAccount %s/%s", namespace, saName)
+	// In scenario-owned namespaces, create the ServiceAccount before the
+	// Gateway to avoid a race between Gateway pods and ServiceAccount
+	// creation. In shared namespaces (such as Istio's root namespace on
+	// OLM/OpenShift), leave it to the Gateway controller: it creates the
+	// ServiceAccount with an owner reference, so it is garbage-collected with
+	// the Gateway. Pre-creating it there would leave residue on clusters whose
+	// admission policy rejects ServiceAccount deletion.
+	if s.ownsNamespace(namespace) {
+		saName := fmt.Sprintf("%s-%s", name, gatewayClassName)
+		sa := &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      saName,
+				Namespace: namespace,
+			},
 		}
-		s.T.Logf("ServiceAccount %s/%s already exists", namespace, saName)
+		_, err := s.F.KubeClient.CoreV1().ServiceAccounts(namespace).Create(ctx, sa, metav1.CreateOptions{})
+		if err != nil {
+			if !apierrors.IsAlreadyExists(err) {
+				require.NoError(s.T, err, "create ServiceAccount %s/%s", namespace, saName)
+			}
+			s.T.Logf("ServiceAccount %s/%s already exists", namespace, saName)
+		}
 	}
 
 	obj := s.F.BuildGateway(namespace, name, gatewayClassName)
 
-	_, err = s.F.GatewayAPIClient.GatewayV1().Gateways(namespace).Create(
+	_, err := s.F.GatewayAPIClient.GatewayV1().Gateways(namespace).Create(
 		ctx, obj, metav1.CreateOptions{},
 	)
 	require.NoError(s.T, err, "create Gateway %s/%s", namespace, name)
@@ -458,6 +475,17 @@ func (s *Scenario) CreateGatewayWithClass(namespace, name, gatewayClassName stri
 			s.T.Logf("cleanup: failed to delete Gateway %s/%s: %v", namespace, name, err)
 		}
 	})
+}
+
+// ownsNamespace reports whether the scenario created namespace. Resources in
+// shared namespaces must not rely on scenario-owned cleanup.
+func (s *Scenario) ownsNamespace(namespace string) bool {
+	for _, ns := range s.namespaces {
+		if ns == namespace {
+			return true
+		}
+	}
+	return false
 }
 
 // CreateRuleSet creates a RuleSet resource and registers cleanup. Fails the
@@ -519,15 +547,30 @@ func (s *Scenario) TryCreateEngine(namespace, name string, opts EngineOpts) erro
 // Gateway to the named backend Service and registers cleanup.
 func (s *Scenario) CreateHTTPRoute(namespace, name, gatewayName, backendName string) {
 	s.T.Helper()
-	ctx := s.T.Context()
+	s.createHTTPRoute(BuildHTTPRoute(namespace, name, gatewayName, backendName))
+}
 
-	obj := BuildHTTPRoute(namespace, name, gatewayName, backendName)
+// CreateHTTPRouteForGateway creates an HTTPRoute in routeNamespace that
+// attaches to a Gateway in gatewayNamespace and routes to a backend Service in
+// the route's own namespace. The Gateway must allow routes from routeNamespace.
+func (s *Scenario) CreateHTTPRouteForGateway(routeNamespace, name, gatewayNamespace, gatewayName, backendName string) {
+	s.T.Helper()
+	s.createHTTPRoute(BuildHTTPRouteForGateway(routeNamespace, name, gatewayNamespace, gatewayName, backendName))
+}
+
+func (s *Scenario) createHTTPRoute(obj *gatewayv1.HTTPRoute) {
+	s.T.Helper()
+	ctx := s.T.Context()
+	namespace := obj.Namespace
+	name := obj.Name
+
 	_, err := s.F.GatewayAPIClient.GatewayV1().HTTPRoutes(namespace).Create(
 		ctx, obj, metav1.CreateOptions{},
 	)
 	require.NoError(s.T, err, "create HTTPRoute %s/%s", namespace, name)
 
-	s.T.Logf("Created HTTPRoute: %s/%s (gateway=%s, backend=%s)", namespace, name, gatewayName, backendName)
+	s.T.Logf("Created HTTPRoute: %s/%s (gateway=%s, backend=%s)",
+		namespace, name, obj.Spec.ParentRefs[0].Name, obj.Spec.Rules[0].BackendRefs[0].Name)
 	s.OnCleanup(func() {
 		if err := s.F.GatewayAPIClient.GatewayV1().HTTPRoutes(namespace).Delete(
 			context.Background(), name, metav1.DeleteOptions{},
@@ -538,15 +581,15 @@ func (s *Scenario) CreateHTTPRoute(namespace, name, gatewayName, backendName str
 }
 
 // CreateConformanceEcho deploys the Albedo backend (OWASP/Coreruleset backend)
-// and waits for at least one pod to be Ready. The image is used for FTW tests
+// and waits for at least one pod to be Ready. The image is used for FTW tests.
 func (s *Scenario) CreateConformanceEcho(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultConformanceEchoImage(), 8080)
 }
 
 // CreateHTTPBinBackend deploys go-httpbin (Deployment + Service) and waits
 // for at least one pod to be Ready. Coraza's upstream e2e suite needs its
-// endpoints (/anything, /response-headers, /sse). HTTPBIN_IMAGE overrides
-// the image.
+// endpoints (/anything, /response-headers, /sse). HTTPBIN_IMAGE overrides the
+// image.
 func (s *Scenario) CreateHTTPBinBackend(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultHTTPBinImage(), 8080)
 }
@@ -556,6 +599,18 @@ func (s *Scenario) CreateHTTPBinBackend(namespace, name string) {
 // ECHO_IMAGE env var or the built-in Gateway API conformance echo image.
 func (s *Scenario) CreateEchoBackend(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultEchoImage(), 3000)
+}
+
+// onCleanupDelete registers deletion of a successfully created backend
+// resource. Registering after each create keeps earlier resources covered when
+// a later create fails.
+func (s *Scenario) onCleanupDelete(kind, namespace, name string, deleteFn func(context.Context) error) {
+	s.T.Helper()
+	s.OnCleanup(func() {
+		if err := deleteFn(context.Background()); err != nil {
+			s.T.Logf("cleanup: failed to delete %s %s/%s: %v", kind, namespace, name, err)
+		}
+	})
 }
 
 func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containerPort int32) {
@@ -596,6 +651,9 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 	}
 	_, err := s.F.KubeClient.AppsV1().Deployments(namespace).Create(ctx, dep, metav1.CreateOptions{})
 	require.NoError(s.T, err, "create Deployment %s/%s", namespace, name)
+	s.onCleanupDelete("Deployment", namespace, name, func(ctx context.Context) error {
+		return s.F.KubeClient.AppsV1().Deployments(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
 
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -612,6 +670,9 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 	}
 	_, err = s.F.KubeClient.CoreV1().Services(namespace).Create(ctx, svc, metav1.CreateOptions{})
 	require.NoError(s.T, err, "create Service %s/%s", namespace, name)
+	s.onCleanupDelete("Service", namespace, name, func(ctx context.Context) error {
+		return s.F.KubeClient.CoreV1().Services(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
 
 	s.T.Logf("Created echo backend: %s/%s (image: %s)", namespace, name, echoImage)
 
@@ -631,19 +692,6 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 		}
 		return false
 	}, DefaultTimeout, DefaultInterval, "echo backend %s/%s pod not ready", namespace, name)
-
-	s.OnCleanup(func() {
-		if err := s.F.KubeClient.AppsV1().Deployments(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete Deployment %s/%s: %v", namespace, name, err)
-		}
-		if err := s.F.KubeClient.CoreV1().Services(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete Service %s/%s: %v", namespace, name, err)
-		}
-	})
 }
 
 // -----------------------------------------------------------------------------

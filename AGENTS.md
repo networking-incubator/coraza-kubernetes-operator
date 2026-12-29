@@ -91,6 +91,8 @@ The operator serves ECDS over its own listener (`internal/xds/`): EnvoyFilter-ge
 
 **Never edit directly**: `config/crd/bases/*.yaml`, `config/rbac/role.yaml`, `charts/.../crds/*.yaml`, `charts/.../dashboards/*.json` - these are all regenerated.
 
+CRD changes are gated on backwards compatibility by crdify (own `crd-compat` CI job running `make crdify.check`, policy in `crdify.yaml`, tool pinned in `tools/crdify/go.mod`). Incompatible changes fail the build; a PR that intentionally changes the API carries the `breaking-change` label, which runs the check report-only.
+
 ## Grafana dashboards
 
 Read [`tools/grafana-dashboards/README.md`](tools/grafana-dashboards/README.md) before adding, moving or restyling a dashboard panel. It holds the layout, color and query rules the dashboards follow, the workflow to regenerate and check them, and the design sources the rules come from. `TestBuildOverview` and the golden files check structure (visible panel limit, descriptions, panel IDs, rows and positions) but not colors, so check a styling change in a rendered Grafana.

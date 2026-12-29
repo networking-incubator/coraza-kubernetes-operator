@@ -6,6 +6,7 @@ updates:
       - "/"
       - "/test/conformance"
       - "/docs"
+      - "/tools/crdify"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -20,6 +21,12 @@ updates:
       include: "scope"
     groups:
       all-updates:
+        patterns:
+          - "*"
+      # Groups default to version updates only, so security updates
+      # (e.g. the /tools/crdify advisories) need their own group.
+      security-updates:
+        applies-to: security-updates
         patterns:
           - "*"
 

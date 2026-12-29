@@ -535,6 +535,26 @@ Generate Kubernetes manifests (CRDs, RBAC, etc.):
 make manifests
 ```
 
+## CRD compatibility gate
+
+CRD changes are checked for backwards compatibility with
+[crdify](https://github.com/kubernetes-sigs/crdify) (tracked in
+[networking-incubator/waf-planning#7](https://github.com/networking-incubator/waf-planning/issues/7)).
+Pull requests that make incompatible changes to the CRDs in `config/crd/bases/`
+fail CI. To run the same check locally against a git ref (branch, tag or SHA):
+
+```bash
+CRDIFY_BASE_SHA=origin/main make crdify.check
+```
+
+The enforced policy lives in `crdify.yaml` at the repository root, and the
+crdify version is pinned in `tools/crdify/go.mod`. If a change intentionally
+breaks the API (a coordinated breaking-change release), apply the
+`breaking-change` label to the pull request: CI runs the check report-only
+and the log documents what breaks. Adding or removing the label does not
+re-run CI by itself: close and reopen the pull request, or push, so CI
+re-evaluates it.
+
 ## Helm Chart
 
 Lint the Helm chart:

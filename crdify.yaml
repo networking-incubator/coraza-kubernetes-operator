@@ -1,0 +1,17 @@
+# Configuration for sigs.k8s.io/crdify, used by hack/verify-crdify.sh to gate
+# CRD changes on backwards compatibility (see DEVELOPMENT.md).
+# Every validation not listed here runs at its default enforcement (Error).
+validations:
+  # Changing a field description is fine.
+  - name: description
+    enforcement: None
+  # Adding a new enum value is fine. Removing or changing an existing one is not.
+  - name: enum
+    enforcement: Error
+    configuration:
+      additionPolicy: Allow
+# Changes no validation models (e.g. edits to x-kubernetes-validations CEL
+# rules) are reported as "unhandled" and fail the check. A PR that
+# intentionally changes or breaks the API carries the `breaking-change`
+# label, which runs this check report-only in CI.
+unhandledEnforcement: Error

@@ -50,6 +50,14 @@ metrics:
     metricRelabelings: []
     # Additional relabelings to apply to the scrape targets.
     relabelings: []
+    # Name of the Secret holding the bearer token used to scrape the metrics
+    # endpoint (authn/authz is always enforced, so a token is always required).
+    # Empty (default): the chart creates a dedicated scrape ServiceAccount and
+    # an empty Secret that the cluster's token controller populates. Set to an
+    # existing Secret with a `token` key (e.g. synced by External Secrets
+    # Operator) to use it instead; the chart then creates only the
+    # ServiceAccount and its RBAC.
+    tokenSecretName: ""
   prometheusRule:
     # When true, deploys a PrometheusRule CR with WAF alerting and recording rules.
     # Requires the monitoring.coreos.com/v1 CRD (Prometheus Operator).
