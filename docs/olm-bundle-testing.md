@@ -5,7 +5,8 @@ Two procedures that share the same `make bundle` output:
 - **[Testing](#prerequisites)** (sections 1-5) — build a bundle from a local
   checkout, publish it to a registry you control, and install it on any
   OLM-enabled cluster (OpenShift, CRC, KIND with OLM) to see it work. Nothing
-  is submitted anywhere and prerelease versions are fine.
+  is submitted anywhere and prerelease versions are fine. Match
+  [`BUNDLE_TARGET`](#pick-the-target-cluster) to the cluster.
 - **[Releasing](#releasing-the-olm-bundle-and-catalog)** — publish the bundle
   and catalog images under `networking-incubator` and open the OperatorHub PR.
   Final `X.Y.Z` versions only.
@@ -53,6 +54,26 @@ manager image reference baked into the CSV
 
 Prerelease versions (`v0.6.0-rc.2`) are fine here. They are rejected later by
 `bundle.opp` and `release.operatorhub`, but not by `bundle`.
+
+### Pick the target cluster
+
+The xDS serving certificate has to come from somewhere, and that choice is
+baked into the CSV, so a bundle is not portable between OpenShift and plain
+Kubernetes. `BUNDLE_TARGET` selects it:
+
+| `BUNDLE_TARGET` | Renders with | Install it on |
+|---|---|---|
+| `openshift` (default) | `openshift.enabled=true`, `istio.revision=openshift-gateway`; the service CA issues the certificate | OpenShift, CRC |
+| `kubernetes` | `tls.selfSigned.enabled=true`; the operator mints the certificate in memory at startup | Any OLM cluster without a service CA — KIND, OperatorHub.io |
+
+```bash
+make bundle.operatorhub VERSION=vX.Y.Z   # same as BUNDLE_TARGET=kubernetes
+```
+
+Installing the `openshift` bundle on a cluster with no service CA is the one
+failure worth recognising: nothing creates the serving Secret or the CA
+ConfigMap, so the pod sits in `ContainerCreating` on volumes that never
+appear and the CSV never leaves `Installing`.
 
 **The manager image in the CSV must already be pushed and pullable by the
 cluster.** OLM pulls exactly the reference the CSV names. If you want a manager
@@ -290,9 +311,16 @@ make bundle.opp VERSION=vX.Y.Z
 cluster that unpacks it and any workstation that renders a catalog from it:
 
 ```bash
+make bundle VERSION=vX.Y.Z          # re-render for the OpenShift target
 make bundle.publish VERSION=vX.Y.Z
 # -> ghcr.io/networking-incubator/coraza-kubernetes-operator-bundle:vX.Y.Z
 ```
+
+> `bundle.opp` runs on KIND, so it re-renders `bundle/` for the `kubernetes`
+> target. `bundle.publish` ships whatever is in that directory and does not
+> regenerate it, so render the target you mean to publish first. The same
+> applies in the other direction before `release.operatorhub`, which submits
+> to OperatorHub.io and wants `make bundle.operatorhub`.
 
 > `bundle.build` + `bundle.push` publishes only the architecture you are
 > building on, so the release would depend on which machine ran it. Keep them

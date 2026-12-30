@@ -40,15 +40,36 @@ yaml.add_representer(LiteralBlockStr, _represent_literal_block_str)
 # Resource kinds to include as extra bundle manifests (beyond CRDs and the CSV).
 BUNDLE_RESOURCE_KINDS = {"Service"}
 
-# The bundle renders with tls.selfSigned.enabled, so the operator mints its own
-# xDS certificate rather than taking one from the OpenShift service CA. The
-# same bundle installs on vanilla Kubernetes, where no service CA exists: the
-# Secret and ConfigMap it would issue are never created, and the kubelet would
-# block the operator pod forever on volumes nothing can populate.
-#
-# This annotation is still recognised so a render that does use the service CA
-# ships the ConfigMap holding its CA. Other ConfigMaps stay out.
+# A ConfigMap carrying this annotation holds the OpenShift service CA bundle,
+# so the openshift target ships it. Other ConfigMaps stay out, and the
+# kubernetes target renders none of them at all.
 SERVICE_CA_BUNDLE_ANNOTATION = "service.beta.openshift.io/inject-cabundle"
+
+# Helm values per bundle target. A bundle is not portable between the two:
+# whichever TLS mode it is rendered with is baked into the CSV.
+#
+#   openshift  - the platform the bundle has always targeted. The service CA
+#                issues the xDS serving certificate, the SecurityContext leaves
+#                the UID to the SCC, and the Istio revision is the OpenShift
+#                one. This is the default, so `make bundle`, the catalog images
+#                and the OLMv1 e2e are unchanged.
+#   kubernetes - a cluster with OLM but no OpenShift, which is what
+#                OperatorHub.io installs onto. No service CA exists there, so
+#                the operator mints its own certificate in memory; nothing
+#                would ever create the Secret and ConfigMap the service CA
+#                mode mounts, and the kubelet would hold the pod in
+#                ContainerCreating forever. The OpenShift-only Istio revision
+#                and SecurityContext go with it.
+BUNDLE_TARGETS = {
+    "openshift": [
+        "openshift.enabled=true",
+        "istio.revision=openshift-gateway",
+    ],
+    "kubernetes": [
+        "tls.selfSigned.enabled=true",
+    ],
+}
+DEFAULT_BUNDLE_TARGET = "openshift"
 
 
 def is_bundle_manifest(doc: dict) -> bool:
@@ -78,19 +99,15 @@ _ALM_EXAMPLE_KIND_ORDER = {"RuleSet": 0, "Engine": 1}
 
 
 def helm_template(chart_dir: str, release_name: str, namespace: str,
-                  version: str, kube_version: str) -> list:
-    """Render the Helm chart and return parsed YAML documents."""
+                  version: str, kube_version: str, target: str) -> list:
+    """Render the Helm chart for a bundle target and return parsed YAML documents."""
+    sets = " ".join(f"--set {value}" for value in BUNDLE_TARGETS[target])
     cmd = (
         f"helm template {release_name} {chart_dir} "
         f"--namespace {namespace} "
         f"--kube-version {kube_version} "
         f"--version {version} "
-        f"--set openshift.enabled=true "
-        f"--set istio.revision=openshift-gateway "
-        # One bundle serves both catalogs, so it cannot depend on the
-        # OpenShift service CA: on vanilla Kubernetes nothing issues the
-        # Secret and the operator pod never starts.
-        f"--set tls.selfSigned.enabled=true"
+        f"{sets}"
     )
     result = run(cmd, capture_output=True)
     docs = list(yaml.safe_load_all(result.stdout))
@@ -333,6 +350,17 @@ def main():
     parser.add_argument("--release-name", default="coraza-kubernetes-operator", help="Helm release name for rendering")
     parser.add_argument("--namespace", default="coraza-system", help="Namespace for Helm rendering")
     parser.add_argument(
+        "--target",
+        choices=sorted(BUNDLE_TARGETS),
+        default=DEFAULT_BUNDLE_TARGET,
+        help=(
+            "Cluster the bundle is built for: 'openshift' takes the xDS serving certificate from the "
+            "service CA and uses the OpenShift Istio revision; 'kubernetes' has the operator mint one "
+            "in memory, for OLM clusters with no service CA such as OperatorHub.io "
+            f"(default: {DEFAULT_BUNDLE_TARGET})"
+        ),
+    )
+    parser.add_argument(
         "--min-kube-version",
         default=None,
         metavar="SEMVER",
@@ -359,8 +387,8 @@ def main():
     kube_version = min_kube_version
 
     # Render Helm chart
-    print("Rendering Helm chart...", file=sys.stderr)
-    docs = helm_template(chart_dir, args.release_name, args.namespace, version, kube_version)
+    print(f"Rendering Helm chart for the {args.target} target...", file=sys.stderr)
+    docs = helm_template(chart_dir, args.release_name, args.namespace, version, kube_version, args.target)
     print(f"  got {len(docs)} documents", file=sys.stderr)
 
     deployment = find_by_kind(docs, "Deployment")

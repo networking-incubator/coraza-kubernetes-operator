@@ -442,6 +442,17 @@ grep -q "tls.selfSigned.enabled is on" <<<"$ss_notes" \
 grep -q "replicas: 1" <<<"$ss_notes" \
   && pass "NOTES state the single-replica limit" || fail "NOTES omit the single-replica limit"
 
+# A second replica mints a second CA while only one bundle is published, so the
+# chart pins the Deployment rather than letting replicas decide.
+out=$(render --set tls.selfSigned.enabled=true --set replicas=3 -s templates/deployment.yaml)
+grep -qx "  replicas: 1" <<<"$out" \
+  && pass "self-signed mode pins the Deployment to one replica" || fail "replicas not pinned to 1 in self-signed mode"
+out=$(render --set replicas=3 -s templates/deployment.yaml)
+grep -qx "  replicas: 3" <<<"$out" \
+  && pass "replicas is honoured in every other mode" || fail "replicas no longer honoured without self-signed mode"
+grep -q "overridden to 1" <<<"$(notes --set tls.selfSigned.enabled=true --set replicas=3)" \
+  && pass "NOTES report the replica override" || fail "NOTES do not report the replica override"
+
 # ── Test 22: operator egress restriction is off by default ───────────────────
 section "NetworkPolicy egress disabled by default"
 out=$(render -s templates/networkpolicy.yaml)

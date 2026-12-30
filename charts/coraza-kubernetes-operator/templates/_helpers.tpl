@@ -76,6 +76,19 @@ true
 {{- end }}
 
 {{/*
+Replica count for the operator Deployment.
+
+Self-signed mode pins it to 1 whatever `replicas` says. Each replica mints its
+own CA, but only one bundle reaches the EnvoyFilters and Gateways are load
+balanced across the pods through the operator Service, so a second replica
+serves a chain the published CA cannot verify and ECDS TLS fails for whichever
+share of the traffic lands on it.
+*/}}
+{{- define "coraza-operator.replicas" -}}
+{{- if include "coraza-operator.tlsSelfSigned" . -}}1{{- else -}}{{ .Values.replicas }}{{- end -}}
+{{- end }}
+
+{{/*
 Renders "true" when the OpenShift service CA issues the xDS serving
 certificate. tls.serviceCA.enabled left null follows openshift.enabled, unless
 tls.existingSecret names a Secret supplied some other way; an explicit true or

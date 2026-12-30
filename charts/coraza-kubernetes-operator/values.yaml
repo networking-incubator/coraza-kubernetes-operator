@@ -240,8 +240,9 @@ tls:
   #
   #   * every restart mints a new CA, so the operator re-renders every
   #     EnvoyFilter and Gateways briefly fail to reach the xDS listener; and
-  #   * each replica mints its own CA while only one is published, so this
-  #     mode only works at replicas: 1.
+  #   * each replica mints its own CA while only one is published, so the
+  #     chart pins the Deployment to replicas: 1 here and ignores a higher
+  #     value (the NOTES say so on install).
   #
   # Use cert-manager or the OpenShift service CA wherever either is available.
   #

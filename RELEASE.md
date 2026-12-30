@@ -412,8 +412,15 @@ planned behavior is to skip prereleases.
 
    ```console
    export CONTROLLER_MANAGER_CONTAINER_IMAGE=ghcr.io/networking-incubator/coraza-kubernetes-operator:vX.Y.Z
-   make bundle VERSION=vX.Y.Z
+   make bundle.operatorhub VERSION=vX.Y.Z
    ```
+
+   `bundle.operatorhub` is `make bundle BUNDLE_TARGET=kubernetes`.
+   `k8s-operatorhub/community-operators` is OperatorHub.io, which installs onto
+   plain Kubernetes: it has no OpenShift service CA, so the bundle has to be
+   the one where the operator mints its own xDS certificate. The default
+   `make bundle` target renders for OpenShift and its pod never starts there.
+   See [OLM bundle testing](docs/olm-bundle-testing.md#pick-the-target-cluster).
 
 3. (Recommended) Run the same bundle test the workflow used:
 

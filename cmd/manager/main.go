@@ -355,11 +355,6 @@ func (cfg config) validateStartup(podNamespace string) error {
 	if _, _, err := resolveAdvertiseEndpoints(cfg, podNamespace); err != nil {
 		return err
 	}
-	if cfg.xdsSelfSignedCert {
-		if _, _, err := cfg.selfSignedNames(podNamespace); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -396,8 +391,8 @@ func (cfg config) serviceName() string {
 }
 
 // selfSignedNames resolves the subject alternative names a minted certificate
-// has to carry. It is separate from the minting so validateStartup can reject
-// an unusable configuration before anything else runs.
+// has to carry. Its only failure is a configuration that yields no advertise
+// address, which validateStartup already rejects for every TLS mode.
 func (cfg config) selfSignedNames(podNamespace string) ([]string, []net.IP, error) {
 	advertise, _, err := resolveAdvertiseEndpoints(cfg, podNamespace)
 	if err != nil {

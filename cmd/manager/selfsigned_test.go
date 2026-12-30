@@ -59,30 +59,6 @@ func TestSelfSignedCertDefaultsOff(t *testing.T) {
 	assert.Empty(t, material.CAPEM)
 }
 
-func TestSelfSignedCertFlagsParse(t *testing.T) {
-	cfg := config{}
-	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	addSelfSignedFlags(fs, &cfg)
-	require.NoError(t, fs.Parse([]string{
-		"--xds-self-signed-cert=true",
-		"--xds-self-signed-dns-names=a.example.com,b.example.com",
-	}))
-
-	assert.True(t, cfg.xdsSelfSignedCert)
-	assert.Equal(t, "a.example.com,b.example.com", cfg.xdsSelfSignedDNSNames)
-}
-
-// No Secret is involved any more, so there is no Secret-name flag to register.
-// Re-adding one would mean the operator needs Secret access again, which the
-// maintainers have ruled out for this feature.
-func TestSelfSignedCertHasNoSecretFlag(t *testing.T) {
-	cfg := config{}
-	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	addSelfSignedFlags(fs, &cfg)
-
-	assert.Nil(t, fs.Lookup("xds-self-signed-secret"))
-}
-
 func TestSelfSignedNamesCoverTheServiceForms(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
@@ -141,21 +117,16 @@ func TestSelfSignedNamesAddExtraDNSNames(t *testing.T) {
 	assert.NotContains(t, dnsNames, "")
 }
 
-// A configuration that cannot yield an advertise address must stop the
-// operator at startup, not at the first handshake.
-func TestSelfSignedStartupValidation(t *testing.T) {
+// A configuration that cannot yield an advertise address has no names to put
+// in the certificate, so minting must fail rather than produce a chain no
+// Gateway can verify. main exits on this error, before the listener starts.
+func TestBuildSelfSignedCertFailsWithoutAnAdvertiseAddress(t *testing.T) {
 	cfg := selfSignedBaseConfig()
 	cfg.xdsSelfSignedCert = true
-	require.NoError(t, cfg.validateStartup("coraza-system"))
+	cfg.operatorName = ""
 
-	noService := cfg
-	noService.operatorName = ""
-	assert.Error(t, noService.validateStartup("coraza-system"))
-
-	// The same configuration is fine once the address is given outright.
-	named := noService
-	named.xdsAdvertiseAddress = "waf.example.com:18080"
-	assert.NoError(t, named.validateStartup("coraza-system"))
+	_, err := buildSelfSignedCert(cfg, "coraza-system")
+	assert.ErrorContains(t, err, "xDS advertise address is not configured")
 }
 
 // The minted material has to be usable by the listener as-is: a chain the

@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "coraza-operator.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: {{ include "coraza-operator.replicas" . }}
   selector:
     matchLabels:
       {{- include "coraza-operator.selectorLabels" . | nindent 6 }}
