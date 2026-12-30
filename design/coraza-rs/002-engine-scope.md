@@ -142,7 +142,7 @@ CRS causes the third case if we only delete the parser, because rule 901340 forc
 - It reads fields, part headers, file names and file sizes, in memory. It stores no files.
 - It does not inspect the content of a file. The user page must say this.
 - **It refuses a fixed list of bodies that applications can read in different ways**, instead of guessing what each one does. The list is [below](#which-multipart-bodies-are-refused). This is part of the "broken requests" setting of 001, so it needs no rule. The cost is that a few unusual but valid clients get a 400.
-- A request with more than 100 files counts as a broken request. The number is fixed, not a setting. When "broken requests" are not refused, more files pass, and rules still see all their names and sizes.
+- A request with more than 100 files counts as a broken request. The number is fixed in this version, not a setting. It has its own fixed name, such as `TooManyFiles`, apart from bad multipart, so telemetry can count it. When "broken requests" are not refused, more files pass, and rules still see all their names and sizes.
 
 **File uploads in Envoy** stay refused by default, in both connectors. A setting of the `Engine` allows them, with the values `Refuse` (the default) and `Allow`. Then the fields, the file names and the sizes are still inspected, and the content of the files is not. Today, while the engine blocks, the only way to accept an upload is to turn off body inspection for that path, which also stops the inspection of the fields.
 
@@ -337,6 +337,7 @@ pub fn finish(&mut self) -> Option<AuditLog>
 - It returns the entry when the request must be logged, and nothing otherwise.
 - It works from any phase: a request blocked early, a client that went away, or a stop by the engine itself. It runs the logging phase first, so rules of phase 5 still count. The exception is a request that used up the memory for rule evaluation: no rule runs after that stop, and the entry has what was recorded before it.
 - It does not return an error, because no step in it does I/O.
+- The entry exists only in memory until the connector writes it. A crash of the connector or the proxy in the middle of a request loses it, as it loses the matching-rule lines.
 - A second call returns nothing.
 
 `audit_log()` stays. A connector can build an entry at any moment before `finish()`, even for a request that would not be logged.
@@ -350,6 +351,9 @@ These go away: `on_audit_log`, `finalization_error()`, `process_logging()`, `Waf
 - Call `finish()` once for every transaction, also when the client goes away or the connector itself fails the request.
 - Deliver the entry that it returns, and read the matched rules, before it drops the transaction.
 - Do this also when the stream or the request task is dropped. Today the dynamic module calls `finish()` in its `Drop` and throws the result away, and the callback delivers the entry. Without the callback that entry would be lost.
+- Keep the final decision and what made it, the rule or the engine stop, so that alerts work without an audit entry.
+
+The access log record of design 003 (`waf_event`, `rule_id`, `terminal_outcome` and the other fields) comes from the decision, not from the audit entry. `envoy-coraza` publishes it as the Envoy properties `io.coraza.waf.v1.*`. `ctl:auditEngine=Off`, `noauditlog` and the size limit of the entry do not change it.
 
 A transaction that is dropped without `finish()` loses its log entry. Today the callback still delivers it, so each connector needs a test that drops a real stream and counts the entries.
 
@@ -371,7 +375,18 @@ The audit log mode has three values: all requests, only the relevant ones (the d
 
 `ctl:auditEngine=Off` always wins. The request has no audit entry, even when it was blocked. CRS uses this for two localhost exceptions. Both Envoy connectors ignore it today (`audit_engine_locked`), and that lock goes away. A rule that uses it can hide a block from the audit log, but `matched_rules()` and `engine_events()` still report it.
 
-A request is relevant when a rule that has audit logging on matched, or when the engine stopped it. `log` and `auditlog` turn audit logging on, `nolog` and `noauditlog` turn it off, as today. The match of a rule that has it off never appears in the entry, even when another rule makes the request relevant. When such a rule blocks, the decision fields still give its ID, action, status and phase, but not its message or log data. CRS needs this: rule 901450 asks for a log line without an audit entry. There is no status pattern any more.
+- `ctl:auditEngine=Off` removes only the audit entry. It does not change the decision, the [matching-rule log](#matching-rule-log), or the access log record of design 003.
+- **No audit entry does not mean a clean request.** The request may have been excluded, or blocked by a rule with `noauditlog`.
+
+A request is relevant when a rule that has audit logging on matched, or when the engine stopped it. Whether a rule has audit logging on follows Go Coraza 3.9.0, and the order of the actions in a list does not matter:
+
+| Step | Rule |
+| :-- | :-- |
+| 1 | The rule's own actions decide. If they say nothing, `SecDefaultAction` decides. If that says nothing, audit logging is on |
+| 2 | In one list, `noauditlog` turns it off. Without it, `auditlog` turns it on. Without either, `nolog` turns it off |
+| 3 | `log` does not change audit logging. It only turns on the [matching-rule log](#matching-rule-log) line |
+
+For example, `auditlog,nolog` is in the audit log, and `log` under a `SecDefaultAction` with `noauditlog` is not. Today coraza-rs uses the last action written and `log` also turns audit logging on, so the engine must change. The match of a rule that has it off never appears in the entry, even when another rule makes the request relevant. When such a rule blocks, the decision fields still give its ID, action, status and phase, but not its message or log data. CRS needs this: rule 901450 asks for a log line without an audit entry. There is no status pattern any more.
 
 The pattern in 001 looked only at the response status. It logged a plain 403 or 500 from the upstream, and missed a rule that matched on a 200 response. The cost of this change is more entries for matches with a low score that do not block.
 
@@ -415,7 +430,9 @@ There is one record per match of a rule. Today there is one per matched value, s
 - Headers are off unless the connector asks for them.
 - Leaving headers out does not remove every secret. The URI can hold one in its query, and the message and the log data of a rule can hold the text that matched, from a header or from the body.
 
-How to mask is an [open question](#masking-headers-log-data-and-the-uri).
+- **No opt-out in this version.** The URI, `message` and `log_data` are always in the entry. A user cannot turn them off yet.
+- **Masking and opt-out belong to the connector, not to coraza-rs.** The engine returns the entry as data and never masks it. A connector can drop or mask a field before it writes the entry.
+- **In CKO this will be a new field of the `Engine` API**, defined in the settings design of PR 710. How it masks is an [open question](#masking-headers-log-data-and-the-uri).
 
 ### JSON format
 
@@ -451,11 +468,27 @@ Median time inside the engine for CRS in a native build. The body has 200 form f
 | Attack in the query with the body, early blocking | 4.5 ms, blocked after the body | 0.56 ms, blocked at the headers |
 
 - **Early blocking is off in CRS by default.** Then multiphase blocks nothing earlier and small requests cost a little more. The user page must explain the setting.
-- **CRS accepts multiphase, with known differences.** Of 5328 CRS tests, 16 fail in both ways, all known differences from Apache. Multiphase adds 8, the same 8 that Go Coraza ignores.
-- **Two of the differences must be fixed before the other way is removed.** In `950020-2` a rule that should match is skipped, because a `skipAfter` runs in an earlier phase. In `920540-5` a valid request matches, because a rule runs before the one that turns it off.
-- `950020-1` is the same `skipAfter` problem in another phase: response body rules run when they should be skipped. It is fixed with `950020-2`. The other 5 only report another variable name, such as `ARGS_GET` in place of `ARGS`.
-- **A rule on `ARGS` must also read `ARGS_PATH`.** Today multiphase leaves it out, so [`@restpath`](#why-restpath-stays) has no effect on CRS. This must be fixed before the other way is removed. CRS tests do not cover it.
-- **One more fix, not covered by CRS tests.** A rule with a target such as `REQUEST_URI|TX:flag` reads `TX` in two phases, so its `setvar` can count twice. Go 3.9.0 reads `TX` only in the phase of the rule. We do the same.
+- **CRS accepts multiphase, with known differences.** Of 5328 CRS tests, 16 fail in both ways, all known differences from Apache. At `83ed3d8`, multiphase added 8, the same 8 that Go Coraza ignores. Three of them are gates in the table below.
+- The other 5 differences only report another variable name, such as `ARGS_GET` in place of `ARGS`.
+
+**The other way is removed in one step, once every gate below is closed.** The project gives no compatibility promise yet, and both Envoy connectors already use multiphase. A deprecation period would mean keeping and testing both ways for longer.
+
+| Gate | State on 2026-12-30 |
+| :-- | :-- |
+| `950020-1` and `950020-2`: a `skipAfter` that ran in an earlier phase skipped rules that should run | Fixed, [coraza-rs#332](https://github.com/networking-incubator/coraza-rs/pull/332) |
+| `920540-5`: a rule ran before the rule that turns it off | Fixed, [coraza-rs#332](https://github.com/networking-incubator/coraza-rs/pull/332) |
+| A rule on `ARGS` also reads `ARGS_PATH`, so [`@restpath`](#why-restpath-stays) works with multiphase | Fixed, [coraza-rs#319](https://github.com/networking-incubator/coraza-rs/pull/319) and [coraza-rs#340](https://github.com/networking-incubator/coraza-rs/pull/340) |
+| A target such as `REQUEST_URI\|TX:flag` read `TX` in two phases, so its `setvar` ran twice. Go 3.9.0 reads `TX` only in the phase of the rule | Fixed, [coraza-rs#319](https://github.com/networking-incubator/coraza-rs/pull/319), and [coraza-rs#324](https://github.com/networking-incubator/coraza-rs/pull/324) for chains |
+| A rule of phase 3 or later that counts `&ARGS` adds to a score twice | Open, [waf-planning#110](https://github.com/networking-incubator/waf-planning/issues/110) |
+
+We ran `920540` and `950020` on `main` with multiphase on and off, and all their cases pass. The removal itself is [waf-planning#94](https://github.com/networking-incubator/waf-planning/issues/94).
+
+Order under multiphase follows these rules, from coraza-rs#328 and #332:
+
+- **A rule runs early only when that is safe.** It may only block, log or add to a score, and it may not depend on a rule written before it. Any other rule waits for its own phase. A score that an `allow` reads waits too.
+- **After its own phase, a rule can only block and log.** Its `setvar`, `allow`, `skip` and similar actions do nothing in a later run, so collections such as `TX` change only in the phase that the author chose.
+- **An exclusion is compared with the variable the rule was written with**, as without multiphase and as in Go Coraza 3.9.0. `!ARGS:x` does not exclude a target written as `ARGS_GET`.
+- A `ctl` about a body in a phase that comes too late does nothing, and the parser warns.
 
 ### Argument names ignore case
 
@@ -490,6 +523,8 @@ A lint rejects calls to files, network, processes and the environment in the eng
 - The difference ledger lists each removal as intentional.
 - Tests of removed features are deleted. Tests that use an audit callback to look at a result use `finish()`.
 - New tests cover an attack in the path with `@restpath` and multiphase, multipart bodies that applications read in different ways, a file part with two different names, a request with more than 100 files, uploads allowed and refused with each engine mode and "broken requests" value, an attack in a field next to an allowed upload, each variable that the engine starts to fill, each new load error in each place where a rule can name the feature, a rule that blocks with `nolog` or `noauditlog`, `outcome` after a mode change and after a `deny` in phase 5, data leak rules on a JSON response, a request with many matches at the size limit, `ctl:auditEngine=Off` on a blocked request, and `finish()` after each phase, after an early stop, and with a client that goes away.
+- Before the other way to run rules is removed: p99 latency in Envoy with the WASM filter, measured with multiphase and CRS. Today the design has native numbers only.
+- Before the other way to run rules is removed: a test of `finish()` in each connector, after each phase and after a dropped stream.
 - The FTW and e2e tests must pass, as design 004 requires.
 - The CRS tests run with multiphase. This needs a fix first: the runner refuses the CRS file `920539.yaml`, because all its tests are commented out.
 - `coraza/README.md`, `docs/ci.md`, `ftw-runner/README.md` and the CI jobs for the removed features are updated.
@@ -508,6 +543,8 @@ The page must not say "Yes" for something that Coraza accepts but does not do. F
 
 ## Changes to designs 004 and 001
 
+**Rollout order.** CKO publishes configurations for a driver with the new load errors of this document only after the coraza-rs check of design 005 is active. That check uses the same build profile as the driver, and the effective `Engine` settings. The new load errors are handed to design 005. This is tracked in [waf-planning#101](https://github.com/networking-incubator/waf-planning/issues/101).
+
 - 004, "Separate plan": the document is here, not in the coraza-rs repo.
 - 004, "User documentation": the page starts with the comparison table.
 - 001, "Settings in the library": the audit log default is "relevant requests only" as defined [above](#which-requests-are-logged), with no status pattern.
@@ -517,7 +554,8 @@ The page must not say "Yes" for something that Coraza accepts but does not do. F
 - 001, what becomes a load error: add `block` in a phase that has no `SecDefaultAction`.
 - 001, `WafConfig`: add the maximum size of the audit entry, which only the connector sets, and the setting for file uploads.
 - 004, settings: add an `Engine` field for file uploads, with the values `Refuse` (default) and `Allow`.
-- 001, "Broken requests": "bad multipart" is the [list above](#which-multipart-bodies-are-refused), and a body with more than 100 files. The refusal of an upload (413) comes before a broken request.
+- 004, settings: add an `Engine` field to leave out or mask values in the audit log. The connector applies it, not coraza-rs. Its shape follows the [masking question](#masking-headers-log-data-and-the-uri).
+- 001, "Broken requests": "bad multipart" is the [list above](#which-multipart-bodies-are-refused). A body with more than 100 files is a broken request with its own name. The refusal of an upload (413) comes before a broken request.
 
 ## Open questions
 
@@ -534,7 +572,8 @@ To decide:
 - Whether some names are always masked.
 - Whether the same setting covers the message and the log data of a rule, and the query of the URI. Masking only the header fields leaves the same value visible there.
 - Whether it also covers the matching-rule lines and the debug log. They can hold the same values.
-- Who sets it: the connector, or a field in the `Engine`.
+
+Decided: the connector masks, not coraza-rs, and CKO users set it with a new field of the `Engine` API.
 
 ### Body spilling
 
