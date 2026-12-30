@@ -152,10 +152,12 @@ references before an Engine accepts the configuration:
   Only `SecAuditLogType Serial` is supported; `Concurrent`, `Syslog`, and `Https`
   are rejected. `SecAuditLog` is rejected: this WASM build has no audit sink, and a
   policy that names one fails to configure while the Engine reports `Ready`.
-- Operators `envoy-coraza` is built without are rejected: `@inspectFile`, `@rbl`, and
-  `@validateSchema`, negated or not, in rule text or in an included RuleData file. The
-  RuleSet validation rejects them with `InvalidRuleSet`. A RuleSource that uses one
-  usually reports `InvalidRules` first, unless its per-source check stops earlier at a
+- Operators `envoy-coraza` is built without are rejected: `@inspectFile`, `@rbl`,
+  `@validateNid`, and `@validateSchema`, negated or not, in rule text or in an
+  included RuleData file. The RuleSet validation rejects them with
+  `InvalidRuleSet`. A RuleSource that uses one usually reports `InvalidRules`
+  first, and its RuleSet then reports `ReferencedRuleSourceInvalid` instead. The
+  RuleSet reports `InvalidRuleSet` when the per-source check stops earlier at a
   RuleData reference it cannot resolve on its own.
 - Rule text that Coraza, which validates it, and `envoy-coraza`, which runs it, would
   read differently is rejected, in rule text and in any RuleData file the rules

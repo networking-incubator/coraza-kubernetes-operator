@@ -32,9 +32,9 @@ const gatewayModuleCheckedAt = "37b18f18d2779d8ccd01848114b324498a88529c"
 
 // unsupportedOperators are operators Go Coraza registers but envoy-coraza is
 // built without: it uses the coraza crate's default features, which leave out
-// inspect-file, rbl and validate-schema, so a rule using one fails to load in
-// the gateway as an unknown operator.
-var unsupportedOperators = []string{"inspectFile", "rbl", "validateSchema"}
+// inspect-file, rbl and validate-schema, and coraza-rs removes validateNid, so
+// a rule using one fails to load in the gateway as an unknown operator.
+var unsupportedOperators = []string{"inspectFile", "rbl", "validateNid", "validateSchema"}
 
 // init replaces each unsupported operator with a factory that fails, so every
 // validation WAF rejects it wherever Coraza's parser resolves an operator:

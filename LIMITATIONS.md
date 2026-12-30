@@ -378,7 +378,8 @@ closed because `!@within` then matches every request.
 
 ## Unsupported operators
 
-`envoy-coraza` is built without `@inspectFile`, `@rbl`, and `@validateSchema`.
+`envoy-coraza` is built without `@inspectFile`, `@rbl`, `@validateNid`, and
+`@validateSchema`.
 The operator refuses rule text using those operators, including text in an
 included RuleData file. See the
 [ECDS plugin contract](docs/content/reference/ecds-plugin-contract.md#rule-text-references).

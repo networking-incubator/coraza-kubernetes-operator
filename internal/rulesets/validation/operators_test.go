@@ -67,6 +67,16 @@ func TestUnsupportedOperatorsAreRejected(t *testing.T) {
 			wantErr: "@inspectFile is not supported by the envoy-coraza plugin",
 		},
 		{
+			name:    "validateNid",
+			rules:   `SecRule ARGS "@validateNid us [0-9]{9}" "id:1,phase:2,deny"`,
+			wantErr: "@validateNid is not supported by the envoy-coraza plugin",
+		},
+		{
+			name:    "negated validateNid",
+			rules:   `SecRule ARGS "!@validateNid us [0-9]{9}" "id:1,phase:2,deny"`,
+			wantErr: "@validateNid is not supported by the envoy-coraza plugin",
+		},
+		{
 			name:    "validateSchema",
 			rules:   `SecRule REQUEST_BODY "@validateSchema schema.json" "id:1,phase:2,deny"`,
 			wantErr: "@validateSchema is not supported by the envoy-coraza plugin",
@@ -152,7 +162,6 @@ SecRule REMOTE_ADDR "@ipMatchFromDataset nets" "id:18,phase:1,pass"
 SecRule ARGS "@validateByteRange 32-126" "id:19,phase:2,pass"
 SecRule ARGS "@validateUrlEncoding" "id:20,phase:2,pass"
 SecRule ARGS "@validateUtf8Encoding" "id:21,phase:2,pass"
-SecRule ARGS "@validateNid us [0-9]{9}" "id:22,phase:2,pass"
 SecRule REMOTE_ADDR "@unconditionalMatch" "id:23,phase:1,pass"
 SecRule REMOTE_ADDR "@geoLookup" "id:24,phase:1,pass"
 SecRule REMOTE_ADDR "@noMatch" "id:25,phase:1,pass"
