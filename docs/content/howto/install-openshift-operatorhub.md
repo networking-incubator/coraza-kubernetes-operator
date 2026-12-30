@@ -37,16 +37,147 @@ OperatorHub is the preferred installation method on OpenShift.
 The Coraza Kubernetes Operator is not yet published to OperatorHub. Track progress in [issue #201](https://github.com/networking-incubator/coraza-kubernetes-operator/issues/201). In the meantime, use the [Helm installation method](#install-with-helm) below.
 {{% /alert %}}
 
+The operator ships a single `registry+v1` bundle that both generations of the
+Operator Lifecycle Manager can install. Use the
+[OLMv1 `ClusterExtension`](#cli-olmv1-clusterextension) path; the
+[OLMv0 `Subscription`](#cli-olmv0-subscription-deprecated) path is deprecated
+and kept only for clusters without OLMv1. See
+[OLM install paths]({{< relref "../explanation/olm-install-paths" >}}) for the
+reasoning.
+
 ### Web Console
 
 1. Log in to the OpenShift web console as a cluster administrator.
 2. Navigate to **Operators > OperatorHub**.
 3. Search for **Coraza Kubernetes Operator**.
 4. Select the operator tile and click **Install**.
-5. Choose the update channel, installation mode, and approval strategy.
-6. Click **Install** and wait for the operator to reach the **Succeeded** phase.
+5. Choose the update channel and, if the cluster offers them, the installation
+   mode and approval strategy. The operator supports AllNamespaces mode only.
+   On OLMv1 there is no installation mode or approval strategy to choose.
+6. Click **Install** and wait for the operator to report that it is installed.
 
-### CLI
+### CLI (OLMv1 `ClusterExtension`)
+
+This is the recommended CLI install path. It requires OLMv1, which is the
+Operator Lifecycle Manager shipped from OpenShift Container Platform 5.2
+onwards. See [OLM install paths]({{< relref "../explanation/olm-install-paths" >}})
+for why this path is preferred over a `Subscription`.
+
+Check that OLMv1 is available on the cluster:
+
+```bash
+oc get crd clusterextensions.olm.operatorframework.io
+```
+
+If the CRD is absent, OLMv1 is not enabled; use the
+[deprecated OLMv0 path](#cli-olmv0-subscription-deprecated) instead.
+
+OLMv1 does not create the install namespace, so create it first:
+
+```bash
+oc create namespace coraza-system
+```
+
+Then create the `ClusterExtension`:
+
+```yaml
+apiVersion: olm.operatorframework.io/v1
+kind: ClusterExtension
+metadata:
+  name: coraza-kubernetes-operator
+spec:
+  namespace: coraza-system
+  source:
+    sourceType: Catalog
+    catalog:
+      packageName: coraza-kubernetes-operator
+      channels:
+        - alpha
+```
+
+```bash
+oc apply -f clusterextension.yaml
+```
+
+Wait for it to install:
+
+```bash
+oc wait --for=condition=Installed clusterextension/coraza-kubernetes-operator --timeout=300s
+```
+
+{{% alert title="spec.serviceAccount on older OLMv1 versions" color="info" %}}
+On operator-controller v1.12.0 and later, `spec.serviceAccount` is deprecated
+and ignored: the controller installs the bundle using its own service account.
+Earlier versions require the field, and reject a `ClusterExtension` without it.
+If `oc apply` fails validation on `spec.serviceAccount`, create a service
+account with permission to apply the bundle's contents and add:
+
+```yaml
+spec:
+  serviceAccount:
+    name: coraza-kubernetes-operator-installer
+```
+{{% /alert %}}
+
+#### Custom or development catalogs
+
+The `ClusterExtension` above resolves `packageName` against every
+`ClusterCatalog` on the cluster. To install from a catalog image you publish
+yourself, create a `ClusterCatalog` — the OLMv1 equivalent of a
+`CatalogSource`:
+
+```yaml
+apiVersion: olm.operatorframework.io/v1
+kind: ClusterCatalog
+metadata:
+  name: coraza-operator-catalog
+spec:
+  priority: 100
+  source:
+    type: Image
+    image:
+      ref: ghcr.io/networking-incubator/coraza-kubernetes-operator-catalog:v0.5.0
+      pollIntervalMinutes: 10
+```
+
+```bash
+oc apply -f clustercatalog.yaml
+oc wait --for=condition=Serving clustercatalog/coraza-operator-catalog --timeout=300s
+```
+
+To pin resolution to that catalog rather than any other that carries the same
+package, add a selector to the `ClusterExtension`:
+
+```yaml
+spec:
+  source:
+    sourceType: Catalog
+    catalog:
+      packageName: coraza-kubernetes-operator
+      selector:
+        matchLabels:
+          olm.operatorframework.io/metadata.name: coraza-operator-catalog
+```
+
+Replace the image reference with your own catalog image. `make catalog.publish`
+builds and pushes it; see
+[Testing and releasing an OLM bundle](https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/docs/olm-bundle-testing.md).
+
+### CLI (OLMv0 `Subscription`, deprecated)
+
+{{% alert title="Deprecated install path" color="warning" %}}
+OLMv0 is planned for deprecation in OCP 5.2 and removal in OCP 6.0, and on OCP
+5.0 this path carries a privilege escalation that the OLMv1 path does not:
+OLMv0 folds write permissions for the WAF CRDs into the built-in `admin` and
+`edit` cluster roles, so any subject holding `edit` in a namespace can modify
+`Engine` and `RuleSet` objects and weaken the firewall
+([GHSA-vxwj-92r2-mjgg](https://github.com/advisories/GHSA-vxwj-92r2-mjgg)).
+
+Use this path only on OCP 5.0 and 5.1 clusters where OLMv1 is unavailable, and
+treat [Grant users access to WAF resources](#grant-users-access-to-waf-resources)
+as mandatory when you do. New installs should use the
+[OLMv1 path](#cli-olmv1-clusterextension).
+{{% /alert %}}
 
 Create a Subscription resource:
 
@@ -149,10 +280,21 @@ observability:
 
 ## Grant Users Access to WAF Resources
 
-On OpenShift Container Platform 5.1 and later, OLM no longer aggregates
-CRD permissions into cluster roles automatically. Cluster administrators
-must explicitly grant users or groups permission to create and manage
-Coraza WAF resources (Engine, RuleSet, RuleSource, RuleData).
+Installing the operator does not by itself give anyone permission to use it.
+Cluster administrators must explicitly grant users or groups permission to
+create and manage Coraza WAF resources (Engine, RuleSet, RuleSource, RuleData).
+
+This applies to every install path, but for different reasons:
+
+- **OLMv1 and Helm** never aggregate CRD permissions into the built-in cluster
+  roles, so explicit grants are the only way to hand out access.
+- **OLMv0** on OpenShift Container Platform 5.0 does aggregate them, folding
+  write access to the WAF CRDs into the built-in `admin` and `edit` roles. That
+  is the privilege escalation described in
+  [GHSA-vxwj-92r2-mjgg](https://github.com/advisories/GHSA-vxwj-92r2-mjgg): on
+  such a cluster, grant access explicitly *and* audit who already holds `admin`
+  or `edit` in namespaces where Gateways run. OCP 5.1 and later stopped
+  aggregating.
 
 Create a `ClusterRole` with the required permissions:
 
@@ -202,7 +344,21 @@ and adjust the `subjects` to match the users or groups that need access.
 
 ## Verify the Installation
 
-Check that the operator pod is running:
+On an OLMv1 install, check that the extension reconciled and see which bundle
+it resolved to:
+
+```bash
+oc get clusterextension coraza-kubernetes-operator \
+  -o jsonpath='{.status.install.bundle.version}{"\n"}'
+oc get clusterextension coraza-kubernetes-operator \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+```
+
+`Installed` should be `True`. A `Progressing` condition that stays `True` with
+a retrying reason usually means the catalog image could not be pulled or the
+resolved bundle failed to apply.
+
+Then, for any install path, check that the operator pod is running:
 
 ```bash
 oc get pods -n coraza-system
@@ -218,11 +374,33 @@ oc logs -n coraza-system deploy/coraza-kubernetes-operator
 
 ## Uninstall
 
-### OperatorHub
+### Web Console
 
 1. Navigate to **Operators > Installed Operators**.
 2. Select the Coraza Kubernetes Operator.
 3. Click **Uninstall Operator**.
+
+### OLMv1
+
+Deleting the `ClusterExtension` removes everything the bundle installed,
+including the operator Deployment and its RBAC:
+
+```bash
+oc delete clusterextension coraza-kubernetes-operator
+```
+
+If you created a `ClusterCatalog` for a custom catalog image, remove it too:
+
+```bash
+oc delete clustercatalog coraza-operator-catalog
+```
+
+### OLMv0
+
+```bash
+oc delete subscription coraza-kubernetes-operator -n openshift-operators
+oc delete csv -n openshift-operators -l operators.coreos.com/coraza-kubernetes-operator.openshift-operators
+```
 
 ### Helm
 

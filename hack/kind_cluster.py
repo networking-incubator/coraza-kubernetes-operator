@@ -306,7 +306,11 @@ def deploy_istio_sail(context: str) -> None:
 
     print("Deploying Istio Sail Operator")
     run(f"helm repo add sail-operator {SAIL_REPO}")
-    run("helm repo update")
+    # Named, not a bare `helm repo update`: that updates every repo in the
+    # caller's helm config and fails the whole command if any one of them is
+    # unreachable, so an unrelated stale repo on a developer's machine would
+    # break cluster setup.
+    run("helm repo update sail-operator")
 
     sail_version = resolve_sail_version(istio_version)
     print(f"Using Sail operator {sail_version} for Istio {istio_version}")
@@ -421,7 +425,8 @@ def deploy_opentelemetry_operator(context: str) -> None:
     otel_operator_version = require_env("OTEL_OPERATOR_VERSION")
     print("Deploying OpenTelemetry Operator")
     run(f"helm repo add open-telemetry {OTEL_OPERATOR_REPO}")
-    run("helm repo update")
+    # Named for the same reason as in deploy_istio_sail.
+    run("helm repo update open-telemetry")
 
     ns = "opentelemetry-operator-system"
     run(
@@ -520,7 +525,15 @@ def setup_cluster(name: str) -> None:
     else:
         print("Skipping OpenTelemetry Operator (set INSTALL_OTEL_OPERATOR=true to enable)")
     create_gateway(context, metallb_enabled)
-    deploy_coraza_operator(context)
+
+    # The OLMv1 e2e installs the operator from a ClusterExtension instead, and
+    # two operators reconciling the same CRDs would fight. Skipping the Helm
+    # release leaves everything else (Gateway API and Istio CRDs, which the
+    # manager's watches need at startup) in place.
+    if os.environ.get("SKIP_OPERATOR_INSTALL", "").lower() == "true":
+        print("Skipping Helm operator install (SKIP_OPERATOR_INSTALL=true)")
+    else:
+        deploy_coraza_operator(context)
 
     print("Cluster setup complete")
 

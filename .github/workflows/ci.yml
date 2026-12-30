@@ -232,6 +232,8 @@ jobs:
           make bundle.from-committed
           make operator-sdk
           ./bin/operator-sdk bundle validate ./bundle
+      - name: validate bundle against OLMv1 constraints
+        run: make bundle.validate.olmv1
 
   chart-lint:
     name: chart-lint
@@ -498,6 +500,78 @@ jobs:
         if: always()
         run: kind delete cluster --name coraza-kubernetes-operator-integration || true
 
+  olmv1-e2e:
+    name: OLMv1 install e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [changes, build-image]
+    if: needs.changes.outputs.docs_only != 'true'
+    steps:
+      - name: checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: set up go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+          cache-dependency-path: |
+            .github/cache/go-olmv1-v1
+            go.sum
+
+      - name: set up python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: install python dependencies
+        run: pip install -r hack/requirements.txt
+
+      - name: download container image artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: controller-image
+          path: /tmp
+
+      - name: load container image
+        run: docker load -i /tmp/controller-image.tar
+
+      - name: install kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+        with:
+          version: "v1.35.3"
+
+      - name: install helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: "v4.2.0"
+
+      - name: install pinned kind binary
+        env:
+          KIND_VERSION: v0.31.0
+          KIND_SHA256: eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa
+        run: |
+          install_dir="${RUNNER_TEMP}/kind-bin"
+          mkdir -p "${install_dir}"
+          curl -fsSL --retry 3 -o "${install_dir}/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  ${install_dir}/kind" | sha256sum -c -
+          chmod 0755 "${install_dir}/kind"
+          echo "${install_dir}" >> "${GITHUB_PATH}"
+
+      - name: set up kind cluster with OLMv1
+        run: make cluster.kind.olmv1
+        env:
+          SKIP_IMAGE_BUILD: "true"
+
+      - name: run OLMv1 install e2e
+        run: make test.e2e.olmv1
+
+      - name: clean up kind cluster
+        if: always()
+        run: kind delete cluster --name coraza-olmv1 || true
+
   ci-success:
     name: CI success
     runs-on: ubuntu-latest
@@ -516,6 +590,7 @@ jobs:
       - tools-tests
       - conformance-tests
       - integration-tests
+      - olmv1-e2e
     steps:
       - name: require every CI job to succeed or be intentionally skipped
         env:
@@ -540,7 +615,8 @@ jobs:
                   "unit-tests",
                   "tools-tests",
                   "conformance-tests",
-                  "integration-tests"
+                  "integration-tests",
+                  "olmv1-e2e"
                 ] | index($job.key) != null)
               )
             )
