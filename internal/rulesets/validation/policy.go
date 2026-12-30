@@ -56,7 +56,7 @@ var supportedOperators = []string{
 	"geoLookup", "gt", "ipMatch", "ipMatchF", "ipMatchFromDataset",
 	"ipMatchFromFile", "le", "lt", "noMatch", "pm", "pmf", "pmFromDataset",
 	"pmFromFile", "restpath", "rx", "streq", "strmatch", "unconditionalMatch",
-	"validateByteRange", "validateNid", "validateUrlEncoding",
+	"validateByteRange", "validateUrlEncoding",
 	"validateUtf8Encoding", "within",
 }
 
