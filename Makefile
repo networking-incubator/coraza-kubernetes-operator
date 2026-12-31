@@ -518,7 +518,9 @@ test.e2e.olmv1: container-engine-detect crane bundle ## Run the OLMv1 ClusterExt
 	go clean -testcache
 	@ref=$$(mktemp) && \
 		python3 hack/olmv1_cluster.py publish \
-			--context $(OLMV1_KIND_CONTEXT) --version $(VERSION) --output-ref-file "$$ref" && \
+			--context $(OLMV1_KIND_CONTEXT) --version $(VERSION) \
+			--container-tool $(CONTAINER_TOOL) --crane $(CRANE) --bundle-dir $(BUNDLE_DIR) \
+			--output-ref-file "$$ref" && \
 		$(KIND_ENV) KIND_CLUSTER_NAME=$(OLMV1_KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
 			ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) \
 			ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) GATEWAY_CLASS=$(GATEWAY_CLASS) \
@@ -752,6 +754,12 @@ catalog.undeploy: ## Remove the CatalogSource CR from the cluster
 # namespace the operator installs into is OLMV1_INSTALL_NAMESPACE, and OLMv1
 # does not create it.
 OLMV1_INSTALL_NAMESPACE ?= coraza-system
+# OLMv1 before operator-controller v1.12.0 (as on OpenShift 4.18) requires
+# spec.serviceAccount and rejects a ClusterExtension without it; newer versions
+# deprecate and ignore it. Set this to the name of a ServiceAccount in
+# OLMV1_INSTALL_NAMESPACE with permission to apply the bundle's contents when
+# targeting such a cluster. Empty omits the field.
+OLMV1_INSTALL_SERVICE_ACCOUNT ?=
 
 .PHONY: catalog.deploy.olmv1
 catalog.deploy.olmv1: ## Deploy the ClusterCatalog CR to the cluster (OLMv1)
@@ -791,6 +799,7 @@ olmv1.install: ## Install the operator from the ClusterCatalog via a ClusterExte
 	  '      selector:' \
 	  '        matchLabels:' \
 	  '          olm.operatorframework.io/metadata.name: coraza-kubernetes-operator' \
+	  $(if $(OLMV1_INSTALL_SERVICE_ACCOUNT),"  serviceAccount:" "    name: $(OLMV1_INSTALL_SERVICE_ACCOUNT)") \
 	  | kubectl apply -f -
 	kubectl wait --for=condition=Installed clusterextension/coraza-kubernetes-operator --timeout=300s
 

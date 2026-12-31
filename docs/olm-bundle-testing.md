@@ -129,14 +129,31 @@ path your change touches; test both before a release.
 
 ### 3a. OLMv1 (ClusterExtension)
 
-OLMv1 installs from a catalog, not from a bundle image directly, so build and
-push a catalog that references the bundle first (section 2 covers the bundle;
-`make catalog.publish` builds the catalog).
+> **Use a disposable cluster.** These targets create, and the cleanup in
+> section 5 deletes, cluster-scoped objects under fixed names
+> (`clustercatalog/coraza-kubernetes-operator`,
+> `clusterextension/coraza-kubernetes-operator`). Run against a cluster with a
+> real Coraza installation and you will retarget and then delete it, taking
+> the WAF CRDs and every Engine and RuleSet with them. The release smoke test
+> in the last section carries the same risk.
+
+OLMv1 installs from a catalog, not from a bundle image directly, so the bundle
+image from section 2 has to be in the catalog's channel before the catalog is
+built. `make catalog.update` adds the current `VERSION` to the `alpha` channel
+in `catalog/coraza-kubernetes-operator/catalog.yaml`, which is a tracked file —
+restore it afterwards unless you meant to commit the entry.
 
 ```bash
 export KUBECONFIG=/path/to/your/kubeconfig
+export VERSION=vX.Y.Z
+export CATALOG_IMG=docker.io/<your-registry-user>/coraza-kubernetes-operator-catalog:$VERSION
 
-make catalog.deploy.olmv1 CATALOG_IMG=docker.io/<your-registry-user>/coraza-kubernetes-operator-catalog:vX.Y.Z
+make catalog.update VERSION=$VERSION                  # add the version to the channel
+make catalog.publish VERSION=$VERSION \
+  BUNDLE_IMG_BASE=docker.io/<your-registry-user>/coraza-kubernetes-operator-bundle
+git restore catalog/coraza-kubernetes-operator/catalog.yaml   # unless committing it
+
+make catalog.deploy.olmv1 CATALOG_IMG=$CATALOG_IMG
 make olmv1.install OLMV1_INSTALL_NAMESPACE=coraza-olm-test
 ```
 
@@ -144,6 +161,11 @@ make olmv1.install OLMV1_INSTALL_NAMESPACE=coraza-olm-test
 `olmv1.install` creates the install namespace (OLMv1 does not create it),
 creates a `ClusterExtension` pinned to that catalog by label selector, and
 waits for `Installed`.
+
+On an OLMv1 older than operator-controller v1.12.0, `spec.serviceAccount` is
+required rather than ignored. Pass
+`OLMV1_INSTALL_SERVICE_ACCOUNT=<name>` to render it, naming a ServiceAccount in
+the install namespace with permission to apply the bundle's contents.
 
 There is no `OperatorGroup`, `Subscription`, `InstallPlan` or CSV on this path,
 so when it stalls, the `ClusterExtension` conditions are the only place to
@@ -173,6 +195,25 @@ supported.
 ## 4. Verify
 
 ### 4a. OLM accepted the bundle
+
+**After an OLMv1 install (3a).** There is no CSV, Subscription, InstallPlan or
+CatalogSource on this path — every one of those queries returns nothing — so
+check the `ClusterExtension` instead:
+
+```bash
+kubectl get clusterextension coraza-kubernetes-operator \
+  -o jsonpath='{.status.install.bundle.version}{"\n"}'
+kubectl get clusterextension coraza-kubernetes-operator \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+kubectl get clustercatalog coraza-kubernetes-operator \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+```
+
+Expect `Installed=True`. A `Progressing=True` that persists with a retrying
+reason means resolution found no matching bundle, or the bundle failed to
+apply.
+
+**After an OLMv0 install (3b).**
 
 ```bash
 NS=coraza-olm-test
@@ -406,7 +447,7 @@ OLMv1, on a cluster with operator-controller:
 
 ```bash
 make catalog.deploy.olmv1 VERSION=vX.Y.Z   # ClusterCatalog (cluster-scoped)
-make olmv1.install                         # ClusterExtension, then verify as in section 4
+make olmv1.install OLMV1_INSTALL_NAMESPACE=coraza-olm-test   # then verify as in section 4
 make olmv1.uninstall catalog.undeploy.olmv1
 ```
 

@@ -317,7 +317,7 @@ def port_forward(context: str, local_port: int):
             proc.kill()
 
 
-def render_catalog(bundle_dir: Path, bundle_ref: str, out_dir: Path) -> None:
+def render_catalog(container_tool: str, bundle_dir: Path, bundle_ref: str, out_dir: Path) -> None:
     """Render an FBC from the local bundle directory, pointed at bundle_ref.
 
     `opm render <directory>` emits a complete olm.bundle document but leaves
@@ -326,9 +326,12 @@ def render_catalog(bundle_dir: Path, bundle_ref: str, out_dir: Path) -> None:
     that one field in is sound and avoids needing the host to pull from the
     in-cluster registry just to read metadata.
     """
+    if not bundle_dir.is_absolute():
+        raise SystemExit(f"bundle_dir must be absolute to bind-mount it, got {bundle_dir}")
+
     result = subprocess.run(
         [
-            "docker", "run", "--rm",
+            container_tool, "run", "--rm",
             "-v", f"{bundle_dir}:/tmp/bundle:ro",
             "--entrypoint", "/bin/opm",
             f"quay.io/operator-framework/opm:{OPM_VERSION}",
@@ -341,7 +344,10 @@ def render_catalog(bundle_dir: Path, bundle_ref: str, out_dir: Path) -> None:
     docs = [d for d in yaml.safe_load_all(result.stdout.decode()) if d]
     bundles = [d for d in docs if d.get("schema") == "olm.bundle"]
     if len(bundles) != 1:
-        raise SystemExit(f"expected exactly one olm.bundle from opm render, got {len(bundles)}")
+        raise SystemExit(
+            f"expected exactly one olm.bundle from `opm render {bundle_dir}`, got {len(bundles)}.\n"
+            f"opm stderr:\n{result.stderr.decode().strip()}"
+        )
 
     bundle = bundles[0]
     bundle["image"] = bundle_ref
@@ -368,7 +374,7 @@ def render_catalog(bundle_dir: Path, bundle_ref: str, out_dir: Path) -> None:
     print(f"rendered FBC for {csv_name} -> {catalog_path} (bundle image {bundle_ref})")
 
 
-def crane_push(local_tag: str, remote_ref: str) -> None:
+def crane_push(container_tool: str, crane: Path, local_tag: str, remote_ref: str) -> None:
     """Push a locally built image into the port-forwarded registry.
 
     `docker push` is unusable here. On Docker Desktop the daemon runs inside a
@@ -379,31 +385,34 @@ def crane_push(local_tag: str, remote_ref: str) -> None:
     that catalogd and operator-controller perform in-cluster still goes over
     verified TLS against the Service DNS name.
     """
-    crane = REPO_ROOT / "bin" / "crane"
     if not crane.is_file():
-        raise SystemExit("bin/crane is missing; run `make crane`")
+        raise SystemExit(f"{crane} is missing; run `make crane`")
 
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / "image.tar"
-        run(["docker", "save", local_tag, "-o", str(archive)])
+        run([container_tool, "save", local_tag, "-o", str(archive)])
         run([str(crane), "push", str(archive), remote_ref, "--insecure"])
 
 
-def build_and_push(local_tag: str, remote_ref: str, dockerfile: Path, build_context: Path,
+def build_and_push(container_tool: str, crane: Path, local_tag: str, remote_ref: str,
+                   dockerfile: Path, build_context: Path,
                    build_args: list[str] | None = None) -> None:
     run([
-        "docker", "build", "-t", local_tag,
+        container_tool, "build", "-t", local_tag,
         *(build_args or []),
         "-f", str(dockerfile), str(build_context),
     ])
-    crane_push(local_tag, remote_ref)
+    crane_push(container_tool, crane, local_tag, remote_ref)
 
 
-def publish(context: str, version: str) -> str:
-    """Build and push bundle and catalog images; return the in-cluster catalog ref."""
-    bundle_dir = REPO_ROOT / "bundle"
+def publish(context: str, version: str, container_tool: str, crane: Path, bundle_dir: Path) -> str:
+    """Build and push bundle and catalog images; return the in-cluster catalog ref.
+
+    bundle_dir comes from the Makefile's BUNDLE_DIR rather than being assumed,
+    so this publishes the tree `make bundle` actually generated.
+    """
     if not (bundle_dir / "manifests").is_dir():
-        raise SystemExit("bundle/manifests is missing; run `make bundle` first")
+        raise SystemExit(f"{bundle_dir}/manifests is missing; run `make bundle` first")
 
     local_port = _free_local_port()
     host = f"localhost:{local_port}"
@@ -415,19 +424,21 @@ def publish(context: str, version: str) -> str:
 
     with port_forward(context, local_port):
         build_and_push(
+            container_tool, crane,
             f"{bundle_repo}:{version}", f"{host}/{bundle_repo}:{version}",
             bundle_dir / "bundle.Dockerfile", bundle_dir,
         )
 
         with tempfile.TemporaryDirectory() as tmp:
             staging = Path(tmp) / "catalog"
-            render_catalog(bundle_dir, bundle_in_cluster, staging / PACKAGE_NAME)
+            render_catalog(container_tool, bundle_dir, bundle_in_cluster, staging / PACKAGE_NAME)
             # BUNDLE_IMGS is empty: the FBC is already rendered, so the catalog
             # Dockerfile only has to copy and validate it. That keeps the build
             # offline, which matters because the bundle image it references
             # lives at an address only the cluster can resolve.
             (staging / "bundles").mkdir(parents=True, exist_ok=True)
             build_and_push(
+                container_tool, crane,
                 f"{catalog_repo}:{version}", f"{host}/{catalog_repo}:{version}",
                 REPO_ROOT / "catalog" / "Dockerfile", staging,
                 build_args=[
@@ -451,6 +462,21 @@ def main() -> None:
     parser.add_argument("--context", default="kind-coraza-olmv1")
     parser.add_argument("--version", default="v0.0.0-dev")
     parser.add_argument(
+        "--container-tool",
+        default=os.environ.get("CONTAINER_TOOL", "docker"),
+        help="container runtime for build/save/run; the Makefile passes CONTAINER_TOOL",
+    )
+    parser.add_argument(
+        "--crane",
+        default=str(REPO_ROOT / "bin" / "crane"),
+        help="path to crane; the Makefile passes $(CRANE), which honours LOCALBIN",
+    )
+    parser.add_argument(
+        "--bundle-dir",
+        default=str(REPO_ROOT / "bundle"),
+        help="bundle tree to publish; the Makefile passes $(BUNDLE_DIR)",
+    )
+    parser.add_argument(
         "--output-ref-file",
         help="write the in-cluster catalog image ref here (publish only)",
     )
@@ -459,7 +485,13 @@ def main() -> None:
     if args.action == "install":
         install(args.context)
     else:
-        ref = publish(args.context, args.version)
+        ref = publish(
+            args.context, args.version,
+            args.container_tool, Path(args.crane).resolve(),
+            # Absolute: BUNDLE_DIR is relative in the Makefile, and a relative
+            # path silently bind-mounts the wrong thing into the opm container.
+            Path(args.bundle_dir).resolve(),
+        )
         if args.output_ref_file:
             Path(args.output_ref_file).write_text(ref + "\n", encoding="utf-8")
 

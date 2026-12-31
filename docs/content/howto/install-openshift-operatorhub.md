@@ -58,9 +58,10 @@ reasoning.
 
 ### CLI (OLMv1 `ClusterExtension`)
 
-This is the recommended CLI install path. It requires OLMv1, which is the
-Operator Lifecycle Manager shipped from OpenShift Container Platform 5.2
-onwards. See [OLM install paths]({{< relref "../explanation/olm-install-paths" >}})
+This is the recommended CLI install path. It requires OLMv1, generally
+available since OpenShift Container Platform 4.18 and enabled by default,
+though it can be turned off as a cluster capability. See
+[OLM install paths]({{< relref "../explanation/olm-install-paths" >}})
 for why this path is preferred over a `Subscription`.
 
 Check that OLMv1 is available on the cluster:
@@ -166,15 +167,17 @@ builds and pushes it; see
 ### CLI (OLMv0 `Subscription`, deprecated)
 
 {{% alert title="Deprecated install path" color="warning" %}}
-OLMv0 is planned for deprecation in OCP 5.2 and removal in OCP 6.0, and on OCP
-5.0 this path carries a privilege escalation that the OLMv1 path does not:
+OLMv0 is planned for deprecation in OCP 5.2 and removal in OCP 6.0, and on
+both OCP 4 and OCP 5 this path carries a privilege escalation that the OLMv1
+path does not:
 OLMv0 folds write permissions for the WAF CRDs into the built-in `admin` and
 `edit` cluster roles, so any subject holding `edit` in a namespace can modify
 `Engine` and `RuleSet` objects and weaken the firewall
 ([GHSA-vxwj-92r2-mjgg](https://github.com/advisories/GHSA-vxwj-92r2-mjgg)).
 
-Use this path only on OCP 5.0 and 5.1 clusters where OLMv1 is unavailable, and
-treat [Grant users access to WAF resources](#grant-users-access-to-waf-resources)
+Use this path only when OLMv1 is unavailable — that is, when the CRD check
+above fails — and treat
+[Grant users access to WAF resources](#grant-users-access-to-waf-resources)
 as mandatory when you do. New installs should use the
 [OLMv1 path](#cli-olmv1-clusterextension).
 {{% /alert %}}
@@ -288,13 +291,31 @@ This applies to every install path, but for different reasons:
 
 - **OLMv1 and Helm** never aggregate CRD permissions into the built-in cluster
   roles, so explicit grants are the only way to hand out access.
-- **OLMv0** on OpenShift Container Platform 5.0 does aggregate them, folding
-  write access to the WAF CRDs into the built-in `admin` and `edit` roles. That
-  is the privilege escalation described in
-  [GHSA-vxwj-92r2-mjgg](https://github.com/advisories/GHSA-vxwj-92r2-mjgg): on
-  such a cluster, grant access explicitly *and* audit who already holds `admin`
-  or `edit` in namespaces where Gateways run. OCP 5.1 and later stopped
-  aggregating.
+- **OLMv0** aggregates them, folding write access to the WAF CRDs into the
+  built-in `admin` and `edit` roles. That is the privilege escalation described
+  in [GHSA-vxwj-92r2-mjgg](https://github.com/advisories/GHSA-vxwj-92r2-mjgg),
+  and [RHSB-2026-022](https://access.redhat.com/security/vulnerabilities/RHSB-2026-022)
+  lists both OCP 4 and OCP 5 as affected. Only clusters *newly provisioned* on
+  OCP 5.1 or later ship with aggregation disabled; a cluster **upgraded** to a
+  fixed release keeps it on until an administrator disables it explicitly.
+
+  On such a cluster, update to a fixed release and then apply:
+
+  ```yaml
+  apiVersion: operators.coreos.com/v1
+  kind: OLMConfig
+  metadata:
+    name: cluster
+  spec:
+    features:
+      roleAggregation:
+        disable: true
+  ```
+
+  Grant the access below explicitly *before* applying it, because OLM strips
+  the aggregated permissions on its next reconciliation. Disabling aggregation
+  revokes neither separately granted access nor prior exploitation, so also
+  audit who already holds `admin` or `edit` in namespaces where Gateways run.
 
 Create a `ClusterRole` with the required permissions:
 
@@ -382,8 +403,11 @@ oc logs -n coraza-system deploy/coraza-kubernetes-operator
 
 ### OLMv1
 
-Deleting the `ClusterExtension` removes everything the bundle installed,
-including the operator Deployment and its RBAC:
+Deleting the `ClusterExtension` removes everything the bundle installed:
+the operator Deployment, its RBAC, **and the WAF CRDs**. Deleting a CRD
+deletes every custom resource of that type, so this destroys every `Engine`,
+`RuleSet`, `RuleSource` and `RuleData` in the cluster, in all namespaces.
+Back up anything you need first:
 
 ```bash
 oc delete clusterextension coraza-kubernetes-operator

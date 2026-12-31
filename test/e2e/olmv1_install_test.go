@@ -174,14 +174,22 @@ func TestE2E_OLMv1Install(t *testing.T) {
 // Helpers
 // -----------------------------------------------------------------------------
 
-// requireOLMv1 skips the test when the cluster has no OLMv1 control plane.
+// requireOLMv1 fails when the cluster has no OLMv1 control plane.
+//
+// It fails rather than skips because the only caller has already established
+// that OLMv1 was asked for: OLMV1_CATALOG_IMAGE is set, which make
+// test.e2e.olmv1 does only after publishing a catalog. Skipping here would let
+// that target report success on a cluster where the install path was never
+// exercised. Ordinary `make test.e2e` runs never reach this point, because the
+// missing-image check skips the test first.
 func requireOLMv1(t *testing.T, s *framework.Scenario) {
 	t.Helper()
 	_, err := s.F.DynamicClient.Resource(crdGVR).Get(
 		t.Context(), "clusterextensions.olm.operatorframework.io", metav1.GetOptions{},
 	)
 	if apierrors.IsNotFound(err) {
-		t.Skip("cluster has no OLMv1 (ClusterExtension CRD absent); run `make cluster.kind.olmv1`")
+		t.Fatal("OLMV1_CATALOG_IMAGE is set but the cluster has no OLMv1: " +
+			"the ClusterExtension CRD is absent. Create the cluster with `make cluster.kind.olmv1`.")
 	}
 	require.NoError(t, err, "checking for the ClusterExtension CRD")
 }

@@ -72,33 +72,57 @@ OLMv1 performs no such aggregation. Permissions over the WAF CRDs must be
 granted explicitly, so on the OLMv1 path there is no mechanism to exploit — the
 flaw is absent rather than mitigated.
 
-OpenShift Container Platform 5.1 stopped performing the aggregation on the
-OLMv0 path as well, so the exposure above is specific to OCP 5.0. That narrows
-the window but does not change the recommendation: on OLMv1 the behaviour is a
-property of the architecture rather than of the platform version you happen to
-be running.
-
 {{% alert title="This protection does not extend to OLMv0 installs" color="warning" %}}
-Supporting both paths means the exposure above remains reachable by anyone who
-installs through a `Subscription` on a cluster whose OLM still aggregates. If
-you install via OLMv0, treat the explicit RBAC in
-[Grant users access to WAF resources]({{< relref "../howto/install-openshift-operatorhub#grant-users-access-to-waf-resources" >}})
-as mandatory, and audit who already holds `admin` or `edit` in namespaces where
-Gateways run.
+[RHSB-2026-022](https://access.redhat.com/security/vulnerabilities/RHSB-2026-022)
+lists **both OpenShift Container Platform 4 and 5** as affected, so do not read
+this as a problem of one release.
+
+Clusters *newly provisioned* on OCP 5.1 or later ship with OLMv0 role
+aggregation disabled. Clusters **upgraded** to a fixed release keep it enabled
+until an administrator turns it off explicitly — updating alone does not close
+the exposure.
+
+If you install through a `Subscription`, update to a fixed release and then
+disable aggregation cluster-wide:
+
+```yaml
+apiVersion: operators.coreos.com/v1
+kind: OLMConfig
+metadata:
+  name: cluster
+spec:
+  features:
+    roleAggregation:
+      disable: true
+```
+
+OLM strips the aggregated permissions on its next reconciliation, so first
+review any bindings that rely on the built-in `admin`, `edit` and `view` roles
+and grant the access they need directly — see
+[Grant users access to WAF resources]({{< relref "../howto/install-openshift-operatorhub#grant-users-access-to-waf-resources" >}}).
+Disabling aggregation does not revoke separately granted access or undo prior
+exploitation, so also audit who already holds `admin` or `edit` in namespaces
+where Gateways run.
 {{% /alert %}}
+
+None of this applies on the OLMv1 path, where the behaviour is a property of
+the architecture rather than of the platform version you happen to be running
+or the cluster settings you remembered to change.
 
 ### The platform is moving
 
-OLMv0 is planned for deprecation in OpenShift Container Platform 5.2 and
-removal in OCP 6.0. The OLMv1 MVP targets OCP 5.2 GA. Installs created through
-a `Subscription` will need migrating before OCP 6.0 regardless of what this
-project does.
+OLMv1 has been generally available since OpenShift Container Platform 4.18,
+where it is enabled by default alongside OLM (Classic) and can be turned off as
+a cluster capability. OLMv0 is planned for deprecation in OCP 5.2 and removal
+in OCP 6.0, so installs created through a `Subscription` will need migrating
+before then regardless of what this project does.
 
 ## Why OLMv0 is still supported
 
 It is kept for compatibility, not parity:
 
-- OCP 5.0 and 5.1 clusters may not have OLMv1 enabled.
+- OLMv1 can be disabled as a cluster capability, and some clusters run with it
+  off.
 - Publication to the community-operators OperatorHub catalog is still an
   OLMv0-based flow (see `hack/publish_operatorhub.sh`).
 
@@ -110,8 +134,8 @@ deprecated, and new installs should not use it.
 
 | Situation | Path |
 |---|---|
-| New install on OCP 5.2 or later | OLMv1 `ClusterExtension` |
-| New install on OCP 5.0 / 5.1 without OLMv1 | OLMv0 `Subscription`, with explicit RBAC |
+| OLMv1 available (the `ClusterExtension` CRD exists) | OLMv1 `ClusterExtension` |
+| OLMv1 disabled as a cluster capability | OLMv0 `Subscription`, with explicit RBAC and `OLMConfig` above |
 | Not using OLM at all | [Helm]({{< relref "../howto/install-openshift-operatorhub#install-with-helm" >}}) |
 
 Step-by-step instructions for each are in

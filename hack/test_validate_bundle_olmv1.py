@@ -27,24 +27,53 @@ def _load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-class ValidateBundleOLMv1Test(unittest.TestCase):
-    """Each case stages a bundle copy, breaks one thing, and checks the message."""
+def _minimal_bundle(root: Path) -> Path:
+    """Build a compliant bundle from scratch.
 
-    @classmethod
-    def setUpClass(cls):
-        if not (BUNDLE_DIR / "manifests").is_dir():
-            raise unittest.SkipTest("bundle/manifests is absent; run `make bundle` first")
+    Deliberately not a copy of bundle/: that tree is generated, so a fresh
+    checkout does not have it and `make test.tools` would skip every case
+    here, leaving a checker that accepts anything looking like it passes CI.
+    Only the fields the checker reads are present.
+    """
+    bundle = root / "bundle"
+    (bundle / "manifests").mkdir(parents=True)
+    (bundle / "metadata").mkdir(parents=True)
+
+    _write_yaml(bundle / "metadata" / "annotations.yaml", {
+        "annotations": {
+            "operators.operatorframework.io.bundle.mediatype.v1": "registry+v1",
+            "operators.operatorframework.io.bundle.package.v1": "coraza-kubernetes-operator",
+        }
+    })
+    _write_yaml(bundle / "manifests" / "coraza-kubernetes-operator.clusterserviceversion.yaml", {
+        "apiVersion": "operators.coreos.com/v1alpha1",
+        "kind": "ClusterServiceVersion",
+        "metadata": {"name": "coraza-kubernetes-operator.v0.0.0"},
+        "spec": {
+            "installModes": [
+                {"type": "AllNamespaces", "supported": True},
+                {"type": "OwnNamespace", "supported": False},
+                {"type": "SingleNamespace", "supported": False},
+                {"type": "MultiNamespace", "supported": False},
+            ],
+            "install": {"spec": {"clusterPermissions": [
+                {"serviceAccountName": "coraza-kubernetes-operator", "rules": [
+                    {"apiGroups": ["waf.k8s.coraza.io"], "resources": ["engines"], "verbs": ["get"]},
+                ]},
+            ]}},
+        },
+    })
+    return bundle
+
+
+class ValidateBundleOLMv1Test(unittest.TestCase):
+    """Each case stages a bundle, breaks one thing, and checks the message."""
 
     def stage(self) -> Path:
-        """Copy the committed bundle into a temp dir that lives for one test."""
+        """Create a compliant bundle in a temp dir that lives for one test."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        staged = Path(tmp.name) / "bundle"
-
-        import shutil
-
-        shutil.copytree(BUNDLE_DIR, staged)
-        return staged
+        return _minimal_bundle(Path(tmp.name))
 
     def csv_path(self, bundle: Path) -> Path:
         matches = sorted((bundle / "manifests").glob("*.clusterserviceversion.yaml"))
@@ -57,10 +86,16 @@ class ValidateBundleOLMv1Test(unittest.TestCase):
         mutate(csv)
         _write_yaml(path, csv)
 
-    # -- the committed bundle is the baseline ------------------------------
+    # -- baselines ---------------------------------------------------------
+
+    def test_fixture_satisfies_every_constraint(self):
+        self.assertEqual(validate(self.stage()), [])
 
     def test_committed_bundle_satisfies_every_constraint(self):
-        self.assertEqual(validate(self.stage()), [])
+        """Guards the real artifact, when it has been generated."""
+        if not (BUNDLE_DIR / "manifests").is_dir():
+            self.skipTest("bundle/manifests is absent; run `make bundle` first")
+        self.assertEqual(validate(BUNDLE_DIR), [])
 
     # -- one broken constraint per test ------------------------------------
 
