@@ -283,7 +283,11 @@ func assetHostSANMatcher(host string) *tlsv3.SubjectAltNameMatcher {
 			},
 		},
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	// The root label comes off before the address test: net.ParseIP rejects
+	// a trailing dot, so "10.0.0.7." would otherwise fall through to the DNS
+	// branch and demand a DNS SAN spelled exactly that way. No issuer writes
+	// an address as a DNS SAN, so the asset channel could never be satisfied.
+	if ip := net.ParseIP(strings.TrimSuffix(host, ".")); ip != nil {
 		return &tlsv3.SubjectAltNameMatcher{
 			SanType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS,
 			// A certificate's IP SAN carries the canonical address text, so

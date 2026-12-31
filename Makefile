@@ -582,8 +582,14 @@ CATALOG_FILE ?= $(CATALOG_DIR)/coraza-kubernetes-operator/catalog.yaml
 OLM_CHANNEL ?= alpha
 # Bare semver (no v). Keep in sync with DEFAULT_MIN_KUBE_VERSION in hack/generate_bundle.py.
 KUBE_VERSION ?= 1.32.0
+# Cluster the bundle is rendered for: openshift (service CA issues the xDS
+# serving certificate) or kubernetes (the operator mints one in memory,
+# because an OLM cluster without OpenShift has no service CA). A bundle is
+# not portable between the two. Keep in sync with BUNDLE_TARGETS in
+# hack/generate_bundle.py.
+BUNDLE_TARGET ?= openshift
 
-.PHONY: bundle bundle.from-committed
+.PHONY: bundle bundle.from-committed bundle.operatorhub
 bundle: helm.sync ## Generate OLM bundle from Helm chart
 	$(MAKE) bundle.from-committed
 bundle.from-committed: ## Generate OLM bundle from committed Helm and generated files
@@ -594,10 +600,16 @@ bundle.from-committed: ## Generate OLM bundle from committed Helm and generated 
 		--image $(CONTROLLER_MANAGER_CONTAINER_IMAGE) \
 		--channels $(OLM_CHANNEL) \
 		--default-channel $(OLM_CHANNEL) \
-		--min-kube-version $(KUBE_VERSION)
+		--min-kube-version $(KUBE_VERSION) \
+		--target $(BUNDLE_TARGET)
+
+bundle.operatorhub: ## Generate the OLM bundle for OperatorHub.io (plain Kubernetes, operator-minted xDS certificate)
+	$(MAKE) bundle BUNDLE_TARGET=kubernetes
 
 .PHONY: bundle.opp
-bundle.opp: bundle ## Run OPP kiwi tests against staged bundle (needs docker, ansible, jmespath)
+# OPP runs the bundle on KIND, which has no service CA, so it needs the
+# Kubernetes target for the same reason OperatorHub.io does.
+bundle.opp: bundle.operatorhub ## Run OPP kiwi tests against staged bundle (needs docker, ansible, jmespath)
 	KIND_KUBE_VERSION=v$(KUBE_VERSION) OPERATOR_VERSION=$(VERSION:v%=%) ./hack/operatorhub_opp_test.sh
 
 # Extra flags for the bundle's build_image.py call, set only by bundle.publish

@@ -51,11 +51,14 @@ jobs:
         run: |
           echo "bare=${TAG#v}" >> "$GITHUB_OUTPUT"
 
+      # k8s-operatorhub/community-operators is OperatorHub.io, which installs
+      # onto plain Kubernetes: no service CA exists to issue the xDS serving
+      # certificate, so the bundle has to be the one that mints its own.
       - name: generate OLM bundle
         env:
           TAG: ${{ github.event.release.tag_name }}
           CONTROLLER_MANAGER_CONTAINER_IMAGE: ghcr.io/networking-incubator/coraza-kubernetes-operator:${{ github.event.release.tag_name }}
-        run: make bundle VERSION="$TAG"
+        run: make bundle VERSION="$TAG" BUNDLE_TARGET=kubernetes
 
       - name: OPP bundle test (kiwi)
         run: ./hack/operatorhub_opp_test.sh --version "${STEPS_VERSION_OUTPUTS_BARE}"

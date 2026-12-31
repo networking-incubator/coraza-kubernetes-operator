@@ -5,9 +5,17 @@ Check the operator status:
   kubectl get pods -n {{ .Release.Namespace }} -l control-plane=coraza-controller-manager
 
 {{- if gt (int .Values.replicas) 1 }}
+{{- if include "coraza-operator.tlsSelfSigned" . }}
+
+WARNING: replicas: {{ .Values.replicas }} was overridden to 1 because
+tls.selfSigned.enabled is on. Each replica would mint a CA of its own while
+only one of them reaches the EnvoyFilters, so the others would fail ECDS TLS.
+Use cert-manager or the OpenShift service CA to run more than one replica.
+{{- else }}
 
 WARNING: HA is not currently supported (see issue #38).
 Running multiple replicas may cause undefined behavior.
+{{- end }}
 {{- end }}
 
 {{- if include "coraza-operator.tlsGenerate" . }}
@@ -19,6 +27,23 @@ Argo CD cannot reuse the Secret and would regenerate the CA on every render.
 Flux HelmRelease uses `helm install`/`helm upgrade`, so the certificate IS
 reused. For Argo CD and other render-only flows set tls.generate=false and
 provide tls.existingSecret (or manage the certificate with cert-manager).
+{{- end }}
+
+{{- if include "coraza-operator.tlsSelfSigned" . }}
+
+WARNING: tls.selfSigned.enabled is on. The operator mints an xDS CA and
+serving certificate in memory at startup. Nothing is written to disk or to a
+Secret and nothing is renewed, so `helm template`, Argo CD and other
+render-only flows are safe, but this is NOT a production configuration:
+
+  * Every restart mints a new CA. The operator re-renders every EnvoyFilter
+    with it, and Gateways fail ECDS TLS until they pick the new bundle up.
+  * Each replica mints its own CA and only one of them is published, so the
+    chart pins the Deployment to replicas: 1 and ignores a higher value.
+
+Use cert-manager or the OpenShift service CA instead wherever either is
+available. This mode exists for trying the operator out and for catalogs,
+such as OperatorHub on vanilla Kubernetes, where neither is.
 {{- end }}
 
 {{- if .Values.istio.revision }}

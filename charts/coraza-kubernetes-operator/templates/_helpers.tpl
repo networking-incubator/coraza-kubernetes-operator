@@ -58,17 +58,51 @@ switch the feature on. Call with (list "<value name>" <value>).
 {{- end }}
 
 {{/*
+Renders "true" when the operator mints its own xDS serving certificate in
+memory at startup. This is the only mode that needs nothing from the cluster
+and nothing from Helm, so it is what an OLM bundle uses. It wins over
+serviceCA and generate, and is incompatible with existingSecret: a Secret
+supplied on purpose would then simply be ignored.
+*/}}
+{{- define "coraza-operator.tlsSelfSigned" -}}
+{{- $enabled := (.Values.tls.selfSigned | default dict).enabled -}}
+{{- if kindIs "invalid" $enabled -}}
+{{- else if include "coraza-operator.bool" (list "tls.selfSigned.enabled" $enabled) -}}
+{{- if .Values.tls.existingSecret -}}
+{{- fail "tls.selfSigned.enabled and tls.existingSecret are mutually exclusive: the operator would ignore the Secret you supplied" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Replica count for the operator Deployment.
+
+Self-signed mode pins it to 1 whatever `replicas` says. Each replica mints its
+own CA, but only one bundle reaches the EnvoyFilters and Gateways are load
+balanced across the pods through the operator Service, so a second replica
+serves a chain the published CA cannot verify and ECDS TLS fails for whichever
+share of the traffic lands on it.
+*/}}
+{{- define "coraza-operator.replicas" -}}
+{{- if include "coraza-operator.tlsSelfSigned" . -}}1{{- else -}}{{ .Values.replicas }}{{- end -}}
+{{- end }}
+
+{{/*
 Renders "true" when the OpenShift service CA issues the xDS serving
 certificate. tls.serviceCA.enabled left null follows openshift.enabled, unless
 tls.existingSecret names a Secret supplied some other way; an explicit true or
-false always wins.
+false always wins. Self-signed mode takes precedence over all of it.
 */}}
 {{- define "coraza-operator.serviceCA" -}}
+{{- if include "coraza-operator.tlsSelfSigned" . -}}
+{{- else -}}
 {{- $enabled := (.Values.tls.serviceCA | default dict).enabled -}}
 {{- if kindIs "invalid" $enabled -}}
 {{- if and (include "coraza-operator.openshift" .) (not .Values.tls.existingSecret) }}true{{ end -}}
 {{- else -}}
 {{- include "coraza-operator.bool" (list "tls.serviceCA.enabled" $enabled) -}}
+{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -83,7 +117,7 @@ Renders "true" when openshift.enabled is true.
 Renders "true" when the chart generates a self-signed serving certificate.
 */}}
 {{- define "coraza-operator.tlsGenerate" -}}
-{{- if and (include "coraza-operator.bool" (list "tls.generate" .Values.tls.generate)) (not .Values.tls.existingSecret) (not (include "coraza-operator.serviceCA" .)) }}true{{ end -}}
+{{- if and (include "coraza-operator.bool" (list "tls.generate" .Values.tls.generate)) (not .Values.tls.existingSecret) (not (include "coraza-operator.serviceCA" .)) (not (include "coraza-operator.tlsSelfSigned" .)) }}true{{ end -}}
 {{- end }}
 
 {{/*
