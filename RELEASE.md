@@ -351,6 +351,34 @@ helm search repo coraza-kubernetes-operator/coraza-kubernetes-operator --version
 Merging the post-release PR to `main` also triggers Pages; no extra dispatch is
 needed if that run has already published the updated index.
 
+**Publish the Helm chart to OCI** — publishing the release automatically runs
+the [`oci-chart.yml`] workflow, which pushes the approved chart `.tgz` from the
+release assets to `ghcr.io/networking-incubator/charts`. Check that the run
+succeeded: the release is already published, so a failed push does not block
+anything.
+
+The workflow does not start by itself for tags that do not contain it, such as
+those cut from `release-0.6`. Run it by hand for those, or to retry a failed
+push:
+
+```console
+gh workflow run oci-chart.yml -f tag=vX.Y.Z
+```
+
+The first time a chart is pushed, GitHub Container Registry creates the package
+as **private by default**, so an org admin must change its visibility to public
+(package page → "Package settings" → "Change visibility") before anonymous users
+can follow the documented OCI install. Verify with plain `curl`, which reads none
+of your stored credentials (`helm pull` can still find them):
+
+```console
+repo=networking-incubator/charts/coraza-kubernetes-operator
+token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)
+curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" \
+  -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+  "https://ghcr.io/v2/${repo}/manifests/<x.y.z>" && echo public
+```
+
 Make sure the latest release announcement is pinned, and older release
 announcements get unpinned.
 
@@ -454,5 +482,6 @@ planned behavior is to skip prereleases.
    feedback until it merges.
 
 [`operatorhub.yml`]:https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/.github/workflows/operatorhub.yml
+[`oci-chart.yml`]:https://github.com/networking-incubator/coraza-kubernetes-operator/blob/main/.github/workflows/oci-chart.yml
 [`k8s-operatorhub/community-operators`]:https://github.com/k8s-operatorhub/community-operators
 [`networking-incubator`]:https://github.com/networking-incubator/community-operators

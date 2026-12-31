@@ -13,7 +13,7 @@ Data flow: `RuleSource (validated by RuleSourceReconciler) + RuleData + RuleSet 
 Tests and review guard these rules. A change that removes or weakens any of them must not be merged.
 
 - **The manager is built without Coraza's `validateSchema` operator.** Both the `Makefile` (`build.binaries`) and the `Dockerfile` pass the build tag `coraza.disabled_operators.validateSchema` alongside `no_fs_access coraza.no_memoize`. Do not remove the tag from either file, and do not add a shipped build of the manager (a binary or image that is released or deployed) without it. `TestManagerBuildTags` (`internal/rulesets/validation/buildtags_test.go`) asserts it on the manager build lines of both files. Development and analysis builds such as `make run` and the CodeQL workflow do not carry it; the refusing operators below still apply to them.
-- **Operators the gateway module does not provide stay refused.** `internal/rulesets/validation/operators.go` registers refusing factories for `inspectFile`, `rbl` and `validateSchema`, so rule text using them never compiles. Do not remove an entry, re-register the real operator, or add a flag or value that re-enables one. The admin rule policy can only deny more; it must never allow these.
+- **Operators the gateway module does not provide stay refused.** `internal/rulesets/validation/operators.go` registers refusing factories for `inspectFile`, `rbl`, `validateNid` and `validateSchema`, so rule text using them never compiles. Do not remove an entry, re-register the real operator, or add a flag or value that re-enables one. The admin rule policy can only deny more; it must never allow these.
 - **Do not weaken the tests that guard these rules** (`TestManagerBuildTags`, the unsupported-operator and gateway-parity tests in `internal/rulesets/validation/`): no skips, no removed cases, no loosened assertions.
 
 Why: `envoy-coraza` is built without these operators, and the operator compiles rule text supplied by tenants, so it must not compile operators that only the operator process would run.
@@ -101,6 +101,8 @@ The operator serves ECDS over its own listener (`internal/xds/`): EnvoyFilter-ge
 | Grafana dashboards | `tools/grafana-dashboards/internal/**` (Go) | `make observability.dashboard.generate` |
 
 **Never edit directly**: `config/crd/bases/*.yaml`, `config/rbac/role.yaml`, `charts/.../crds/*.yaml`, `charts/.../dashboards/*.json` - these are all regenerated.
+
+CRD changes are gated on backwards compatibility by crdify (own `crd-compat` CI job running `make crdify.check`, policy in `crdify.yaml`, tool pinned in `tools/crdify/go.mod`). Incompatible changes fail the build; a PR that intentionally changes the API carries the `breaking-change` label, which runs the check report-only.
 
 ## Grafana dashboards
 

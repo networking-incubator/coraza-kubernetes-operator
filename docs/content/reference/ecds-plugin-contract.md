@@ -115,6 +115,14 @@ references before an Engine accepts the configuration:
   CRS-enabled build (`make wasm.crs`, or the published artifact `make demo` downloads). The release bundle does
   not embed CRS. In a CRS-enabled module, `Include crs/crs-setup.conf`,
   `Include crs/rules/*.conf`, and a literal `crs/rules/<file>.conf` are accepted.
+  For a literal file, including a `.data` file named by `@pmFromFile crs/...`,
+  validation checks only the form of the path, not that the bundled module
+  contains the file. With a wrong name the Engine can still report `Ready`, but
+  the proxy rejects the configuration (ECDS NACK) and keeps its previous one. A
+  proxy that never had one stays on its bootstrap policy: with `failurePolicy:
+  fail` it denies traffic, with `allow` it passes traffic without WAF. After
+  using a literal path, check the Gateway Envoy logs for `rejected plugin
+  configuration`.
   CKO rejects `@` aliases and every other glob before delivery. The pinned
   `envoy-coraza` module does bundle `@recommended-conf`, but CKO does not accept
   the alias. Use the [recommended `base-rules` manifest]({{< relref "/howto/creating-firewall-rules#start-with-the-recommended-configuration" >}})
@@ -144,10 +152,12 @@ references before an Engine accepts the configuration:
   Only `SecAuditLogType Serial` is supported; `Concurrent`, `Syslog`, and `Https`
   are rejected. `SecAuditLog` is rejected: this WASM build has no audit sink, and a
   policy that names one fails to configure while the Engine reports `Ready`.
-- Operators `envoy-coraza` is built without are rejected: `@inspectFile`, `@rbl`, and
-  `@validateSchema`, negated or not, in rule text or in an included RuleData file. The
-  RuleSet validation rejects them with `InvalidRuleSet`. A RuleSource that uses one
-  usually reports `InvalidRules` first, unless its per-source check stops earlier at a
+- Operators `envoy-coraza` is built without are rejected: `@inspectFile`, `@rbl`,
+  `@validateNid`, and `@validateSchema`, negated or not, in rule text or in an
+  included RuleData file. The RuleSet validation rejects them with
+  `InvalidRuleSet`. A RuleSource that uses one usually reports `InvalidRules`
+  first, and its RuleSet then reports `ReferencedRuleSourceInvalid` instead. The
+  RuleSet reports `InvalidRuleSet` when the per-source check stops earlier at a
   RuleData reference it cannot resolve on its own.
 - Rule text that Coraza, which validates it, and `envoy-coraza`, which runs it, would
   read differently is rejected, in rule text and in any RuleData file the rules

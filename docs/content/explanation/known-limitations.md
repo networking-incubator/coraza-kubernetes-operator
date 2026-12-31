@@ -321,7 +321,8 @@ spec:
 
 ## Unsupported operators
 
-`envoy-coraza` is built without `@inspectFile`, `@rbl`, and `@validateSchema`.
+`envoy-coraza` is built without `@inspectFile`, `@rbl`, `@validateNid`, and
+`@validateSchema`.
 The operator rejects rule text using those operators, including text in an
 included RuleData file. See
 [Rule text references]({{< relref "../reference/ecds-plugin-contract#rule-text-references" >}}).

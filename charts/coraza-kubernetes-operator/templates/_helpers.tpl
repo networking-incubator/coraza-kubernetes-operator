@@ -120,3 +120,22 @@ number from a values file.
 {{- define "coraza-operator.isInt" -}}
 {{- if or (kindIs "int64" .) (kindIs "int" .) (and (kindIs "float64" .) (eq . (float64 (int64 .)))) }}true{{ end }}
 {{- end }}
+
+{{/*
+Name of the ServiceAccount used to scrape the metrics endpoint. Created when
+the ServiceMonitor is enabled; its token (from a Secret) is presented by
+Prometheus via spec.endpoints[].authorization.credentials.
+*/}}
+{{- define "coraza-operator.metricsScrapeSAName" -}}
+{{- printf "%s-metrics-reader" (include "coraza-operator.fullname" .) }}
+{{- end }}
+
+{{/*
+Name of the Secret holding the bearer token for metrics scraping. When
+metrics.serviceMonitor.tokenSecretName is set, that Secret is used as-is
+(externally managed); otherwise the chart creates an empty one that the
+cluster's token controller populates.
+*/}}
+{{- define "coraza-operator.metricsTokenSecretName" -}}
+{{- .Values.metrics.serviceMonitor.tokenSecretName | default (printf "%s-metrics-reader-token" (include "coraza-operator.fullname" .)) }}
+{{- end }}

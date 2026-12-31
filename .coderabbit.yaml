@@ -18,7 +18,7 @@ reviews:
     - path: "internal/rulesets/validation/**"
       instructions: |
         operators.go refuses the operators envoy-coraza does not provide
-        (inspectFile, rbl, validateSchema). Flag any change that removes an
+        (inspectFile, rbl, validateNid, validateSchema). Flag any change that removes an
         entry, re-registers the real operator, or lets a flag, value or policy
         re-enable one. Flag any change that skips, removes or loosens
         TestManagerBuildTags or the unsupported-operator and gateway-parity
@@ -39,7 +39,7 @@ reviews:
           - removes the build tag coraza.disabled_operators.validateSchema from
             the manager build in Makefile or in Dockerfile, or adds a manager
             build without it;
-          - removes inspectFile, rbl or validateSchema from the refused
+          - removes inspectFile, rbl, validateNid or validateSchema from the refused
             operators in internal/rulesets/validation/operators.go, registers
             the real operator for one of them, or adds a flag, Helm value or
             policy option that re-enables one;
