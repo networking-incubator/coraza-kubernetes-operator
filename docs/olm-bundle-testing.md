@@ -122,6 +122,70 @@ pulled by the operator's own deployment and needs its own pull secret.
 
 ## 3. Install it with OLM
 
+The same bundle image installs under either generation of OLM. The project
+supports both, with OLMv1 recommended and OLMv0 deprecated — see
+[OLM install paths](content/explanation/olm-install-paths.md). Test whichever
+path your change touches; test both before a release.
+
+### 3a. OLMv1 (ClusterExtension)
+
+> **Use a disposable cluster.** These targets create, and the cleanup in
+> section 5 deletes, cluster-scoped objects under fixed names
+> (`clustercatalog/coraza-kubernetes-operator`,
+> `clusterextension/coraza-kubernetes-operator`). Run against a cluster with a
+> real Coraza installation and you will retarget and then delete it, taking
+> the WAF CRDs and every Engine and RuleSet with them. The release smoke test
+> in the last section carries the same risk.
+
+OLMv1 installs from a catalog, not from a bundle image directly, so the bundle
+image from section 2 has to be in the catalog's channel before the catalog is
+built. `make catalog.update` adds the current `VERSION` to the `alpha` channel
+in `catalog/coraza-kubernetes-operator/catalog.yaml`, which is a tracked file —
+restore it afterwards unless you meant to commit the entry.
+
+```bash
+export KUBECONFIG=/path/to/your/kubeconfig
+export VERSION=vX.Y.Z
+export REGISTRY=docker.io/<your-registry-user>
+export BUNDLE_IMGS=$REGISTRY/coraza-kubernetes-operator-bundle:$VERSION
+export CATALOG_IMG=$REGISTRY/coraza-kubernetes-operator-catalog:$VERSION
+
+make catalog.update VERSION=$VERSION                  # add the version to the channel
+BUNDLE_IMGS=$BUNDLE_IMGS make catalog.publish VERSION=$VERSION CATALOG_IMG=$CATALOG_IMG
+git restore catalog/coraza-kubernetes-operator/catalog.yaml   # unless committing it
+
+make catalog.deploy.olmv1 CATALOG_IMG=$CATALOG_IMG
+make olmv1.install OLMV1_INSTALL_NAMESPACE=coraza-olm-test
+```
+
+> **`BUNDLE_IMGS` is not optional here.** With it unset and a local
+> `bundle/manifests` present from section 1, `catalog.build` copies that
+> directory into the image and renders *the directory* rather than the pushed
+> image. `opm render` on a directory emits a bundle whose `image` field is
+> empty, because a directory has no registry address — so the catalog builds
+> and validates cleanly, and then neither OLM generation can pull the bundle
+> from it.
+
+`catalog.deploy.olmv1` creates a `ClusterCatalog` and waits for it to serve.
+`olmv1.install` creates the install namespace (OLMv1 does not create it),
+creates a `ClusterExtension` pinned to that catalog by label selector, and
+waits for `Installed`.
+
+On an OLMv1 older than operator-controller v1.12.0, `spec.serviceAccount` is
+required rather than ignored. Pass
+`OLMV1_INSTALL_SERVICE_ACCOUNT=<name>` to render it, naming a ServiceAccount in
+the install namespace with permission to apply the bundle's contents.
+
+There is no `OperatorGroup`, `Subscription`, `InstallPlan` or CSV on this path,
+so when it stalls, the `ClusterExtension` conditions are the only place to
+look:
+
+```bash
+kubectl get clusterextension coraza-kubernetes-operator -o yaml | yq '.status.conditions'
+```
+
+### 3b. OLMv0 (Subscription, deprecated)
+
 ```bash
 export KUBECONFIG=/path/to/your/kubeconfig
 kubectl create namespace coraza-olm-test      # on OpenShift: oc new-project coraza-olm-test
@@ -141,8 +205,33 @@ supported.
 
 ### 4a. OLM accepted the bundle
 
+Both branches below, and sections 4b and 4c, use `$NS` for the install
+namespace:
+
 ```bash
 NS=coraza-olm-test
+```
+
+**After an OLMv1 install (3a).** There is no CSV, Subscription, InstallPlan or
+CatalogSource on this path — every one of those queries returns nothing — so
+check the `ClusterExtension` instead:
+
+```bash
+kubectl get clusterextension coraza-kubernetes-operator \
+  -o jsonpath='{.status.install.bundle.version}{"\n"}'
+kubectl get clusterextension coraza-kubernetes-operator \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+kubectl get clustercatalog coraza-kubernetes-operator \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+```
+
+Expect `Installed=True`. A `Progressing=True` that persists with a retrying
+reason means resolution found no matching bundle, or the bundle failed to
+apply.
+
+**After an OLMv0 install (3b).**
+
+```bash
 kubectl -n $NS get csv
 ```
 
@@ -208,6 +297,19 @@ not-Ready, which is correct behavior rather than a failure. See
 
 ## 5. Clean up
 
+After an OLMv1 install (3a). Deleting the `ClusterExtension` removes
+everything the bundle installed, CRDs included, so the warning below applies
+here too:
+
+```bash
+make olmv1.uninstall
+make catalog.undeploy.olmv1
+kubectl delete namespace coraza-olm-test
+rm -rf bundle/manifests bundle/metadata bundle/tests bundle/bundle.Dockerfile bundle/ci.yaml
+```
+
+After an OLMv0 install (3b):
+
 ```bash
 bin/operator-sdk cleanup coraza-kubernetes-operator \
   --namespace coraza-olm-test --delete-all=false
@@ -233,7 +335,28 @@ Static validation catches most bundle problems and needs nothing running:
 ```bash
 make operator-sdk
 bin/operator-sdk bundle validate ./bundle
+make bundle.validate.olmv1
 ```
+
+### Automated OLMv1 install test
+
+`make test.e2e.olmv1` runs the whole of section 3a unattended against a KIND
+cluster created by `make cluster.kind.olmv1`: it publishes the bundle and
+catalog to an in-cluster registry, applies a `ClusterCatalog` and
+`ClusterExtension`, and then drives a RuleSet to Ready to prove the
+OLM-installed operator actually reconciles. It runs in CI as the `OLMv1
+install e2e` job. `AGENTS.md` documents the three non-obvious parts of that
+setup (catalogd pulls images itself, pushes use `crane` through a
+port-forward, and the OpenShift service CA is stubbed with cert-manager).
+
+### Static checks
+
+`operator-sdk bundle validate` enforces OLMv0's rules only.
+`make bundle.validate.olmv1` adds the constraints OLMv1 imposes on top of
+those — `registry+v1` mediatype, AllNamespaces-only install modes, no
+webhooks, no dependency or constraint properties, no `OperatorConditions`
+RBAC — so that a change valid under OLMv0 cannot quietly break the
+recommended install path. Both run in the `bundle-validate` CI job.
 
 For the same checks OperatorHub CI runs, use `make bundle.opp` — but note it
 accepts only final `X.Y.Z` versions, so it cannot be pointed at a prerelease
@@ -332,7 +455,18 @@ that in its own target is what stops `make catalog.build` from ever pushing.
 > manifest list replaces it and leaves the release unpullable everywhere else.
 > Override `CATALOG_IMG_TAG` for host-platform pushes.
 
-**4. Smoke-test the catalog** on a cluster with OLM, before OperatorHub sees it:
+**4. Smoke-test the catalog** on a cluster with OLM, before OperatorHub sees
+it. One catalog image serves both generations, so smoke-test both.
+
+OLMv1, on a cluster with operator-controller:
+
+```bash
+make catalog.deploy.olmv1 VERSION=vX.Y.Z   # ClusterCatalog (cluster-scoped)
+make olmv1.install OLMV1_INSTALL_NAMESPACE=coraza-olm-test   # then verify as in section 4
+make olmv1.uninstall catalog.undeploy.olmv1
+```
+
+OLMv0:
 
 ```bash
 make catalog.deploy VERSION=vX.Y.Z    # CatalogSource in the olm namespace
@@ -375,10 +509,14 @@ Then watch the PR for OperatorHub CI feedback until it merges.
 | `ImagePullBackOff` on the manager pod | The CSV references a manager image that is private or not published. |
 | CSV stuck `Pending` with no InstallPlan | Usually a missing OperatorGroup, or one whose install mode does not match `AllNamespaces`. |
 | `version 'X.Y.Z-rc.N' must be X.Y.Z` | `bundle.opp` and `release.operatorhub` deliberately refuse prereleases. Only `make bundle` accepts them. |
+| `no matches for olm.operatorframework.io/v1` | The cluster has no OLMv1. Check with `kubectl get crd clusterextensions.olm.operatorframework.io`; on OCP it is GA and enabled by default since 4.18, but can be turned off as a cluster capability. |
+| `ClusterCatalog` never reaches `Serving` | catalogd could not pull the catalog image. It pulls the image itself rather than through the kubelet, so a `kind load docker-image` does not make the image reachable and a self-signed registry needs its CA in catalogd's `--pull-cas-dir`. |
+| `ClusterExtension` stuck with `Progressing=True` and a retrying reason | Resolution found no matching bundle (wrong `packageName`, channel, or catalog selector), or the resolved bundle failed to apply. `.status.conditions` carries the reason; there is no InstallPlan or CSV to inspect on this path. |
 
 ## Related
 
 - [RELEASE.md](../RELEASE.md) — the full release process; its "OLM" section and Step 7 are the source of truth for the release steps above
+- [content/explanation/olm-install-paths.md](content/explanation/olm-install-paths.md) — why both OLM generations are supported and why OLMv0 is deprecated
 - [content/howto/install-openshift-operatorhub.md](content/howto/install-openshift-operatorhub.md) — end-user install on OpenShift
 
 | File | Role |

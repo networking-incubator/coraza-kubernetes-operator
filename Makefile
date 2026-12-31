@@ -444,6 +444,23 @@ cluster.kind: container-engine-detect ## Create the KIND test cluster
 cluster.kind.otel: container-engine-detect
 	INSTALL_OTEL_OPERATOR=true $(MAKE) cluster.kind
 
+# Separate cluster from cluster.kind, and deliberately without the Helm
+# release: the OLMv1 e2e installs the operator from a ClusterExtension, and two
+# operators reconciling the same CRDs would fight. Everything else (Gateway API
+# and Istio CRDs, which the manager's watches need at startup) is still there.
+OLMV1_KIND_CLUSTER_NAME ?= coraza-olmv1
+OLMV1_KIND_CONTEXT = kind-$(OLMV1_KIND_CLUSTER_NAME)
+
+.PHONY: cluster.kind.olmv1
+cluster.kind.olmv1: container-engine-detect ## Create a KIND cluster running OLMv1, for test.e2e.olmv1
+	SKIP_OPERATOR_INSTALL=true $(MAKE) cluster.kind KIND_CLUSTER_NAME=$(OLMV1_KIND_CLUSTER_NAME)
+	OLMV1_INSTALL_NAMESPACE=$(OLMV1_INSTALL_NAMESPACE) \
+		python3 hack/olmv1_cluster.py install --context $(OLMV1_KIND_CONTEXT)
+
+.PHONY: clean.cluster.kind.olmv1
+clean.cluster.kind.olmv1: container-engine-detect ## Delete the OLMv1 KIND cluster
+	$(MAKE) clean.cluster.kind KIND_CLUSTER_NAME=$(OLMV1_KIND_CLUSTER_NAME)
+
 .PHONY: cluster.load-images
 cluster.load-images: container-engine-detect ## Load the operator image into the KIND test cluster
 	@$(CONTAINER_TOOL) exec ${KIND_CLUSTER_NAME}-control-plane crictl rmi ${CONTROLLER_MANAGER_CONTAINER_IMAGE} 2>/dev/null || true
@@ -492,6 +509,25 @@ test.e2e: $(if $(KIND_CLUSTER_NAME),container-engine-detect)
 		ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) \
 		ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) GATEWAY_CLASS=$(GATEWAY_CLASS) \
 		go test -tags=e2e ./test/e2e/... -v $(TEST_ARGS)
+
+# Needs a cluster from cluster.kind.olmv1. Runs only TestE2E_OLMv1Install: the
+# rest of the e2e suite expects the Helm-installed operator, which that cluster
+# deliberately does not have.
+.PHONY: test.e2e.olmv1
+test.e2e.olmv1: container-engine-detect crane bundle ## Run the OLMv1 ClusterExtension install e2e (needs cluster.kind.olmv1)
+	go clean -testcache
+	@ref=$$(mktemp) && \
+		python3 hack/olmv1_cluster.py publish \
+			--context $(OLMV1_KIND_CONTEXT) --version $(VERSION) \
+			--container-tool $(CONTAINER_TOOL) --crane $(CRANE) --bundle-dir $(BUNDLE_DIR) \
+			--output-ref-file "$$ref" && \
+		$(KIND_ENV) KIND_CLUSTER_NAME=$(OLMV1_KIND_CLUSTER_NAME) ISTIO_VERSION=$(ISTIO_VERSION) \
+			ISTIO_GATEWAY_REVISION=$(ISTIO_GATEWAY_REVISION) \
+			ISTIO_ROOT_NAMESPACE=$(ISTIO_ROOT_NAMESPACE) GATEWAY_CLASS=$(GATEWAY_CLASS) \
+			OLMV1_INSTALL_NAMESPACE=$(OLMV1_INSTALL_NAMESPACE) \
+			OLMV1_CATALOG_IMAGE="$$(cat "$$ref")" \
+			go test -tags=e2e ./test/e2e/... -v -run TestE2E_OLMv1Install -timeout 30m $(TEST_ARGS); \
+		status=$$?; rm -f "$$ref"; exit $$status
 
 .PHONY: test.tools
 test.tools:
@@ -595,6 +631,13 @@ bundle.from-committed: ## Generate OLM bundle from committed Helm and generated 
 		--channels $(OLM_CHANNEL) \
 		--default-channel $(OLM_CHANNEL) \
 		--min-kube-version $(KUBE_VERSION)
+
+# `operator-sdk bundle validate` only enforces OLMv0's rules. The OLMv1
+# constraints are guarded separately so an OLMv0-valid change cannot break the
+# recommended ClusterExtension install path unnoticed.
+.PHONY: bundle.validate.olmv1
+bundle.validate.olmv1: ## Check the generated bundle against OLMv1 (ClusterExtension) constraints
+	python3 hack/validate_bundle_olmv1.py $(BUNDLE_DIR)
 
 .PHONY: bundle.opp
 bundle.opp: bundle ## Run OPP kiwi tests against staged bundle (needs docker, ansible, jmespath)
@@ -705,6 +748,64 @@ catalog.deploy: ## Deploy the CatalogSource CR to the cluster
 .PHONY: catalog.undeploy
 catalog.undeploy: ## Remove the CatalogSource CR from the cluster
 	kubectl delete catalogsource coraza-kubernetes-operator -n $(CATALOG_NAMESPACE) --ignore-not-found
+
+# OLMv1 equivalents of catalog.deploy / catalog.undeploy. ClusterCatalog and
+# ClusterExtension are cluster-scoped, so neither takes a namespace; the
+# namespace the operator installs into is OLMV1_INSTALL_NAMESPACE, and OLMv1
+# does not create it.
+OLMV1_INSTALL_NAMESPACE ?= coraza-system
+# OLMv1 before operator-controller v1.12.0 (as on OpenShift 4.18) requires
+# spec.serviceAccount and rejects a ClusterExtension without it; newer versions
+# deprecate and ignore it. Set this to the name of a ServiceAccount in
+# OLMV1_INSTALL_NAMESPACE with permission to apply the bundle's contents when
+# targeting such a cluster. Empty omits the field.
+OLMV1_INSTALL_SERVICE_ACCOUNT ?=
+
+.PHONY: catalog.deploy.olmv1
+catalog.deploy.olmv1: ## Deploy the ClusterCatalog CR to the cluster (OLMv1)
+	@printf '%s\n' \
+	  'apiVersion: olm.operatorframework.io/v1' \
+	  'kind: ClusterCatalog' \
+	  'metadata:' \
+	  '  name: coraza-kubernetes-operator' \
+	  'spec:' \
+	  '  priority: 100' \
+	  '  source:' \
+	  '    type: Image' \
+	  '    image:' \
+	  '      ref: $(CATALOG_IMG)' \
+	  '      pollIntervalMinutes: 10' \
+	  | kubectl apply -f -
+	kubectl wait --for=condition=Serving clustercatalog/coraza-kubernetes-operator --timeout=300s
+
+.PHONY: catalog.undeploy.olmv1
+catalog.undeploy.olmv1: ## Remove the ClusterCatalog CR from the cluster (OLMv1)
+	kubectl delete clustercatalog coraza-kubernetes-operator --ignore-not-found
+
+.PHONY: olmv1.install
+olmv1.install: ## Install the operator from the ClusterCatalog via a ClusterExtension
+	kubectl create namespace $(OLMV1_INSTALL_NAMESPACE) --dry-run=client -o yaml | kubectl apply -f -
+	@printf '%s\n' \
+	  'apiVersion: olm.operatorframework.io/v1' \
+	  'kind: ClusterExtension' \
+	  'metadata:' \
+	  '  name: coraza-kubernetes-operator' \
+	  'spec:' \
+	  '  namespace: $(OLMV1_INSTALL_NAMESPACE)' \
+	  '  source:' \
+	  '    sourceType: Catalog' \
+	  '    catalog:' \
+	  '      packageName: coraza-kubernetes-operator' \
+	  '      selector:' \
+	  '        matchLabels:' \
+	  '          olm.operatorframework.io/metadata.name: coraza-kubernetes-operator' \
+	  $(if $(OLMV1_INSTALL_SERVICE_ACCOUNT),"  serviceAccount:" "    name: $(OLMV1_INSTALL_SERVICE_ACCOUNT)") \
+	  | kubectl apply -f -
+	kubectl wait --for=condition=Installed clusterextension/coraza-kubernetes-operator --timeout=300s
+
+.PHONY: olmv1.uninstall
+olmv1.uninstall: ## Remove the ClusterExtension from the cluster
+	kubectl delete clusterextension coraza-kubernetes-operator --ignore-not-found
 
 # -------------------------------------------------------------------------------
 # Helm
@@ -1054,11 +1155,13 @@ KIND ?= kind
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk
+CRANE ?= $(LOCALBIN)/crane
 KUBE_API_LINTER = $(LOCALBIN)/golangci-lint-kube-api-linter
 
 CONTROLLER_TOOLS_VERSION ?= v0.21.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 OPERATOR_SDK_VERSION ?= v1.42.0
+CRANE_VERSION ?= v0.22.1
 KUBE_API_LINTER_VERSION ?= v0.0.0-20261012124120-79b557aa8c8d
 
 .PHONY: controller-gen
@@ -1070,6 +1173,15 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT)
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+# Pushes into the OLMv1 e2e's in-cluster registry run through a kubectl
+# port-forward. `docker push` cannot be used for that: the Docker Desktop
+# daemon runs in a VM, so the port-forward's localhost listener on the host is
+# not reachable from it. crane is a plain host process, so it is.
+.PHONY: crane
+crane: $(CRANE)
+$(CRANE): $(LOCALBIN)
+	$(call go-install-tool,$(CRANE),github.com/google/go-containerregistry/cmd/crane,$(CRANE_VERSION))
 
 .PHONY: operator-sdk
 operator-sdk: $(OPERATOR_SDK)

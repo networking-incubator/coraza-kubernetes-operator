@@ -211,6 +211,16 @@ with `if: false`; the `operatorhub.yml` job is disabled as well. OLM publishing
 is not part of the normal image or Helm chart release. The flow below describes
 the intended bundle/catalog pipeline if it is re-enabled.
 
+**Both OLM generations consume these same two images.** The bundle is
+`registry+v1` and the catalog is an FBC, which is exactly what OLMv1 reads, so
+there is nothing version-specific to build or publish: an OLMv1 user applies a
+`ClusterCatalog` plus a `ClusterExtension` against the same catalog image an
+OLMv0 user points a `CatalogSource` at. OLMv1 is the recommended install path
+and OLMv0 is deprecated — see
+[docs/content/explanation/olm-install-paths.md](docs/content/explanation/olm-install-paths.md).
+Smoke-test both paths before a release; `docs/olm-bundle-testing.md` has the
+commands.
+
 When enabled, the release workflow builds and pushes OLM bundle and catalog
 images alongside the operator image:
 

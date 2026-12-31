@@ -44,6 +44,7 @@ ISTIO_VERSION=$(grep '^ISTIO_VERSION' Makefile | cut -d' ' -f3) go test -run ^$ 
 make test.integration       # -tags=integration, needs KIND cluster
 make test.e2e               # -tags=e2e, needs KIND cluster
 make test.conformance       # -tags=conformance, runs CoreRuleSet FTW tests
+make test.e2e.olmv1         # -tags=e2e, needs the separate cluster.kind.olmv1 cluster
 ```
 
 Without the build tag, `go test` silently finds zero tests.
@@ -53,8 +54,18 @@ Without the build tag, `go test` silently finds zero tests.
 ```bash
 make cluster.kind           # Create KIND cluster with Istio + MetalLB + operator
 make cluster.kind.otel      # Same, plus OpenTelemetry Operator (central collector CRDs)
+make cluster.kind.olmv1     # Separate cluster running OLMv1, operator NOT installed by Helm
 make clean.cluster.kind     # Destroy it
+make clean.cluster.kind.olmv1
 ```
+
+### OLMv1 e2e
+
+`make test.e2e.olmv1` covers the `ClusterExtension` install path. It needs its own cluster (`make cluster.kind.olmv1`) because it installs the operator from OLM, and a Helm-installed operator would reconcile the same CRDs and fight it. Three things about that setup are easy to get wrong:
+
+- **catalogd pulls catalog images itself, not through the kubelet.** `kind load docker-image` does nothing for a `ClusterCatalog`. The setup runs an in-cluster registry whose TLS certificate is issued by the `olmv1-ca` ClusterIssuer that ships in the operator-controller manifest — the same CA catalogd loads from `--pull-cas-dir` — so the pull is trusted with no extra configuration.
+- **Pushes go through a `kubectl port-forward`, using `crane`, not `docker push`.** On Docker Desktop the daemon runs in a VM and cannot reach a port-forward listening on the host.
+- **The bundle is rendered with `openshift.enabled=true`,** so it expects the OpenShift service-ca-operator to issue its serving certificate. KIND has no such operator, so `hack/olmv1_cluster.py install` issues an equivalent certificate with cert-manager and the test fills in the CA bundle ConfigMap. That substitutes a platform component only; the bundle under test is the one that would ship.
 
 ## Architecture
 
