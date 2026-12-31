@@ -146,16 +146,25 @@ restore it afterwards unless you meant to commit the entry.
 ```bash
 export KUBECONFIG=/path/to/your/kubeconfig
 export VERSION=vX.Y.Z
-export CATALOG_IMG=docker.io/<your-registry-user>/coraza-kubernetes-operator-catalog:$VERSION
+export REGISTRY=docker.io/<your-registry-user>
+export BUNDLE_IMGS=$REGISTRY/coraza-kubernetes-operator-bundle:$VERSION
+export CATALOG_IMG=$REGISTRY/coraza-kubernetes-operator-catalog:$VERSION
 
 make catalog.update VERSION=$VERSION                  # add the version to the channel
-make catalog.publish VERSION=$VERSION \
-  BUNDLE_IMG_BASE=docker.io/<your-registry-user>/coraza-kubernetes-operator-bundle
+BUNDLE_IMGS=$BUNDLE_IMGS make catalog.publish VERSION=$VERSION CATALOG_IMG=$CATALOG_IMG
 git restore catalog/coraza-kubernetes-operator/catalog.yaml   # unless committing it
 
 make catalog.deploy.olmv1 CATALOG_IMG=$CATALOG_IMG
 make olmv1.install OLMV1_INSTALL_NAMESPACE=coraza-olm-test
 ```
+
+> **`BUNDLE_IMGS` is not optional here.** With it unset and a local
+> `bundle/manifests` present from section 1, `catalog.build` copies that
+> directory into the image and renders *the directory* rather than the pushed
+> image. `opm render` on a directory emits a bundle whose `image` field is
+> empty, because a directory has no registry address — so the catalog builds
+> and validates cleanly, and then neither OLM generation can pull the bundle
+> from it.
 
 `catalog.deploy.olmv1` creates a `ClusterCatalog` and waits for it to serve.
 `olmv1.install` creates the install namespace (OLMv1 does not create it),
@@ -196,6 +205,13 @@ supported.
 
 ### 4a. OLM accepted the bundle
 
+Both branches below, and sections 4b and 4c, use `$NS` for the install
+namespace:
+
+```bash
+NS=coraza-olm-test
+```
+
 **After an OLMv1 install (3a).** There is no CSV, Subscription, InstallPlan or
 CatalogSource on this path — every one of those queries returns nothing — so
 check the `ClusterExtension` instead:
@@ -216,7 +232,6 @@ apply.
 **After an OLMv0 install (3b).**
 
 ```bash
-NS=coraza-olm-test
 kubectl -n $NS get csv
 ```
 
@@ -494,7 +509,7 @@ Then watch the PR for OperatorHub CI feedback until it merges.
 | `ImagePullBackOff` on the manager pod | The CSV references a manager image that is private or not published. |
 | CSV stuck `Pending` with no InstallPlan | Usually a missing OperatorGroup, or one whose install mode does not match `AllNamespaces`. |
 | `version 'X.Y.Z-rc.N' must be X.Y.Z` | `bundle.opp` and `release.operatorhub` deliberately refuse prereleases. Only `make bundle` accepts them. |
-| `no matches for olm.operatorframework.io/v1` | The cluster has no OLMv1. Check with `kubectl get crd clusterextensions.olm.operatorframework.io`; on OCP, OLMv1 arrives in 5.2. |
+| `no matches for olm.operatorframework.io/v1` | The cluster has no OLMv1. Check with `kubectl get crd clusterextensions.olm.operatorframework.io`; on OCP it is GA and enabled by default since 4.18, but can be turned off as a cluster capability. |
 | `ClusterCatalog` never reaches `Serving` | catalogd could not pull the catalog image. It pulls the image itself rather than through the kubelet, so a `kind load docker-image` does not make the image reachable and a self-signed registry needs its CA in catalogd's `--pull-cas-dir`. |
 | `ClusterExtension` stuck with `Progressing=True` and a retrying reason | Resolution found no matching bundle (wrong `packageName`, channel, or catalog selector), or the resolved bundle failed to apply. `.status.conditions` carries the reason; there is no InstallPlan or CSV to inspect on this path. |
 
