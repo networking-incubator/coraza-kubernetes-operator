@@ -239,7 +239,7 @@ Read from coraza-rs `ea7de12` (2026-12-16) and Go Coraza `4cc95a33` (2026-11-27)
 | Uploads | `SecUploadDir`, `SecUploadFileLimit`, `SecUploadFileMode`, `SecUploadKeepFiles` |
 | Storage and names | `SecDataDir` (not used), `SecCollectionTimeout` (not used), `SecWebAppId` (not used), `SecSensorId` (not used), `SecServerSignature` (not used) |
 
-### Rule loading (4)
+### Rule loading (5)
 
 | Directive | Go Coraza | coraza-rs |
 | :-- | :-- | :-- |
@@ -247,9 +247,10 @@ Read from coraza-rs `ea7de12` (2026-12-16) and Go Coraza `4cc95a33` (2026-11-27)
 | `SecRxPreFilter` | Experimental, off by default. When on, `@rx` can skip a regex that cannot match. It only makes rules faster | No effect. The regex library already does this |
 | `SecRemoteRules` | Always an error: not implemented | Always an error: not supported |
 | `SecRemoteRulesFailAction` | No effect, because `SecRemoteRules` does not work | Same |
+| `SecRuleUpdateTargetByMsg` | Adds targets to the rules with that `msg` (3.9.0) | Refused at load. No CRS rule uses it |
 
-### Accepted, but do nothing (19)
+### Accepted, but do nothing (18)
 
 The same in Go Coraza and coraza-rs.
 
-`SecArgumentSeparator`, `SecConnEngine`, `SecConnReadStateLimit`, `SecConnWriteStateLimit`, `SecCookieFormat`, `SecGsbLookupDb`, `SecHashEngine`, `SecHashKey`, `SecHashMethodPm`, `SecHashMethodRx`, `SecHashParam`, `SecHttpBlKey`, `SecPcreMatchLimit`, `SecPcreMatchLimitRecursion`, `SecRulePerfTime`, `SecRuleScript`, `SecRuleUpdateTargetByMsg`, `SecTmpDir`, `SecUnicodeMap`
+`SecArgumentSeparator`, `SecConnEngine`, `SecConnReadStateLimit`, `SecConnWriteStateLimit`, `SecCookieFormat`, `SecGsbLookupDb`, `SecHashEngine`, `SecHashKey`, `SecHashMethodPm`, `SecHashMethodRx`, `SecHashParam`, `SecHttpBlKey`, `SecPcreMatchLimit`, `SecPcreMatchLimitRecursion`, `SecRulePerfTime`, `SecRuleScript`, `SecTmpDir`, `SecUnicodeMap`
